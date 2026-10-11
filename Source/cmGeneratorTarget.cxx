@@ -8,7 +8,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
-#include <sstream>
+#include <ostream>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -38,6 +38,7 @@
 #include "cmGeneratorFileSets.h"
 #include "cmGeneratorOptions.h"
 #include "cmGlobalGenerator.h"
+#include "cmLinkLineDeviceComputer.h"
 #include "cmList.h"
 #include "cmLocalGenerator.h"
 #include "cmMakefile.h"
@@ -115,12 +116,20 @@ cmGeneratorTarget::cmGeneratorTarget(cmTarget* t, cmLocalGenerator* lg)
                                      this->CompileDefinitionsEntries);
 
   CreatePropertyGeneratorExpressions(*lg->GetCMakeInstance(),
+                                     t->GetCompileWrappersEntries(),
+                                     this->CompileWrappersEntries);
+
+  CreatePropertyGeneratorExpressions(*lg->GetCMakeInstance(),
                                      t->GetLinkOptionsEntries(),
                                      this->LinkOptionsEntries);
 
   CreatePropertyGeneratorExpressions(*lg->GetCMakeInstance(),
                                      t->GetLinkDirectoriesEntries(),
                                      this->LinkDirectoriesEntries);
+
+  CreatePropertyGeneratorExpressions(*lg->GetCMakeInstance(),
+                                     t->GetLinkWrappersEntries(),
+                                     this->LinkWrappersEntries);
 
   CreatePropertyGeneratorExpressions(*lg->GetCMakeInstance(),
                                      t->GetPrecompileHeadersEntries(),
@@ -206,10 +215,9 @@ std::string cmGeneratorTarget::GetExportName() const
 
   if (cmNonempty(exportName)) {
     if (!cmGeneratorExpression::IsValidTargetName(*exportName)) {
-      std::ostringstream e;
-      e << "EXPORT_NAME property \"" << *exportName << "\" for \""
-        << this->GetName() << "\": is not valid.";
-      cmSystemTools::Error(e.str());
+      cmSystemTools::Error(cmStrCat("EXPORT_NAME property \"", *exportName,
+                                    "\" for \"", this->GetName(),
+                                    "\": is not valid."));
       return "";
     }
     return *exportName;
@@ -544,9 +552,11 @@ void cmGeneratorTarget::ClearSourcesCache()
   this->LinkImplClosureForUsageMap.clear();
   this->LinkImplMap.clear();
   this->LinkImplUsageRequirementsOnlyMap.clear();
+  this->LinkWrappersCache.clear();
   this->IncludeDirectoriesCache.clear();
   this->CompileOptionsCache.clear();
   this->CompileDefinitionsCache.clear();
+  this->CompileWrappersCache.clear();
   this->CustomTransitiveBuildPropertiesMap.clear();
   this->CustomTransitiveInterfacePropertiesMap.clear();
   this->PrecompileHeadersCache.clear();
@@ -921,8 +931,17 @@ BTs<std::string> const* cmGeneratorTarget::GetLanguageStandardProperty(
     return &langStandardIter->second;
   }
 
-  return this->Target->GetLanguageStandardProperty(
-    cmStrCat(lang, "_STANDARD"));
+  if (BTs<std::string> const* languageStandard =
+        this->Target->GetLanguageStandardProperty(
+          cmStandardLevelResolver::GetStandardPropertyName(lang))) {
+    return languageStandard;
+  }
+
+  if (this->IsSYCLAppendMode(lang)) {
+    return this->GetLanguageStandardProperty("CXX", config);
+  }
+
+  return nullptr;
 }
 
 cmValue cmGeneratorTarget::GetLanguageStandard(std::string const& lang,
@@ -941,12 +960,17 @@ cmValue cmGeneratorTarget::GetLanguageStandard(std::string const& lang,
 cmValue cmGeneratorTarget::GetPropertyWithPairedLanguageSupport(
   std::string const& lang, char const* suffix) const
 {
-  cmValue propertyValue = this->Target->GetProperty(cmStrCat(lang, suffix));
+  std::string const property = std::string(suffix) == "_STANDARD_REQUIRED"
+    ? cmStrCat(cmStandardLevelResolver::GetStandardPropertyName(lang),
+               "_REQUIRED")
+    : cmStrCat(lang, suffix);
+  cmValue propertyValue = this->Target->GetProperty(property);
   if (!propertyValue) {
     // Check if we should use the value set by another language.
     if (lang == "OBJC") {
       propertyValue = this->GetPropertyWithPairedLanguageSupport("C", suffix);
-    } else if (lang == "OBJCXX" || lang == "CUDA" || lang == "HIP") {
+    } else if (lang == "OBJCXX" || lang == "CUDA" || lang == "HIP" ||
+               this->IsSYCLAppendMode(lang)) {
       propertyValue =
         this->GetPropertyWithPairedLanguageSupport("CXX", suffix);
     }
@@ -964,6 +988,36 @@ bool cmGeneratorTarget::GetLanguageStandardRequired(
 {
   return this->GetPropertyWithPairedLanguageSupport(lang, "_STANDARD_REQUIRED")
     .IsOn();
+}
+
+cmGeneratorTarget::SYCLExtensionMode cmGeneratorTarget::GetSYCLExtensionMode()
+  const
+{
+  cmValue mode = this->GetProperty("SYCL_EXTENSION_MODE");
+  if (mode.IsEmpty()) {
+    return SYCLExtensionMode::Append;
+  }
+
+  std::string normalizedMode = cmSystemTools::UpperCase(*mode);
+  if (normalizedMode == "APPEND") {
+    return SYCLExtensionMode::Append;
+  }
+  if (normalizedMode == "REPLACE") {
+    return SYCLExtensionMode::Replace;
+  }
+
+  this->LocalGenerator->IssueMessage(
+    MessageType::FATAL_ERROR,
+    cmStrCat("Target \"", this->GetName(),
+             "\" has an invalid SYCL_EXTENSION_MODE value \"", *mode,
+             "\".  Expected APPEND or REPLACE."));
+  return SYCLExtensionMode::Append;
+}
+
+bool cmGeneratorTarget::IsSYCLAppendMode(std::string const& lang) const
+{
+  return lang == "SYCL" &&
+    this->GetSYCLExtensionMode() == SYCLExtensionMode::Append;
 }
 
 void cmGeneratorTarget::GetModuleDefinitionSources(
@@ -1326,7 +1380,7 @@ std::string cmGeneratorTarget::GetCompilePDBName(
       *config_name, this->LocalGenerator, config, this);
     NameComponents const& components = GetFullNameInternalComponents(
       config, cmStateEnums::RuntimeBinaryArtifact);
-    return components.prefix + pdbName + ".pdb";
+    return cmStrCat(components.prefix, pdbName, ".pdb");
   }
 
   cmValue name = this->GetProperty("COMPILE_PDB_NAME");
@@ -1335,7 +1389,7 @@ std::string cmGeneratorTarget::GetCompilePDBName(
       *name, this->LocalGenerator, config, this);
     NameComponents const& components = GetFullNameInternalComponents(
       config, cmStateEnums::RuntimeBinaryArtifact);
-    return components.prefix + pdbName + ".pdb";
+    return cmStrCat(components.prefix, pdbName, ".pdb");
   }
 
   // If the target is PCH-reused or PCH-reuses, we need a stable name for the
@@ -1431,19 +1485,16 @@ bool cmGeneratorTarget::NeedRelinkBeforeInstall(
   bool is_ninja = this->LocalGenerator->GetGlobalGenerator()->IsNinja();
 
   if (have_rpath && is_ninja) {
-    std::ostringstream w;
-    /* clang-format off */
-    w <<
-      "The install of the " << this->GetName() << " target requires changing "
-      "an RPATH from the build tree, but this is not supported with the Ninja "
-      "generator unless on an ELF-based or XCOFF-based platform.  "
-      "The CMAKE_BUILD_WITH_INSTALL_RPATH variable may be set to avoid this "
-      "relinking step."
-      ;
-    /* clang-format on */
-
     cmake* cm = this->LocalGenerator->GetCMakeInstance();
-    cm->IssueMessage(MessageType::FATAL_ERROR, w.str(), this->GetBacktrace());
+    cm->IssueMessage(
+      MessageType::FATAL_ERROR,
+      cmStrCat("The install of the ", this->GetName(),
+               " target requires changing an RPATH from the build tree, but "
+               "this is not supported with the Ninja generator unless on an "
+               "ELF-based or XCOFF-based platform.  The "
+               "CMAKE_BUILD_WITH_INSTALL_RPATH variable may be set to avoid "
+               "this relinking step."),
+      this->GetBacktrace());
   }
 
   return have_rpath;
@@ -1580,19 +1631,16 @@ bool cmGeneratorTarget::DetermineHasMacOSXRpathInstallNameDir(
   }
 
   if (!this->Makefile->IsSet("CMAKE_SHARED_LIBRARY_RUNTIME_C_FLAG")) {
-    std::ostringstream w;
-    w << "Attempting to use ";
-    if (macosx_rpath) {
-      w << "MACOSX_RPATH";
-    } else {
-      w << "@rpath";
-    }
-    w << " without CMAKE_SHARED_LIBRARY_RUNTIME_C_FLAG being set.";
-    w << "  This could be because you are using a Mac OS X version";
-    w << " less than 10.5 or because CMake's platform configuration is";
-    w << " corrupt.";
     cmake* cm = this->LocalGenerator->GetCMakeInstance();
-    cm->IssueMessage(MessageType::FATAL_ERROR, w.str(), this->GetBacktrace());
+    cm->IssueMessage(
+      MessageType::FATAL_ERROR,
+      cmStrCat("Attempting to use ",
+               macosx_rpath ? "MACOSX_RPATH"_s : "@rpath"_s,
+               " without CMAKE_SHARED_LIBRARY_RUNTIME_C_FLAG being set."
+               "  This could be because you are using a Mac OS X version"
+               " less than 10.5 or because CMake's platform configuration is"
+               " corrupt."),
+      this->GetBacktrace());
   }
 
   return true;
@@ -1826,7 +1874,7 @@ std::string cmGeneratorTarget::GetInstallNameDirForInstallTree(
         dir =
           cmGeneratorExpression::Evaluate(dir, this->LocalGenerator, config);
         if (!dir.empty()) {
-          dir = cmStrCat(dir, '/');
+          dir = cmStrCat(std::move(dir), '/');
         }
       }
     }
@@ -2132,7 +2180,7 @@ namespace {
 
 bool IsSupportedClassifiedFlagsLanguage(std::string const& lang)
 {
-  return lang == "CXX"_s;
+  return lang == "CXX"_s || lang == "SYCL"_s;
 }
 
 bool CanUseCompilerLauncher(std::string const& lang)
@@ -2140,7 +2188,7 @@ bool CanUseCompilerLauncher(std::string const& lang)
   // Also found in `cmCommonTargetGenerator::GetCompilerLauncher`.
   return lang == "C"_s || lang == "CXX"_s || lang == "Fortran"_s ||
     lang == "CUDA"_s || lang == "HIP"_s || lang == "ISPC"_s ||
-    lang == "OBJC"_s || lang == "OBJCXX"_s;
+    lang == "SYCL"_s || lang == "OBJC"_s || lang == "OBJCXX"_s;
 }
 
 // FIXME: return a vector of `cm::string_view` instead to avoid lots of tiny
@@ -2171,7 +2219,7 @@ cmGeneratorTarget::GetClassifiedFlagsForSource(cmSourceFile const* sf,
   }
 
   ClassifiedFlags flags;
-  std::string const& lang = sf->GetLanguage();
+  std::string const lang = this->GetSourceFileLanguage(sf, config);
 
   if (!IsSupportedClassifiedFlagsLanguage(lang)) {
     return flags;
@@ -2213,7 +2261,7 @@ cmGeneratorTarget::GetClassifiedFlagsForSource(cmSourceFile const* sf,
     std::string mfFlags;
     // Explicitly add the explicit language flag before any other flag
     // so user flags can override it.
-    this->AddExplicitLanguageFlags(mfFlags, *sf);
+    this->AddExplicitLanguageFlags(mfFlags, *sf, config);
 
     for (auto const& flag : SplitFlags(mfFlags)) {
       flags.emplace_back(cls, kind, flag);
@@ -2560,7 +2608,7 @@ cmGeneratorTarget::SourceVariables cmGeneratorTarget::GetSourceVariables(
   cmSourceFile const* sf, std::string const& config)
 {
   SourceVariables vars;
-  auto const language = sf->GetLanguage();
+  auto const language = this->GetSourceFileLanguage(sf, config);
   auto const targetType = this->GetType();
   auto const* const lg = this->GetLocalGenerator();
   auto const* const gg = this->GetGlobalGenerator();
@@ -2580,12 +2628,13 @@ cmGeneratorTarget::SourceVariables cmGeneratorTarget::GetSourceVariables(
           // A trailing slash tells the toolchain to add its default file name.
           compilePdbPath = this->GetSupportDirectory();
           if (gg->IsMultiConfig()) {
-            compilePdbPath = cmStrCat(compilePdbPath, '/', config);
+            compilePdbPath = cmStrCat(std::move(compilePdbPath), '/', config);
           }
           compilePdbPath += '/';
           if (targetType == cm::TargetType::STATIC_LIBRARY) {
             // Match VS default for static libs: `$(IntDir)$(ProjectName).pdb`.
-            compilePdbPath = cmStrCat(compilePdbPath, this->GetName(), ".pdb");
+            compilePdbPath =
+              cmStrCat(std::move(compilePdbPath), this->GetName(), ".pdb");
           }
         }
       }
@@ -2659,9 +2708,20 @@ cmGeneratorTarget::SourceVariables cmGeneratorTarget::GetSourceVariables(
   return vars;
 }
 
-void cmGeneratorTarget::AddExplicitLanguageFlags(std::string& flags,
-                                                 cmSourceFile const& sf) const
+void cmGeneratorTarget::AddExplicitLanguageFlags(
+  std::string& flags, cmSourceFile const& sf, std::string const& config) const
 {
+  auto const fileSetLanguage =
+    this->FileSets->GetLanguageForSource(config, &sf);
+  std::string const effectiveLanguage =
+    this->GetSourceFileLanguage(&sf, config);
+  if (fileSetLanguage ||
+      (!effectiveLanguage.empty() && effectiveLanguage != sf.GetLanguage())) {
+    this->LocalGenerator->AppendFeatureOptions(flags, effectiveLanguage,
+                                               "EXPLICIT_LANGUAGE");
+    return;
+  }
+
   cmValue lang = sf.GetProperty("LANGUAGE");
   if (!lang) {
     return;
@@ -2680,6 +2740,63 @@ void cmGeneratorTarget::AddExplicitLanguageFlags(std::string& flags,
 
   this->LocalGenerator->AppendFeatureOptions(flags, *lang,
                                              "EXPLICIT_LANGUAGE");
+}
+
+void cmGeneratorTarget::AddSYCLDeviceTargetFlags(cmBuildStep compileOrLink,
+                                                 std::string const& config,
+                                                 std::string& flags) const
+{
+  if (compileOrLink == cmBuildStep::Link && !this->IsDeviceLink() &&
+      requireDeviceLinking(*this, *this->LocalGenerator, config, "SYCL")) {
+    return;
+  }
+  std::string targets = this->GetSafeProperty("SYCL_DEVICE_TARGETS");
+  auto const& compiler =
+    this->Makefile->GetSafeDefinition("CMAKE_SYCL_COMPILER_ID");
+  bool const acpp = compiler == "AdaptiveCpp";
+  auto const& baseline =
+    this->Makefile->GetSafeDefinition("_CMAKE_SYCL_DEVICE_TARGETS");
+  if (targets.empty()) {
+    targets = baseline;
+  }
+  bool multipass = false;
+  if (acpp) {
+    static std::unordered_set<std::string> const multipassFlows{
+      "cuda", "cuda.integrated-multipass", "cuda.explicit-multipass",
+      "hip",  "hip.integrated-multipass",  "hip.explicit-multipass"
+    };
+    for (auto const& entry : cmList{ targets }) {
+      std::string const flow = cmSystemTools::LowerCase(
+        cmTrimWhitespace(entry.substr(0, entry.find(':'))));
+      if (multipassFlows.find(flow) != multipassFlows.end()) {
+        multipass = true;
+      }
+    }
+  }
+  if (!targets.empty() && !cmIsOff(targets)) {
+    std::string option;
+    if (acpp) {
+      option = "--acpp-targets=" + targets;
+    } else if (compiler == "IntelLLVM") {
+      option = "-fsycl-targets=" + cmJoin(cmList{ targets }, ",");
+    } else if (compiler == "Clang") {
+      option = "--offload-targets=" + cmJoin(cmList{ targets }, ",");
+    } else {
+      this->LocalGenerator->IssueMessage(
+        MessageType::FATAL_ERROR,
+        cmStrCat("SYCL_DEVICE_TARGETS is not supported by the ", compiler,
+                 " compiler."));
+      return;
+    }
+    flags = cmStrCat(std::move(flags), ' ',
+                     this->LocalGenerator->EscapeForShell(option));
+  }
+  bool const callerSelectsLanguage =
+    acpp && !targets.empty() && cmIsOff(targets);
+  if (compileOrLink == cmBuildStep::Compile && !multipass &&
+      !callerSelectsLanguage) {
+    flags += " -x c++";
+  }
 }
 
 void cmGeneratorTarget::AddCUDAArchitectureFlags(cmBuildStep compileOrLink,
@@ -2734,7 +2851,7 @@ void cmGeneratorTarget::AddCUDAArchitectureFlagsImpl(cmBuildStep compileOrLink,
                                       this->Makefile->GetDefinition(cmStrCat(
                                         "CMAKE_", lang, "_COMPILER_VERSION")),
                                       "11.5")) {
-      flags = cmStrCat(flags, " -arch=", arch);
+      flags = cmStrCat(std::move(flags), " -arch=", arch);
       return;
     }
     if (arch == "all") {
@@ -2759,7 +2876,7 @@ void cmGeneratorTarget::AddCUDAArchitectureFlagsImpl(cmBuildStep compileOrLink,
                                       this->Makefile->GetDefinition(cmStrCat(
                                         "CMAKE_", lang, "_COMPILER_VERSION")),
                                       "11.6")) {
-      flags = cmStrCat(flags, " -arch=", arch);
+      flags = cmStrCat(std::move(flags), " -arch=", arch);
       return;
     }
     arch = *native;
@@ -2899,7 +3016,8 @@ void cmGeneratorTarget::AddISPCTargetFlags(std::string& flags) const
   if (compiler == "Intel") {
     cmList targets(arch);
     if (!targets.empty()) {
-      flags += cmStrCat(" --target=", cmWrap("", targets, "", ","));
+      flags =
+        cmStrCat(std::move(flags), " --target=", cmWrap("", targets, "", ","));
     }
   }
 }
@@ -3056,8 +3174,8 @@ std::string cmGeneratorTarget::GetClangTidyExportFixesDirectory(
 
   std::string path = *val;
   if (!cmSystemTools::FileIsFullPath(path)) {
-    path =
-      cmStrCat(this->LocalGenerator->GetCurrentBinaryDirectory(), '/', path);
+    path = cmStrCat(this->LocalGenerator->GetCurrentBinaryDirectory(), '/',
+                    std::move(path));
   }
   return cmSystemTools::CollapseFullPath(path);
 }
@@ -3211,8 +3329,8 @@ std::string cmGeneratorTarget::GetPchHeader(std::string const& config,
     generatorTarget = reuseTarget;
   }
 
-  auto const inserted =
-    this->PchHeaders.insert(std::make_pair(language + config + arch, ""));
+  auto const inserted = this->PchHeaders.insert(
+    std::make_pair(cmStrCat(language, config, arch), ""));
   if (inserted.second) {
     std::vector<BT<std::string>> const headers =
       this->GetPrecompileHeaders(config, language);
@@ -3231,13 +3349,13 @@ std::string cmGeneratorTarget::GetPchHeader(std::string const& config,
     filename = generatorTarget->GetCMFSupportDirectory();
 
     if (this->GetGlobalGenerator()->IsMultiConfig()) {
-      filename = cmStrCat(filename, '/', config);
+      filename = cmStrCat(std::move(filename), '/', config);
     }
 
     // This is acceptable as its the source file, won't have a rename/hash
-    filename =
-      cmStrCat(filename, "/cmake_pch", arch.empty() ? "" : cmStrCat('_', arch),
-               languageToExtension.at(language));
+    filename = cmStrCat(std::move(filename), "/cmake_pch",
+                        arch.empty() ? "" : cmStrCat('_', arch),
+                        languageToExtension.at(language));
 
     std::string const filename_tmp = cmStrCat(filename, ".tmp");
     if (!haveReuseTarget) {
@@ -3305,8 +3423,8 @@ std::string cmGeneratorTarget::GetPchSource(std::string const& config,
       language != "OBJCXX") {
     return std::string();
   }
-  auto const inserted =
-    this->PchSources.insert(std::make_pair(language + config + arch, ""));
+  auto const inserted = this->PchSources.insert(
+    std::make_pair(cmStrCat(language, config, arch), ""));
   if (inserted.second) {
     std::string const pchHeader = this->GetPchHeader(config, language, arch);
     if (pchHeader.empty()) {
@@ -3333,15 +3451,17 @@ std::string cmGeneratorTarget::GetPchSource(std::string const& config,
         { "OBJCXX", ".objcxx.hxx.mm" }
       };
 
-      filename = cmStrCat(filename, arch.empty() ? "" : cmStrCat('_', arch),
-                          languageToExtension.at(language));
+      filename =
+        cmStrCat(std::move(filename), arch.empty() ? "" : cmStrCat('_', arch),
+                 languageToExtension.at(language));
     } else {
       std::map<std::string, std::string> const languageToExtension = {
         { "C", ".c" }, { "CXX", ".cxx" }, { "OBJC", ".m" }, { "OBJCXX", ".mm" }
       };
 
-      filename = cmStrCat(filename, arch.empty() ? "" : cmStrCat('_', arch),
-                          languageToExtension.at(language));
+      filename =
+        cmStrCat(std::move(filename), arch.empty() ? "" : cmStrCat('_', arch),
+                 languageToExtension.at(language));
     }
 
     std::string const filename_tmp = cmStrCat(filename, ".tmp");
@@ -3365,8 +3485,8 @@ std::string cmGeneratorTarget::GetPchFileObject(std::string const& config,
       language != "OBJCXX") {
     return std::string();
   }
-  auto const inserted =
-    this->PchObjectFiles.insert(std::make_pair(language + config + arch, ""));
+  auto const inserted = this->PchObjectFiles.insert(
+    std::make_pair(cmStrCat(language, config, arch), ""));
   if (inserted.second) {
     std::string const pchSource = this->GetPchSource(config, language, arch);
     if (pchSource.empty()) {
@@ -3388,8 +3508,8 @@ std::string cmGeneratorTarget::GetPchFile(std::string const& config,
                                           std::string const& language,
                                           std::string const& arch)
 {
-  auto const inserted =
-    this->PchFiles.insert(std::make_pair(language + config + arch, ""));
+  auto const inserted = this->PchFiles.insert(
+    std::make_pair(cmStrCat(language, config, arch), ""));
   if (inserted.second) {
     std::string& pchFile = inserted.first->second;
 
@@ -3448,7 +3568,7 @@ std::string cmGeneratorTarget::GetPchCreateCompileOptions(
   std::string const& arch)
 {
   auto const inserted = this->PchCreateCompileOptions.insert(
-    std::make_pair(language + config + arch, ""));
+    std::make_pair(cmStrCat(language, config, arch), ""));
   if (inserted.second) {
     std::string& createOptionList = inserted.first->second;
 
@@ -3463,15 +3583,17 @@ std::string cmGeneratorTarget::GetPchCreateCompileOptions(
       std::string instantiateOption =
         this->Makefile->GetSafeDefinition(varName);
       if (!instantiateOption.empty()) {
-        createOptionList = cmStrCat(createOptionList, ';', instantiateOption);
+        createOptionList =
+          cmStrCat(std::move(createOptionList), ';', instantiateOption);
       }
     }
 
     std::string const createOptVar =
       cmStrCat("CMAKE_", language, "_COMPILE_OPTIONS_CREATE_PCH");
 
-    createOptionList = cmStrCat(
-      createOptionList, ';', this->Makefile->GetSafeDefinition(createOptVar));
+    createOptionList =
+      cmStrCat(std::move(createOptionList), ';',
+               this->Makefile->GetSafeDefinition(createOptVar));
 
     std::string const pchHeader = this->GetPchHeader(config, language, arch);
     std::string const pchFile = this->GetPchFile(config, language, arch);
@@ -3496,7 +3618,7 @@ std::string cmGeneratorTarget::GetPchUseCompileOptions(
   std::string const& arch)
 {
   auto const inserted = this->PchUseCompileOptions.insert(
-    std::make_pair(language + config + arch, ""));
+    std::make_pair(cmStrCat(language, config, arch), ""));
   if (inserted.second) {
     std::string& useOptionList = inserted.first->second;
 
@@ -3512,7 +3634,7 @@ std::string cmGeneratorTarget::GetPchUseCompileOptions(
       this->GetSafeProperty(useOptVar);
 
     useOptionList = cmStrCat(
-      useOptionList, ';',
+      std::move(useOptionList), ';',
       useOptionListProperty.empty()
         ? this->Makefile->GetSafeDefinition(cmStrCat("CMAKE_", useOptVar))
         : useOptionListProperty);
@@ -3686,7 +3808,53 @@ bool cmGeneratorTarget::ComputeCompileFeatures(std::string const& config)
 bool cmGeneratorTarget::ComputeCompileFeatures(
   std::string const& config, std::set<LanguagePair> const& languagePairs)
 {
+  cmStandardLevelResolver standardResolver(this->Makefile);
   for (auto const& language : languagePairs) {
+    if (language.first == "SYCL") {
+      if (!this->IsSYCLAppendMode(language.first)) {
+        continue;
+      }
+
+      std::string key =
+        cmStrCat(cmSystemTools::UpperCase(config), '-', language.first);
+      BTs<std::string> const* currentStandard = nullptr;
+      auto current = this->LanguageStandardMap.find(key);
+      if (current != this->LanguageStandardMap.end()) {
+        currentStandard = &current->second;
+      } else {
+        currentStandard = this->Target->GetLanguageStandardProperty(
+          cmStandardLevelResolver::GetStandardPropertyName(language.first));
+      }
+
+      BTs<std::string> const* pairedStandard =
+        this->GetLanguageStandardProperty(language.second, config);
+      BTs<std::string> defaultStandard;
+      if (!pairedStandard && !currentStandard) {
+        if (cmValue value = this->Makefile->GetDefinition(
+              cmStrCat("CMAKE_", language.second, "_STANDARD_DEFAULT"))) {
+          defaultStandard = BTs<std::string>(*value);
+          pairedStandard = &defaultStandard;
+        }
+        if (cmValue value =
+              this->Makefile->GetDefinition("CMAKE_SYCL_STANDARD_DEFAULT")) {
+          if (!pairedStandard ||
+              standardResolver.IsLaterStandard(language.first, *value,
+                                               pairedStandard->Value)) {
+            defaultStandard = BTs<std::string>(*value);
+            pairedStandard = &defaultStandard;
+          }
+        }
+      }
+
+      if (pairedStandard &&
+          (!currentStandard ||
+           standardResolver.IsLaterStandard(
+             language.first, pairedStandard->Value, currentStandard->Value))) {
+        this->LanguageStandardMap[key] = *pairedStandard;
+      }
+      continue;
+    }
+
     BTs<std::string> const* generatorTargetLanguageStandard =
       this->GetLanguageStandardProperty(language.first, config);
     if (!generatorTargetLanguageStandard) {
@@ -3944,7 +4112,7 @@ cmGeneratorTarget::Names cmGeneratorTarget::GetExecutableNames(
     targetNames.Output = components.prefix + targetNames.Base;
   } else {
     targetNames.Output =
-      components.prefix + targetNames.Base + components.suffix;
+      cmStrCat(components.prefix, targetNames.Base, components.suffix);
   }
 
 // The executable's real name on disk.
@@ -3977,7 +4145,7 @@ std::string cmGeneratorTarget::GetFullNameInternal(
 {
   NameComponents const& components =
     this->GetFullNameInternalComponents(config, artifact);
-  return components.prefix + components.base + components.suffix;
+  return cmStrCat(components.prefix, components.base, components.suffix);
 }
 
 std::string cmGeneratorTarget::ImportedGetLocation(
@@ -5234,11 +5402,12 @@ std::string cmGeneratorTarget::CheckCMP0004(std::string const& item) const
   }
   if (lib != item) {
     cmake* cm = this->LocalGenerator->GetCMakeInstance();
-    std::ostringstream e;
-    e << "Target \"" << this->GetName() << "\" links to item \"" << item
-      << "\" which has leading or trailing whitespace.  "
-      << "This is now an error according to policy CMP0004.";
-    cm->IssueMessage(MessageType::FATAL_ERROR, e.str(), this->GetBacktrace());
+    cm->IssueMessage(
+      MessageType::FATAL_ERROR,
+      cmStrCat("Target \"", this->GetName(), "\" links to item \"", item,
+               "\" which has leading or trailing whitespace.  "
+               "This is now an error according to policy CMP0004."),
+      this->GetBacktrace());
   }
   return lib;
 }
@@ -5269,7 +5438,7 @@ void cmGeneratorTarget::GetLanguages(std::set<std::string>& languages,
   std::vector<cmSourceFile*> sourceFiles;
   this->GetSourceFiles(sourceFiles, config);
   for (cmSourceFile* src : sourceFiles) {
-    std::string const& lang = src->GetOrDetermineLanguage();
+    std::string const lang = this->GetSourceFileLanguage(src, config);
     if (!lang.empty()) {
       languages.insert(lang);
     }
@@ -5446,11 +5615,6 @@ bool CreateCxxStdlibTarget(cmMakefile* makefile, cmLocalGenerator* lg,
 
 bool cmGeneratorTarget::ApplyCXXStdTarget()
 {
-  if (!cmExperimental::HasSupportEnabled(
-        *this->Makefile, cmExperimental::Feature::CxxImportStd)) {
-    return true;
-  }
-
   std::vector<std::string> const& configs =
     this->Makefile->GetGeneratorConfigs(cmMakefile::IncludeEmptyConfig);
 
@@ -6003,8 +6167,9 @@ bool cmGeneratorTarget::HaveFortranSources(std::string const& config) const
 {
   auto sources = this->GetSourceFiles(config);
   bool const have_direct = std::any_of(
-    sources.begin(), sources.end(), [](BT<cmSourceFile*> const& sf) -> bool {
-      return sf.Value->GetLanguage() == "Fortran"_s;
+    sources.begin(), sources.end(),
+    [this, &config](BT<cmSourceFile*> const& sf) -> bool {
+      return this->GetSourceFileLanguage(sf.Value, config) == "Fortran"_s;
     });
   bool have_via_target_objects = false;
   if (!have_direct) {
@@ -6020,11 +6185,8 @@ bool cmGeneratorTarget::HaveFortranSources(std::string const& config) const
 
 bool cmGeneratorTarget::HaveFortranSources() const
 {
-  auto sources = this->GetAllConfigSources();
-  bool const have_direct = std::any_of(
-    sources.begin(), sources.end(), [](AllConfigSource const& sf) -> bool {
-      return sf.Source->GetLanguage() == "Fortran"_s;
-    });
+  bool const have_direct =
+    this->GetAllConfigCompileLanguages().count("Fortran") != 0;
   bool have_via_target_objects = false;
   if (!have_direct) {
     std::vector<std::string> configs =
@@ -6101,7 +6263,7 @@ void cmGeneratorTarget::CheckCxxModuleStatus(std::string const& config) const
     auto sources = this->GetSourceFiles(config);
     for (auto const& source : sources) {
       auto const* sf = source.Value;
-      auto const& lang = sf->GetLanguage();
+      auto const lang = this->GetSourceFileLanguage(sf, config);
       if (lang != "CXX"_s) {
         continue;
       }
@@ -6151,7 +6313,8 @@ void cmGeneratorTarget::CheckCxxModuleStatus(std::string const& config) const
       if (effStandard.empty()) {
         effStandard = "; no C++ standard found";
       } else {
-        effStandard = cmStrCat("; found \"cxx_std_", effStandard, '"');
+        effStandard =
+          cmStrCat("; found \"cxx_std_", std::move(effStandard), '"');
       }
       this->Makefile->IssueMessage(
         MessageType::FATAL_ERROR,
@@ -6306,6 +6469,19 @@ cmGeneratorFileSet const* cmGeneratorTarget::GetFileSetForSource(
   std::string const& config, cmSourceFile const* sf) const
 {
   return this->FileSets->GetFileSetForSource(config, sf);
+}
+
+std::string cmGeneratorTarget::GetSourceFileLanguage(
+  cmSourceFile const* source, std::string const& config) const
+{
+  std::string language = source->GetLanguage();
+  if (auto const overrideLanguage =
+        this->FileSets->GetLanguageForSource(config, source)) {
+    language = *overrideLanguage;
+  }
+  return language == "CXX"_s && this->FileSets->HasSyclHeaders(config)
+    ? "SYCL"
+    : language;
 }
 
 std::string cmGeneratorTarget::BuildDatabasePath(

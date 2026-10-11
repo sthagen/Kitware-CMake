@@ -10,7 +10,6 @@
 #include <cstring>
 #include <functional>
 #include <iostream>
-#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -639,7 +638,8 @@ int do_build(int ac, char const* const* av)
           std::string const suggestion =
             cmFindClosestCommandLineArgument(arg, arguments);
           if (!suggestion.empty()) {
-            error = cmStrCat(error, ". Did you mean: ", suggestion, '?');
+            error =
+              cmStrCat(std::move(error), ". Did you mean: ", suggestion, '?');
           }
           std::cerr << error << std::endl;
         }
@@ -846,15 +846,7 @@ bool parse_default_directory_permissions(std::string const& permissions,
     return false;
   }
 
-  std::ostringstream oss;
-  for (auto i = 0u; i < parsedPermissions.size(); i++) {
-    if (i != 0) {
-      oss << ';';
-    }
-    oss << parsedPermissions[i];
-  }
-
-  parsedPermissionsVar = oss.str();
+  parsedPermissionsVar = cmJoin(parsedPermissions, ";");
   return true;
 }
 
@@ -943,7 +935,8 @@ int do_install(int ac, char const* const* av)
           std::string const suggestion =
             cmFindClosestCommandLineArgument(arg, arguments);
           if (!suggestion.empty()) {
-            error = cmStrCat(error, ". Did you mean: ", suggestion, '?');
+            error =
+              cmStrCat(std::move(error), ". Did you mean: ", suggestion, '?');
           }
           std::cerr << error << std::endl;
         }
@@ -1152,7 +1145,8 @@ int do_workflow(int ac, char const* const* av)
         std::string const suggestion =
           cmFindClosestCommandLineArgument(arg, arguments);
         if (!suggestion.empty()) {
-          error = cmStrCat(error, ". Did you mean: ", suggestion, '?');
+          error =
+            cmStrCat(std::move(error), ". Did you mean: ", suggestion, '?');
         }
         std::cerr << error << std::endl;
       }

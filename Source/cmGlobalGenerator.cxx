@@ -71,6 +71,7 @@
 #include "cmSystemTools.h"
 #include "cmTarget.h"
 #include "cmTargetExport.h"
+#include "cmTestGenerator.h"
 #include "cmUnreachable.h"
 #include "cmValue.h"
 #include "cmVersion.h"
@@ -188,16 +189,17 @@ bool cmGlobalGenerator::SetGeneratorInstance(std::string const& i,
     return true;
   }
 
-  std::ostringstream e;
-  /* clang-format off */
-  e <<
-    "Generator\n"
-    "  " << this->GetName() << "\n"
-    "does not support instance specification, but instance\n"
-    "  " << i << "\n"
-    "was specified.";
-  /* clang-format on */
-  mf->IssueMessage(MessageType::FATAL_ERROR, e.str());
+  mf->IssueMessage(MessageType::FATAL_ERROR,
+                   cmStrCat("Generator\n"
+                            "  ",
+                            this->GetName(),
+                            "\n"
+                            "does not support instance specification, but "
+                            "instance\n"
+                            "  ",
+                            i,
+                            "\n"
+                            "was specified."));
   return false;
 }
 
@@ -208,16 +210,17 @@ bool cmGlobalGenerator::SetGeneratorPlatform(std::string const& p,
     return true;
   }
 
-  std::ostringstream e;
-  /* clang-format off */
-  e <<
-    "Generator\n"
-    "  " << this->GetName() << "\n"
-    "does not support platform specification, but platform\n"
-    "  " << p << "\n"
-    "was specified.";
-  /* clang-format on */
-  mf->IssueMessage(MessageType::FATAL_ERROR, e.str());
+  mf->IssueMessage(
+    MessageType::FATAL_ERROR,
+    cmStrCat("Generator\n"
+             "  ",
+             this->GetName(),
+             "\n"
+             "does not support platform specification, but platform\n"
+             "  ",
+             p,
+             "\n"
+             "was specified."));
   return false;
 }
 
@@ -227,16 +230,17 @@ bool cmGlobalGenerator::SetGeneratorToolset(std::string const& ts, bool,
   if (ts.empty()) {
     return true;
   }
-  std::ostringstream e;
-  /* clang-format off */
-  e <<
-    "Generator\n"
-    "  " << this->GetName() << "\n"
-    "does not support toolset specification, but toolset\n"
-    "  " << ts << "\n"
-    "was specified.";
-  /* clang-format on */
-  mf->IssueMessage(MessageType::FATAL_ERROR, e.str());
+  mf->IssueMessage(
+    MessageType::FATAL_ERROR,
+    cmStrCat("Generator\n"
+             "  ",
+             this->GetName(),
+             "\n"
+             "does not support toolset specification, but toolset\n"
+             "  ",
+             ts,
+             "\n"
+             "was specified."));
   return false;
 }
 
@@ -416,10 +420,10 @@ bool cmGlobalGenerator::CheckTargetsForMissingSources() const
       }
 
       if (target->GetAllConfigSources().empty()) {
-        std::ostringstream e;
-        e << "No SOURCES given to target: " << target->GetName();
         this->GetCMakeInstance()->IssueMessage(
-          MessageType::FATAL_ERROR, e.str(), target->GetBacktrace());
+          MessageType::FATAL_ERROR,
+          cmStrCat("No SOURCES given to target: ", target->GetName()),
+          target->GetBacktrace());
         failed = true;
       }
     }
@@ -529,12 +533,11 @@ bool cmGlobalGenerator::FindMakeProgram(cmMakefile* mf)
     }
   }
   if (mf->GetDefinition("CMAKE_MAKE_PROGRAM").IsOff()) {
-    std::ostringstream err;
-    err << "CMake was unable to find a build program corresponding to \""
-        << this->GetName()
-        << "\".  CMAKE_MAKE_PROGRAM is not set.  You "
-           "probably need to select a different build tool.";
-    cmSystemTools::Error(err.str());
+    cmSystemTools::Error(
+      cmStrCat("CMake was unable to find a build program corresponding to \"",
+               this->GetName(),
+               "\".  CMAKE_MAKE_PROGRAM is not set.  You "
+               "probably need to select a different build tool."));
     cmSystemTools::SetFatalErrorOccurred();
     return false;
   }
@@ -639,14 +642,27 @@ void cmGlobalGenerator::EnableLanguage(
     propagate = false;
   }
 
-  std::set<std::string> cur_languages(languages.begin(), languages.end());
+  std::vector<std::string> languagesToEnable = languages;
+  auto syclPos =
+    std::find(languagesToEnable.begin(), languagesToEnable.end(), "SYCL");
+  if (syclPos != languagesToEnable.end()) {
+    auto cxxPos =
+      std::find(languagesToEnable.begin(), languagesToEnable.end(), "CXX");
+    if (cxxPos == languagesToEnable.end()) {
+      languagesToEnable.insert(syclPos, "CXX");
+    } else if (cxxPos > syclPos) {
+      std::rotate(syclPos, cxxPos, cxxPos + 1);
+    }
+  }
+
+  std::set<std::string> cur_languages(languagesToEnable.begin(),
+                                      languagesToEnable.end());
   for (std::string const& li : cur_languages) {
     if (!this->LanguagesInProgress.insert(li).second) {
-      std::ostringstream e;
-      e << "Language '" << li
-        << "' is currently being enabled.  "
-           "Recursive call not allowed.";
-      mf->IssueMessage(MessageType::FATAL_ERROR, e.str());
+      mf->IssueMessage(MessageType::FATAL_ERROR,
+                       cmStrCat("Language '", li,
+                                "' is currently being enabled.  "
+                                "Recursive call not allowed."));
       cmSystemTools::SetFatalErrorOccurred();
       return;
     }
@@ -654,16 +670,15 @@ void cmGlobalGenerator::EnableLanguage(
 
   if (this->TryCompileOuterMakefile) {
     // In a try-compile we can only enable languages provided by caller.
-    for (std::string const& lang : languages) {
+    for (std::string const& lang : languagesToEnable) {
       if (lang == "NONE") {
         this->SetLanguageEnabled("NONE", mf);
       } else {
         if (!cm::contains(this->LanguagesReadyForTryCompile, lang)) {
-          std::ostringstream e;
-          e << "The test project needs language " << lang
-            << " which is not enabled.";
-          this->TryCompileOuterMakefile->IssueMessage(MessageType::FATAL_ERROR,
-                                                      e.str());
+          this->TryCompileOuterMakefile->IssueMessage(
+            MessageType::FATAL_ERROR,
+            cmStrCat("The test project needs language ", lang,
+                     " which is not enabled."));
           cmSystemTools::SetFatalErrorOccurred();
           return;
         }
@@ -847,7 +862,7 @@ void cmGlobalGenerator::EnableLanguage(
 
   // Check that the languages are supported by the generator and its
   // native build tool found above.
-  if (!this->CheckLanguages(languages, mf)) {
+  if (!this->CheckLanguages(languagesToEnable, mf)) {
     return;
   }
 
@@ -866,7 +881,7 @@ void cmGlobalGenerator::EnableLanguage(
   // load the CMakeDetermine(LANG)Compiler.cmake file to find
   // the compiler
 
-  for (std::string const& lang : languages) {
+  for (std::string const& lang : languagesToEnable) {
     needSetLanguageEnabledMaps[lang] = false;
 
     if (lang == "Rust" &&
@@ -874,6 +889,15 @@ void cmGlobalGenerator::EnableLanguage(
                                            cmExperimental::Feature::Rust)) {
       mf->IssueMessage(MessageType::FATAL_ERROR,
                        "Experimental Rust support is not enabled.");
+      cmSystemTools::SetFatalErrorOccurred();
+      return;
+    }
+
+    if (lang == "SYCL" &&
+        !cmExperimental::HasSupportEnabled(*this->Makefiles[0].get(),
+                                           cmExperimental::Feature::SYCL)) {
+      mf->IssueMessage(MessageType::FATAL_ERROR,
+                       "Experimental SYCL support is not enabled.");
       cmSystemTools::SetFatalErrorOccurred();
       return;
     }
@@ -971,7 +995,7 @@ void cmGlobalGenerator::EnableLanguage(
   }
   // loop over languages again loading CMake(LANG)Information.cmake
   //
-  for (std::string const& lang : languages) {
+  for (std::string const& lang : languagesToEnable) {
     if (lang == "NONE") {
       this->SetLanguageEnabled("NONE", mf);
       continue;
@@ -1118,7 +1142,7 @@ void cmGlobalGenerator::EnableLanguage(
   }
   // Inform any extra generator of the new language.
   if (this->ExtraGenerator) {
-    this->ExtraGenerator->EnableLanguage(languages, mf, false);
+    this->ExtraGenerator->EnableLanguage(languagesToEnable, mf, false);
   }
 
   if (fatalError) {
@@ -1593,16 +1617,15 @@ bool cmGlobalGenerator::CheckALLOW_DUPLICATE_CUSTOM_TARGETS() const
   }
 
   // This generator does not support duplicate custom targets.
-  std::ostringstream e;
-  // clang-format off
-  e << "This project has enabled the ALLOW_DUPLICATE_CUSTOM_TARGETS "
-       "global property.  "
-       "The \"" << this->GetName() << "\" generator does not support "
-       "duplicate custom targets.  "
-       "Consider using a Makefiles generator or fix the project to not "
-       "use duplicate target names.";
-  // clang-format on
-  cmSystemTools::Error(e.str());
+  cmSystemTools::Error(
+    cmStrCat("This project has enabled the ALLOW_DUPLICATE_CUSTOM_TARGETS "
+             "global property.  "
+             "The \"",
+             this->GetName(),
+             "\" generator does not support "
+             "duplicate custom targets.  "
+             "Consider using a Makefiles generator or fix the project to not "
+             "use duplicate target names."));
   return false;
 }
 
@@ -1625,17 +1648,17 @@ bool cmGlobalGenerator::UnsupportedVariableIsDefined(std::string const& name,
                                                      bool supported) const
 {
   if (!supported && this->Makefiles.front()->GetDefinition(name)) {
-    std::ostringstream e;
-    /* clang-format off */
-    e <<
-      "Generator\n"
-      "  " << this->GetName() << "\n"
-      "does not support variable\n"
-      "  " << name << "\n"
-      "but it has been specified."
-      ;
-    /* clang-format on */
-    this->GetCMakeInstance()->IssueMessage(MessageType::FATAL_ERROR, e.str());
+    this->GetCMakeInstance()->IssueMessage(
+      MessageType::FATAL_ERROR,
+      cmStrCat("Generator\n"
+               "  ",
+               this->GetName(),
+               "\n"
+               "does not support variable\n"
+               "  ",
+               name,
+               "\n"
+               "but it has been specified."));
     return true;
   }
 
@@ -1796,13 +1819,21 @@ bool cmGlobalGenerator::Compute()
 
 #ifndef CMAKE_BOOTSTRAP
   bool isTryCompile = this->GetGlobalSetting("IN_TRY_COMPILE").IsOn();
-  bool sbomEnabled = cmExperimental::HasSupportEnabled(
-    *this->Makefiles[0], cmExperimental::Feature::GenerateSbom);
 
   // Automatically generate one SBOM per export set not already tied to an
   // explicit install(SBOM) call.
   cmValue sbomFormat = this->GetGlobalSetting("CMAKE_INSTALL_SBOM_FORMATS");
-  if (sbomFormat.IsSet() && sbomEnabled && !isTryCompile) {
+  if (sbomFormat.IsSet() && !isTryCompile) {
+    cmSbomArguments formatArgs;
+    formatArgs.Format = *sbomFormat;
+    if (formatArgs.GetFormat() == cmSbomArguments::SbomFormat::NONE) {
+      this->Makefiles[0]->IssueMessage(
+        MessageType::FATAL_ERROR,
+        cmStrCat("CMAKE_INSTALL_SBOM_FORMATS given invalid format \"",
+                 *sbomFormat, "\"."));
+      return false;
+    }
+
     std::string projectName = this->LocalGenerators[0]->GetProjectName();
     for (auto& exportSet : this->ExportSets) {
       bool isCovered =
@@ -1816,6 +1847,7 @@ bool cmGlobalGenerator::Compute()
       }
 
       cmSbomArguments args;
+      args.Format = *sbomFormat;
       args.ProjectName = projectName;
       args.PackageName = exportSet.first;
       std::string dest = args.GetDefaultDestination(
@@ -1868,6 +1900,14 @@ bool cmGlobalGenerator::Compute()
   // Compute the manifest of main targets generated.
   for (auto const& localGen : this->LocalGenerators) {
     localGen->ComputeTargetManifest();
+  }
+
+  // Register test preparation dependencies after custom-command outputs are
+  // known, but before generators compute their build graphs.
+  for (auto const& localGen : this->LocalGenerators) {
+    for (auto const& tester : localGen->GetMakefile()->GetTestGenerators()) {
+      tester->Compute(localGen.get());
+    }
   }
 
   // Compute the inter-target dependencies.
@@ -1967,36 +2007,26 @@ void cmGlobalGenerator::Generate()
   this->CheckTargetLinkLibraries();
 
   if (!this->CMP0068WarnTargets.empty()) {
-    std::ostringstream w;
-    /* clang-format off */
-    w <<
-      cmPolicies::GetPolicyWarning(cmPolicies::CMP0068) << "\n"
-      "For compatibility with older versions of CMake, the install_name "
-      "fields for the following targets are still affected by RPATH "
-      "settings:\n"
-      ;
-    /* clang-format on */
-    for (std::string const& t : this->CMP0068WarnTargets) {
-      w << ' ' << t << '\n';
-    }
-    this->GetCMakeInstance()->IssueDiagnostic(cmDiagnostics::CMD_POLICY,
-                                              w.str());
+    this->GetCMakeInstance()->IssueDiagnostic(
+      cmDiagnostics::CMD_POLICY,
+      cmStrCat(cmPolicies::GetPolicyWarning(cmPolicies::CMP0068),
+               "\n"
+               "For compatibility with older versions of CMake, the "
+               "install_name "
+               "fields for the following targets are still affected by RPATH "
+               "settings:\n",
+               cmWrap(" ", this->CMP0068WarnTargets, "\n", "")));
   }
 
   if (!this->CMP0224WarnTests.empty()) {
-    std::ostringstream w;
-    /* clang-format off */
-    w <<
-      cmPolicies::GetPolicyWarning(cmPolicies::CMP0224) << "\n"
-      "For compatibility with older versions of CMake, the fixtures of the "
-      "following tests will use EACH_TEST_SEPARATELY mode:\n"
-      ;
-    /* clang-format on */
-    for (std::string const& t : this->CMP0224WarnTests) {
-      w << ' ' << t << '\n';
-    }
-    this->GetCMakeInstance()->IssueDiagnostic(cmDiagnostics::CMD_POLICY,
-                                              w.str());
+    this->GetCMakeInstance()->IssueDiagnostic(
+      cmDiagnostics::CMD_POLICY,
+      cmStrCat(
+        cmPolicies::GetPolicyWarning(cmPolicies::CMP0224),
+        "\n"
+        "For compatibility with older versions of CMake, the fixtures of the "
+        "following tests will use EACH_TEST_SEPARATELY mode:\n",
+        cmWrap(" ", this->CMP0224WarnTests, "\n", "")));
   }
 }
 
@@ -2138,7 +2168,7 @@ void cmGlobalGenerator::WriteCxxImportErrorModules()
       for (auto const& config : configs) {
         auto dir = tgt->GetSupportDirectory();
         if (this->IsMultiConfig()) {
-          dir = cmStrCat(dir, '/', config);
+          dir = cmStrCat(std::move(dir), '/', config);
         }
         cmSystemTools::MakeDirectory(dir);
 
@@ -2835,24 +2865,27 @@ std::string cmGlobalGenerator::GenerateCMakeBuildCommand(
   makeCommand =
     cmStrCat(cmSystemTools::ConvertToOutputPath(makeCommand), " --build .");
   if (!config.empty()) {
-    makeCommand = cmStrCat(makeCommand, " --config \"", config, '"');
+    makeCommand =
+      cmStrCat(std::move(makeCommand), " --config \"", config, '"');
   }
   if (!parallel.empty()) {
-    makeCommand = cmStrCat(makeCommand, " --parallel \"", parallel, '"');
+    makeCommand =
+      cmStrCat(std::move(makeCommand), " --parallel \"", parallel, '"');
   }
   if (!target.empty()) {
-    makeCommand = cmStrCat(makeCommand, " --target \"", target, '"');
+    makeCommand =
+      cmStrCat(std::move(makeCommand), " --target \"", target, '"');
   }
   char const* sep = " -- ";
   if (ignoreErrors) {
     char const* iflag = this->GetBuildIgnoreErrorsFlag();
     if (iflag && *iflag) {
-      makeCommand = cmStrCat(makeCommand, sep, iflag);
+      makeCommand = cmStrCat(std::move(makeCommand), sep, iflag);
       sep = " ";
     }
   }
   if (!native.empty()) {
-    makeCommand = cmStrCat(makeCommand, sep, native);
+    makeCommand = cmStrCat(std::move(makeCommand), sep, native);
   }
   return makeCommand;
 }
@@ -2995,11 +3028,12 @@ bool cmGlobalGenerator::IsExcluded(cmLocalGenerator const* root,
     // Check whether the genex expansion of the property agrees in all
     // configurations.
     if (trueCount > 0 && falseCount > 0) {
-      std::ostringstream e;
-      e << "The EXCLUDE_FROM_ALL property of target \"" << target->GetName()
-        << "\" varies by configuration. This is not supported by the \""
-        << root->GetGlobalGenerator()->GetName() << "\" generator.";
-      mf->IssueMessage(MessageType::FATAL_ERROR, e.str());
+      mf->IssueMessage(
+        MessageType::FATAL_ERROR,
+        cmStrCat("The EXCLUDE_FROM_ALL property of target \"",
+                 target->GetName(),
+                 "\" varies by configuration. This is not supported by the \"",
+                 root->GetGlobalGenerator()->GetName(), "\" generator."));
     }
     return trueCount;
   }
@@ -3248,9 +3282,15 @@ std::vector<std::string> cmGlobalGenerator::GetTestBuildDependencyPaths(
       }
       continue;
     }
-    uniqueDeps.insert(target->GetFullPath(config));
+    uniqueDeps.insert(this->GetTestBuildDependencyPath(target, config));
   }
   return { uniqueDeps.begin(), uniqueDeps.end() };
+}
+
+std::string cmGlobalGenerator::GetTestBuildDependencyPath(
+  cmGeneratorTarget const* target, std::string const& config) const
+{
+  return target->GetFullPath(config);
 }
 
 // If the file has no extension it's either a raw executable or might

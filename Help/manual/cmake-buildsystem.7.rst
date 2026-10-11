@@ -419,6 +419,35 @@ Acceptable file set types are:
   when building dependents. Sources specified by
   :prop_fs:`INTERFACE_SOURCES` propagate transitively to dependents.
 
+``SYCL``
+  .. versionadded:: 4.5
+
+  An alias for ``SOURCES`` that initializes the file set's
+  :prop_fs:`LANGUAGE` property to ``SYCL``.  Files in the set are compiled as
+  SYCL sources even when their file name extension would normally select
+  another language.  The source file's :prop_sf:`LANGUAGE` property is not
+  changed.
+
+  The file set is recorded as type ``SOURCES`` and otherwise has the same
+  behavior and target properties as that type.
+
+  This alias is experimental and gated by ``CMAKE_EXPERIMENTAL_SYCL``.
+
+``SYCL_HEADERS``
+  .. versionadded:: 4.5
+
+  An alias for ``HEADERS`` that initializes the file set's
+  :prop_fs:`LANGUAGE` property to ``SYCL``.  A target compiles all of its C++
+  sources as SYCL when this file set is visible to its own build, or is
+  reachable through the interface of a linked target.  This behavior
+  propagates transitively through linked target interfaces.
+
+  The file set is recorded as type ``HEADERS`` and otherwise has the same
+  behavior and target properties as that type.  The header files themselves
+  are not compiled.
+
+  This alias is experimental and gated by ``CMAKE_EXPERIMENTAL_SYCL``.
+
 ``CXX_MODULES``
   .. versionadded:: 3.28
 
@@ -570,6 +599,12 @@ for compiling a target.
   List of header files to precompile and include when compiling
   sources in the target.
 
+:prop_tgt:`COMPILE_WRAPPERS`
+  .. versionadded:: 4.5
+
+  List of wrapper names to be prepended to the compile commands for a target's
+  sources. See also :prop_gbl:`CMAKE_COMPILE_WRAPPER_<NAME>`.
+
 :prop_tgt:`AUTOMOC_MACRO_NAMES`
   .. versionadded:: 3.10
 
@@ -626,6 +661,13 @@ for linking a target.
   shared library, or module library.  For example, linker scripts specified
   via :prop_tgt:`LINK_OPTIONS` may be listed here such that changing them
   causes binaries to be linked again.
+
+:prop_tgt:`LINK_WRAPPERS`
+  .. versionadded:: 4.5
+
+  List of wrapper names to be prepended to the link command for a target's
+  output artifact, if it is an executable, shared library, or module library.
+  See also :prop_gbl:`CMAKE_LINK_WRAPPER_<NAME>`.
 
 .. _`Target Usage Requirements`:
 
@@ -760,6 +802,13 @@ compiling consumers.
   List of header files to precompile and include when compiling
   sources in the target's consumers.
 
+:prop_tgt:`INTERFACE_COMPILE_WRAPPERS`
+  .. versionadded:: 4.5
+
+  List of wrapper names to be prepended to the compile commands when compiling
+  sources in the target's consumers. See also
+  :prop_gbl:`CMAKE_COMPILE_WRAPPER_<NAME>`.
+
 :prop_tgt:`INTERFACE_AUTOMOC_MACRO_NAMES`
   .. versionadded:: 3.27
 
@@ -808,6 +857,13 @@ linking consumers.
 
   List of files on which linking the target's consumers depends, for
   those that are executables, shared libraries, or module libraries.
+
+:prop_tgt:`INTERFACE_LINK_WRAPPERS`
+  .. versionadded:: 4.5
+
+  List of wrapper names to be prepended to the link commands for a target's
+  consumers' output artifact, for those that are executables, shared libraries,
+  and module libraries. See also :prop_gbl:`CMAKE_LINK_WRAPPER_<NAME>`.
 
 .. _`Custom Transitive Properties`:
 

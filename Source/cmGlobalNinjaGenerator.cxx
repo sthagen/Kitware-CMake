@@ -240,15 +240,16 @@ void cmGlobalNinjaGenerator::WriteBuild(std::ostream& os,
   {
     // Write explicit outputs
     for (std::string const& output : build.Outputs) {
-      buildStr = cmStrCat(buildStr, ' ', this->EncodePath(output));
+      buildStr = cmStrCat(std::move(buildStr), ' ', this->EncodePath(output));
     }
     // Write implicit outputs
     if (!build.ImplicitOuts.empty()) {
       // Assume Ninja is new enough to support implicit outputs.
       // Callers should not populate this field otherwise.
-      buildStr = cmStrCat(buildStr, " |");
+      buildStr = cmStrCat(std::move(buildStr), " |");
       for (std::string const& implicitOut : build.ImplicitOuts) {
-        buildStr = cmStrCat(buildStr, ' ', this->EncodePath(implicitOut));
+        buildStr =
+          cmStrCat(std::move(buildStr), ' ', this->EncodePath(implicitOut));
       }
     }
 
@@ -259,16 +260,16 @@ void cmGlobalNinjaGenerator::WriteBuild(std::ostream& os,
     if (!build.WorkDirOuts.empty()) {
       if (this->SupportsImplicitOuts() && build.ImplicitOuts.empty()) {
         // Make them implicit outputs if supported by this version of Ninja.
-        buildStr = cmStrCat(buildStr, " |");
+        buildStr = cmStrCat(std::move(buildStr), " |");
       }
       for (std::string const& workdirOut : build.WorkDirOuts) {
-        buildStr = cmStrCat(buildStr, " ${cmake_ninja_workdir}",
+        buildStr = cmStrCat(std::move(buildStr), " ${cmake_ninja_workdir}",
                             this->EncodePath(workdirOut));
       }
     }
 
     // Write the rule.
-    buildStr = cmStrCat(buildStr, ": ", build.Rule);
+    buildStr = cmStrCat(std::move(buildStr), ": ", build.Rule);
   }
 
   std::string arguments;
@@ -277,14 +278,16 @@ void cmGlobalNinjaGenerator::WriteBuild(std::ostream& os,
 
     // Write explicit dependencies.
     for (std::string const& explicitDep : build.ExplicitDeps) {
-      arguments += cmStrCat(' ', this->EncodePath(explicitDep));
+      arguments =
+        cmStrCat(std::move(arguments), ' ', this->EncodePath(explicitDep));
     }
 
     // Write implicit dependencies.
     if (!build.ImplicitDeps.empty()) {
       arguments += " |";
       for (std::string const& implicitDep : build.ImplicitDeps) {
-        arguments += cmStrCat(' ', this->EncodePath(implicitDep));
+        arguments =
+          cmStrCat(std::move(arguments), ' ', this->EncodePath(implicitDep));
       }
     }
 
@@ -292,7 +295,8 @@ void cmGlobalNinjaGenerator::WriteBuild(std::ostream& os,
     if (!build.OrderOnlyDeps.empty()) {
       arguments += " ||";
       for (std::string const& orderOnlyDep : build.OrderOnlyDeps) {
-        arguments += cmStrCat(' ', this->EncodePath(orderOnlyDep));
+        arguments =
+          cmStrCat(std::move(arguments), ' ', this->EncodePath(orderOnlyDep));
       }
     }
 
@@ -615,12 +619,11 @@ void cmGlobalNinjaGenerator::Generate()
   // Check minimum Ninja version.
   if (cmSystemTools::VersionCompare(cmSystemTools::OP_LESS, this->NinjaVersion,
                                     RequiredNinjaVersion())) {
-    std::ostringstream msg;
-    msg << "The detected version of Ninja (" << this->NinjaVersion;
-    msg << ") is less than the version of Ninja required by CMake (";
-    msg << cmGlobalNinjaGenerator::RequiredNinjaVersion() << ").";
-    this->GetCMakeInstance()->IssueMessage(MessageType::FATAL_ERROR,
-                                           msg.str());
+    this->GetCMakeInstance()->IssueMessage(
+      MessageType::FATAL_ERROR,
+      cmStrCat("The detected version of Ninja (", this->NinjaVersion,
+               ") is less than the version of Ninja required by CMake (",
+               cmGlobalNinjaGenerator::RequiredNinjaVersion(), ")."));
     return;
   }
   this->InitOutputPathPrefix();
@@ -915,18 +918,17 @@ bool cmGlobalNinjaGenerator::CheckCxxModuleSupport(CxxModuleSupportQuery query)
     !this->CMakeInstance->GetIsInTryCompile() &&
     query == CxxModuleSupportQuery::Expected;
   if (diagnose) {
-    std::ostringstream e;
-    /* clang-format off */
-    e <<
-      "The Ninja generator does not support C++20 modules "
-      "using Ninja version \n"
-      "  " << this->NinjaVersion << "\n"
-      "due to lack of required features.  "
-      "Ninja " << RequiredNinjaVersionForDyndepsCxx() <<
-      " or higher is required."
-      ;
-    /* clang-format on */
-    this->GetCMakeInstance()->IssueMessage(MessageType::FATAL_ERROR, e.str());
+    this->GetCMakeInstance()->IssueMessage(
+      MessageType::FATAL_ERROR,
+      cmStrCat("The Ninja generator does not support C++20 modules "
+               "using Ninja version \n"
+               "  ",
+               this->NinjaVersion,
+               "\n"
+               "due to lack of required features.  "
+               "Ninja ",
+               RequiredNinjaVersionForDyndepsCxx(),
+               " or higher is required."));
     cmSystemTools::SetFatalErrorOccurred();
   }
   return false;
@@ -938,17 +940,17 @@ bool cmGlobalNinjaGenerator::CheckFortran(cmMakefile* mf) const
     return true;
   }
 
-  std::ostringstream e;
-  /* clang-format off */
-  e <<
-    "The Ninja generator does not support Fortran using Ninja version\n"
-    "  " << this->NinjaVersion << "\n"
-    "due to lack of required features.  "
-    "Ninja " << RequiredNinjaVersionForDyndepsFortran() <<
-    " or higher is required."
-    ;
-  /* clang-format on */
-  mf->IssueMessage(MessageType::FATAL_ERROR, e.str());
+  mf->IssueMessage(
+    MessageType::FATAL_ERROR,
+    cmStrCat("The Ninja generator does not support Fortran using Ninja "
+             "version\n"
+             "  ",
+             this->NinjaVersion,
+             "\n"
+             "due to lack of required features.  "
+             "Ninja ",
+             RequiredNinjaVersionForDyndepsFortran(),
+             " or higher is required."));
   cmSystemTools::SetFatalErrorOccurred();
   return false;
 }
@@ -959,17 +961,16 @@ bool cmGlobalNinjaGenerator::CheckISPC(cmMakefile* mf) const
     return true;
   }
 
-  std::ostringstream e;
-  /* clang-format off */
-  e <<
-    "The Ninja generator does not support ISPC using Ninja version\n"
-    "  " << this->NinjaVersion << "\n"
-    "due to lack of required features.  "
-    "Ninja " << RequiredNinjaVersionForMultipleOutputs() <<
-    " or higher is required."
-    ;
-  /* clang-format on */
-  mf->IssueMessage(MessageType::FATAL_ERROR, e.str());
+  mf->IssueMessage(
+    MessageType::FATAL_ERROR,
+    cmStrCat("The Ninja generator does not support ISPC using Ninja version\n"
+             "  ",
+             this->NinjaVersion,
+             "\n"
+             "due to lack of required features.  "
+             "Ninja ",
+             RequiredNinjaVersionForMultipleOutputs(),
+             " or higher is required."));
   cmSystemTools::SetFatalErrorOccurred();
   return false;
 }
@@ -1308,7 +1309,7 @@ void cmGlobalNinjaGenerator::WriteTestPrepTargets()
 
     std::map<std::string, TestPrepTarget> testPrepTargets;
     for (auto const& localGen : this->LocalGenerators) {
-      auto* lg = static_cast<cmLocalNinjaGenerator*>(localGen.get());
+      cmLocalGenerator* lg = localGen.get();
       auto const& testGenerators = lg->GetMakefile()->GetTestGenerators();
       for (auto const& tester : testGenerators) {
         cmTestGenerator::BuildDependencies testDeps;
@@ -1330,6 +1331,27 @@ void cmGlobalNinjaGenerator::WriteTestPrepTargets()
              testDeps.Files) {
           testPrepTarget.ExplicitDeps.push_back(
             this->ConvertToNinjaPath(file.Path));
+        }
+      }
+
+      cmLocalGenerator::DirectoryTestPrepTarget directoryTarget;
+      if (!lg->GetDirectoryTestPrepTarget(directoryTarget, config)) {
+        continue;
+      }
+
+      std::string const depName =
+        this->ConvertToNinjaPath(directoryTarget.Name);
+      TestPrepTarget& testPrepTarget = testPrepTargets[depName];
+      testPrepTarget.Comment = std::move(directoryTarget.Comment);
+
+      for (cmLocalGenerator::DirectoryTestPrepDependency const& dep :
+           directoryTarget.Dependencies) {
+        if (dep.Target) {
+          this->AppendTargetOutputs(dep.Target, testPrepTarget.ExplicitDeps,
+                                    config, DependOnTargetArtifact);
+        } else {
+          testPrepTarget.ExplicitDeps.push_back(
+            this->ConvertToNinjaPath(dep.Raw));
         }
       }
     }
@@ -1369,7 +1391,8 @@ void cmGlobalNinjaGenerator::WriteTestPrepTargets()
       }
     }
   } else {
-    writeConfig(std::string(), *this->GetCommonFileStream());
+    writeConfig(this->Makefiles.front()->GetSafeDefinition("CMAKE_BUILD_TYPE"),
+                *this->GetCommonFileStream());
   }
 }
 
@@ -2015,19 +2038,21 @@ void cmGlobalNinjaGenerator::WriteTargetRebuildManifest(std::ostream& os)
     reBuild.ExplicitDeps.push_back(verifyStampFile);
   } else if (!this->SupportsManifestRestat() &&
              cm->DoWriteGlobVerifyTarget()) {
-    std::ostringstream msg;
-    msg << "The detected version of Ninja:\n"
-        << "  " << this->NinjaVersion << "\n"
-        << "is less than the version of Ninja required by CMake for adding "
-           "restat dependencies to the build.ninja manifest regeneration "
-           "target:\n"
-        << "  "
-        << cmGlobalNinjaGenerator::RequiredNinjaVersionForManifestRestat()
-        << "\n";
-    msg << "Any pre-check scripts, such as those generated for file(GLOB "
-           "CONFIGURE_DEPENDS), will not be run by Ninja.";
-    this->GetCMakeInstance()->IssueDiagnostic(cmDiagnostics::CMD_AUTHOR,
-                                              msg.str());
+    this->GetCMakeInstance()->IssueDiagnostic(
+      cmDiagnostics::CMD_AUTHOR,
+      cmStrCat(
+        "The detected version of Ninja:\n"
+        "  ",
+        this->NinjaVersion,
+        "\n"
+        "is less than the version of Ninja required by CMake for adding "
+        "restat dependencies to the build.ninja manifest regeneration "
+        "target:\n"
+        "  ",
+        cmGlobalNinjaGenerator::RequiredNinjaVersionForManifestRestat(),
+        "\n"
+        "Any pre-check scripts, such as those generated for file(GLOB "
+        "CONFIGURE_DEPENDS), will not be run by Ninja."));
   }
 
   std::sort(reBuild.ImplicitDeps.begin(), reBuild.ImplicitDeps.end());
@@ -3312,7 +3337,7 @@ void cmGlobalNinjaGenerator::AppendDirectoryForConfig(
   std::string const& suffix, std::string& dir)
 {
   if (!config.empty() && this->IsMultiConfig()) {
-    dir += cmStrCat(prefix, config, suffix);
+    dir = cmStrCat(std::move(dir), prefix, config, suffix);
   }
 }
 
@@ -3498,12 +3523,12 @@ bool cmGlobalNinjaMultiGenerator::InspectConfigTypeVariables()
     this->DefaultFileConfig = configsList.front();
   }
   if (!configs.count(this->DefaultFileConfig)) {
-    std::ostringstream msg;
-    msg << "The configuration specified by "
-        << "CMAKE_DEFAULT_BUILD_TYPE (" << this->DefaultFileConfig
-        << ") is not present in CMAKE_CONFIGURATION_TYPES";
-    this->GetCMakeInstance()->IssueMessage(MessageType::FATAL_ERROR,
-                                           msg.str());
+    this->GetCMakeInstance()->IssueMessage(
+      MessageType::FATAL_ERROR,
+      cmStrCat("The configuration specified by "
+               "CMAKE_DEFAULT_BUILD_TYPE (",
+               this->DefaultFileConfig,
+               ") is not present in CMAKE_CONFIGURATION_TYPES"));
     return false;
   }
 
@@ -3511,11 +3536,9 @@ bool cmGlobalNinjaMultiGenerator::InspectConfigTypeVariables()
     "CMAKE_CROSS_CONFIGS") };
   auto crossConfigs = ListSubsetWithAll(configs, configs, crossConfigsList);
   if (!crossConfigs) {
-    std::ostringstream msg;
-    msg << "CMAKE_CROSS_CONFIGS is not a subset of "
-        << "CMAKE_CONFIGURATION_TYPES";
-    this->GetCMakeInstance()->IssueMessage(MessageType::FATAL_ERROR,
-                                           msg.str());
+    this->GetCMakeInstance()->IssueMessage(
+      MessageType::FATAL_ERROR,
+      "CMAKE_CROSS_CONFIGS is not a subset of CMAKE_CONFIGURATION_TYPES");
     return false;
   }
   this->CrossConfigs = *crossConfigs;
@@ -3528,11 +3551,10 @@ bool cmGlobalNinjaMultiGenerator::InspectConfigTypeVariables()
   if (!defaultConfigsString.empty() &&
       defaultConfigsString != this->DefaultFileConfig &&
       (this->DefaultFileConfig.empty() || this->CrossConfigs.empty())) {
-    std::ostringstream msg;
-    msg << "CMAKE_DEFAULT_CONFIGS cannot be used without "
-        << "CMAKE_DEFAULT_BUILD_TYPE or CMAKE_CROSS_CONFIGS";
-    this->GetCMakeInstance()->IssueMessage(MessageType::FATAL_ERROR,
-                                           msg.str());
+    this->GetCMakeInstance()->IssueMessage(
+      MessageType::FATAL_ERROR,
+      "CMAKE_DEFAULT_CONFIGS cannot be used without "
+      "CMAKE_DEFAULT_BUILD_TYPE or CMAKE_CROSS_CONFIGS");
     return false;
   }
 
@@ -3542,10 +3564,9 @@ bool cmGlobalNinjaMultiGenerator::InspectConfigTypeVariables()
       ListSubsetWithAll(this->GetCrossConfigs(this->DefaultFileConfig),
                         this->CrossConfigs, defaultConfigsList);
     if (!defaultConfigs) {
-      std::ostringstream msg;
-      msg << "CMAKE_DEFAULT_CONFIGS is not a subset of CMAKE_CROSS_CONFIGS";
-      this->GetCMakeInstance()->IssueMessage(MessageType::FATAL_ERROR,
-                                             msg.str());
+      this->GetCMakeInstance()->IssueMessage(
+        MessageType::FATAL_ERROR,
+        "CMAKE_DEFAULT_CONFIGS is not a subset of CMAKE_CROSS_CONFIGS");
       return false;
     }
     this->DefaultConfigs = *defaultConfigs;

@@ -24,6 +24,7 @@
 #include "cmsys/String.h"
 
 #include "cmAlgorithms.h"
+#include "cmCMakePkgConfigCommand.h"
 #include "cmConfigureLog.h"
 #include "cmDependencyProvider.h"
 #include "cmDiagnostics.h"
@@ -88,7 +89,7 @@ std::size_t collectPathsForDebug(std::string& buffer,
     return 0;
   }
   for (auto i = startIndex; i < paths.size(); i++) {
-    buffer += cmStrCat("  ", paths[i].Path, '\n');
+    buffer = cmStrCat(std::move(buffer), "  ", paths[i].Path, '\n');
   }
   return paths.size();
 }
@@ -932,17 +933,16 @@ bool cmFindPackageCommand::InitialPass(std::vector<std::string> const& args)
     this->UseCpsFiles = false;
   }
   if (!this->UseFindModules && !this->UseConfigFiles) {
-    std::ostringstream e;
-    e << "given options exclusive to Module mode:\n";
+    std::string e = "given options exclusive to Module mode:\n";
     for (auto si : moduleArgs) {
-      e << "  " << args[si] << "\n";
+      e = cmStrCat(std::move(e), "  ", args[si], '\n');
     }
-    e << "and options exclusive to Config mode:\n";
+    e = cmStrCat(std::move(e), "and options exclusive to Config mode:\n");
     for (auto si : configArgs) {
-      e << "  " << args[si] << "\n";
+      e = cmStrCat(std::move(e), "  ", args[si], '\n');
     }
-    e << "The options are incompatible.";
-    this->SetError(e.str());
+    e = cmStrCat(std::move(e), "The options are incompatible.");
+    this->SetError(e);
     return false;
   }
 
@@ -1552,10 +1552,11 @@ bool cmFindPackageCommand::FindModule(bool& found)
     moduleFileName, system, this->DebugModeEnabled(), debugBuffer);
   if (this->DebugModeEnabled()) {
     if (mfile.empty()) {
-      debugBuffer = cmStrCat(debugBuffer, "The file was not found.\n");
-    } else {
       debugBuffer =
-        cmStrCat(debugBuffer, "The file was found at\n  ", mfile, '\n');
+        cmStrCat(std::move(debugBuffer), "The file was not found.\n");
+    } else {
+      debugBuffer = cmStrCat(std::move(debugBuffer),
+                             "The file was found at\n  ", mfile, '\n');
     }
     this->DebugBuffer = cmStrCat(this->DebugBuffer, debugBuffer);
   }
@@ -2193,8 +2194,17 @@ bool cmFindPackageCommand::FindPackageDependencies(
   std::string const& filePath, cmPackageInfoReader const& reader,
   RequiredStatus required)
 {
-  // Get package requirements.
-  for (cmPackageRequirement const& dep : reader.GetRequirements()) {
+  for (auto const& dep : reader.GetRequirements()) {
+    // Try domain-based resolution first.
+#ifndef CMAKE_BOOTSTRAP
+    if (cm::contains(dep.Domains, cm::PackageDomain::PkgConfig)) {
+      cmExecutionStatus status{ *this->Makefile };
+      if (cmImportPkgConfigPackage(*this->Makefile, status, dep.Name)) {
+        continue;
+      }
+    }
+#endif
+
     cmExecutionStatus status{ *this->Makefile };
     cmMakefile::CallRAII scope{ this->Makefile, filePath, status };
 
@@ -2526,7 +2536,7 @@ void cmFindPackageCommand::FillPrefixesCMakeEnvironment()
   // And now the general CMake environment variables
   paths.AddEnvPath("CMAKE_PREFIX_PATH");
   if (this->DebugModeEnabled()) {
-    debugBuffer = cmStrCat(debugBuffer,
+    debugBuffer = cmStrCat(std::move(debugBuffer),
                            "CMAKE_PREFIX_PATH env variable "
                            "[CMAKE_FIND_USE_CMAKE_ENVIRONMENT_PATH].\n");
     debugOffset = collectPathsForDebug(debugBuffer, paths, debugOffset);
@@ -2536,7 +2546,7 @@ void cmFindPackageCommand::FillPrefixesCMakeEnvironment()
   paths.AddEnvPath("CMAKE_APPBUNDLE_PATH");
   if (this->DebugModeEnabled()) {
     debugBuffer =
-      cmStrCat(debugBuffer,
+      cmStrCat(std::move(debugBuffer),
                "CMAKE_FRAMEWORK_PATH and CMAKE_APPBUNDLE_PATH env "
                "variables [CMAKE_FIND_USE_CMAKE_ENVIRONMENT_PATH].\n");
     collectPathsForDebug(debugBuffer, paths, debugOffset);
@@ -2560,7 +2570,7 @@ void cmFindPackageCommand::FillPrefixesCMakeVariable()
   paths.AddCMakePath("CMAKE_APPBUNDLE_PATH");
   if (this->DebugModeEnabled()) {
     debugBuffer =
-      cmStrCat(debugBuffer,
+      cmStrCat(std::move(debugBuffer),
                "CMAKE_FRAMEWORK_PATH and CMAKE_APPBUNDLE_PATH variables "
                "[CMAKE_FIND_USE_CMAKE_PATH].\n");
     collectPathsForDebug(debugBuffer, paths, debugOffset);

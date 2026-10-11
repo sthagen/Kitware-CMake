@@ -9,7 +9,6 @@
 #include <functional>
 #include <iterator>
 #include <map>
-#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -24,6 +23,7 @@
 
 #include "cmCommonTargetGenerator.h"
 #include "cmCryptoHash.h"
+#include "cmFastbuildLinkLineComputer.h"
 #include "cmFastbuildTargetGenerator.h"
 #include "cmFileSetMetadata.h"
 #include "cmGeneratedFileStream.h"
@@ -33,6 +33,8 @@
 #include "cmGeneratorTarget.h"
 #include "cmGlobalCommonGenerator.h"
 #include "cmGlobalFastbuildGenerator.h"
+#include "cmInstrumentation.h"
+#include "cmInstrumentationQuery.h"
 #include "cmLinkLineComputer.h"
 #include "cmLinkLineDeviceComputer.h"
 #include "cmList.h"
@@ -143,7 +145,8 @@ cmFastbuildNormalTargetGenerator::cmFastbuildNormalTargetGenerator(
 std::string cmFastbuildNormalTargetGenerator::DetectCompilerFlags(
   cmSourceFile const& srcFile, std::string const& arch)
 {
-  std::string const language = srcFile.GetLanguage();
+  std::string const language =
+    this->GeneratorTarget->GetSourceFileLanguage(&srcFile, Config);
   cmGeneratorExpressionInterpreter genexInterpreter(
     this->GetLocalGenerator(), Config, this->GeneratorTarget, language);
 
@@ -172,7 +175,8 @@ std::string cmFastbuildNormalTargetGenerator::DetectCompilerFlags(
 
   std::string compileFlags =
     CompileFlagsByLangAndArch[std::make_pair(language, arch)];
-  this->GeneratorTarget->AddExplicitLanguageFlags(compileFlags, srcFile);
+  this->GeneratorTarget->AddExplicitLanguageFlags(compileFlags, srcFile,
+                                                  Config);
 
   if (cmValue const cflags = srcFile.GetProperty(COMPILE_FLAGS)) {
     this->LocalGenerator->AppendFlags(
@@ -237,15 +241,18 @@ void cmFastbuildNormalTargetGenerator::GetLinkerExecutableAndArgs(
 
   LogMessage("Link Command: " + command);
 
-  auto const& compilers = this->GetGlobalGenerator()->Compilers;
-  auto const linkerLauncherVarName = FASTBUILD_LINKER_LAUNCHER_PREFIX +
-    this->GeneratorTarget->GetLinkerLanguage(Config);
-  auto const iter = compilers.find(linkerLauncherVarName);
+  auto const launcher = cmCommonTargetGenerator::GetLinkerLauncher(Config);
   // Tested in "RunCMake.LinkerLauncher" test.
-  if (iter != compilers.end()) {
-    LogMessage("Linker launcher: " + iter->first);
-    outLinkerExecutable = iter->second.Executable;
-    outLinkerArgs = cmStrCat(iter->second.Args, ' ', command);
+  if (!launcher.empty() &&
+      this->GeneratorTarget->GetType() != cm::TargetType::STATIC_LIBRARY) {
+    outLinkerExecutable = launcher.front();
+    outLinkerArgs.clear();
+    for (std::size_t i = 1; i < launcher.size(); ++i) {
+      outLinkerArgs = cmStrCat(
+        std::move(outLinkerArgs),
+        cmGlobalFastbuildGenerator::QuoteIfHasSpaces(launcher[i]), ' ');
+    }
+    outLinkerArgs += command;
   } else {
     SplitLinkerFromArgs(command, outLinkerExecutable, outLinkerArgs);
   }
@@ -374,15 +381,11 @@ bool cmFastbuildNormalTargetGenerator::DetectBaseLinkerCommand(
   std::string targetVersionMajor;
   std::string targetVersionMinor;
   {
-    std::ostringstream majorStream;
-    std::ostringstream minorStream;
     int major;
     int minor;
     this->GeneratorTarget->GetTargetVersion(major, minor);
-    majorStream << major;
-    minorStream << minor;
-    targetVersionMajor = majorStream.str();
-    targetVersionMinor = minorStream.str();
+    targetVersionMajor = std::to_string(major);
+    targetVersionMinor = std::to_string(minor);
   }
   vars.TargetVersionMajor = targetVersionMajor.c_str();
   vars.TargetVersionMinor = targetVersionMinor.c_str();
@@ -419,7 +422,7 @@ void cmFastbuildNormalTargetGenerator::ApplyLinkRuleLauncher(
     this->GetGeneratorTarget(), "RULE_LAUNCH_LINK", Config);
   if (cmNonempty(val)) {
     LogMessage("RULE_LAUNCH_LINK: " + val);
-    command = cmStrCat(val, ' ', command);
+    command = cmStrCat(val, ' ', std::move(command));
   }
 }
 
@@ -433,8 +436,8 @@ void cmFastbuildNormalTargetGenerator::ApplyLWYUToLinkerCommand(
     std::string args = " -E __run_co_compile --lwyu=";
     args += this->GetLocalGenerator()->EscapeForShell(*lwyuCheck);
 
-    args += cmStrCat(
-      " --source=",
+    args = cmStrCat(
+      std::move(args), " --source=",
       this->ConvertToFastbuildPath(this->GetGeneratorTarget()->GetFullPath(
         Config, cmStateEnums::RuntimeBinaryArtifact,
         /*realname=*/true)));
@@ -448,7 +451,8 @@ void cmFastbuildNormalTargetGenerator::ApplyLWYUToLinkerCommand(
 std::string cmFastbuildNormalTargetGenerator::ComputeDefines(
   cmSourceFile const& srcFile)
 {
-  std::string const language = srcFile.GetLanguage();
+  std::string const language =
+    this->GeneratorTarget->GetSourceFileLanguage(&srcFile, Config);
   std::set<std::string> defines;
   cmGeneratorExpressionInterpreter genexInterpreter(
     this->GetLocalGenerator(), Config, this->GeneratorTarget, language);
@@ -504,7 +508,8 @@ void cmFastbuildNormalTargetGenerator::ComputePCH(
       !node.PCHOutputFile.empty()) {
     return;
   }
-  std::string const language = srcFile.GetLanguage();
+  std::string const language =
+    this->GeneratorTarget->GetSourceFileLanguage(&srcFile, Config);
   cmGeneratorExpressionInterpreter genexInterpreter(
     this->GetLocalGenerator(), Config, this->GeneratorTarget, language);
 
@@ -573,8 +578,8 @@ void cmFastbuildNormalTargetGenerator::ComputePCH(
 
   // Reuse compiler options for PCH options.
   node.PCHOptions += origCompileOptions;
-  if (this->Makefile->GetSafeDefinition("CMAKE_" + language +
-                                        "_COMPILER_ID") == "MSVC") {
+  if (this->Makefile->GetSafeDefinition(
+        cmStrCat("CMAKE_", language, "_COMPILER_ID")) == "MSVC") {
     cmSystemTools::ReplaceString(node.PCHOptions,
                                  FASTBUILD_2_INPUT_PLACEHOLDER,
                                  FASTBUILD_3_INPUT_PLACEHOLDER);
@@ -775,7 +780,7 @@ std::string cmFastbuildNormalTargetGenerator::GetCudaCompileMode() const
   if (this->GeneratorTarget->GetPropertyAsBool("CUDA_SEPARABLE_COMPILATION")) {
     std::string const& rdcFlag =
       this->Makefile->GetRequiredDefinition("_CMAKE_CUDA_RDC_FLAG");
-    cudaCompileMode = cmStrCat(cudaCompileMode, rdcFlag, ' ');
+    cudaCompileMode = cmStrCat(std::move(cudaCompileMode), rdcFlag, ' ');
   }
   static std::array<cm::string_view, 4> const compileModes{
     { "PTX"_s, "CUBIN"_s, "FATBIN"_s, "OPTIX"_s }
@@ -786,7 +791,7 @@ std::string cmFastbuildNormalTargetGenerator::GetCudaCompileMode() const
     auto defName = cmStrCat("_CMAKE_CUDA_", mode, "_FLAG");
     if (this->GeneratorTarget->GetPropertyAsBool(propName)) {
       std::string const& flag = this->Makefile->GetRequiredDefinition(defName);
-      cudaCompileMode = cmStrCat(cudaCompileMode, flag);
+      cudaCompileMode = cmStrCat(std::move(cudaCompileMode), flag);
       useNormalCompileMode = false;
       break;
     }
@@ -794,7 +799,7 @@ std::string cmFastbuildNormalTargetGenerator::GetCudaCompileMode() const
   if (useNormalCompileMode) {
     std::string const& wholeFlag =
       this->Makefile->GetRequiredDefinition("_CMAKE_CUDA_WHOLE_FLAG");
-    cudaCompileMode = cmStrCat(cudaCompileMode, wholeFlag);
+    cudaCompileMode = cmStrCat(std::move(cudaCompileMode), wholeFlag);
   }
   return cudaCompileMode;
 }
@@ -978,7 +983,7 @@ void cmFastbuildNormalTargetGenerator::Generate()
   std::vector<std::string> objectDepends;
   AddObjectDependencies(fastbuildTarget, objectDepends);
 
-  GenerateCudaDeviceLink(fastbuildTarget);
+  GenerateDeviceLink(fastbuildTarget);
 
   GenerateLink(fastbuildTarget, objectDepends);
 
@@ -1151,19 +1156,30 @@ void cmFastbuildNormalTargetGenerator::CollapseAllExecsIntoOneScriptfile(
   }
   LogMessage("Writing collapsed Execs to " + scriptFileName);
   auto const shell = cmGlobalFastbuildGenerator::GetExternalShellExecutable();
+  char const* suffix = "\n";
+#if !defined(_WIN32) && !defined(CMAKE_BOOTSTRAP)
+  cmInstrumentation* instrumentation =
+    this->GetLocalGenerator()->GetCMakeInstance()->GetInstrumentation();
+  if (instrumentation->HasOption(
+        cmInstrumentationQuery::Option::ProcessMetrics)) {
+    // Prevent shell exec optimization from passing accumulated child resource
+    // usage to the final instrumentation wrapper.
+    suffix = " && :\n";
+  }
+#endif
   for (auto const& exec : execs) {
     if (exec.ScriptFile.empty()) {
       scriptFile << cmSystemTools::ConvertToOutputPath(exec.ExecExecutable)
-                 << " " << exec.ExecArguments << '\n';
+                 << " " << exec.ExecArguments << suffix;
     } else {
 #if defined(_WIN32)
       scriptFile << "call "
                  << cmSystemTools::ConvertToWindowsOutputPath(exec.ScriptFile)
-                 << '\n';
+                 << suffix;
 #else
       scriptFile << cmSystemTools::ConvertToOutputPath(shell) << " "
                  << cmSystemTools::ConvertToOutputPath(exec.ScriptFile)
-                 << '\n';
+                 << suffix;
 #endif
     }
   }
@@ -1311,7 +1327,8 @@ void cmFastbuildNormalTargetGenerator::AppendExtraResources(
 std::string cmFastbuildNormalTargetGenerator::GetCompileOptions(
   cmSourceFile const& srcFile, std::string const& arch)
 {
-  std::string const language = srcFile.GetLanguage();
+  std::string const language =
+    this->GeneratorTarget->GetSourceFileLanguage(&srcFile, Config);
   cmRulePlaceholderExpander::RuleVariables compileObjectVars =
     ComputeRuleVariables();
   std::string const compilerFlags = DetectCompilerFlags(srcFile, arch);
@@ -1353,27 +1370,32 @@ std::vector<std::string> cmFastbuildNormalTargetGenerator::GetArches() const
   return arches;
 }
 
-void cmFastbuildNormalTargetGenerator::GetCudaDeviceLinkLinkerAndArgs(
-  std::string& linker, std::string& args) const
+void cmFastbuildNormalTargetGenerator::GetDeviceLinkLinkerAndArgs(
+  std::string const& language, std::string& linker, std::string& args) const
 {
-  std::string linkCmd =
-    this->GetMakefile()->GetDefinition("CMAKE_CUDA_DEVICE_LINK_"
-                                       "LIBRARY");
+  this->GeneratorTarget->GetLinkInformation(this->Config);
+  cmGeneratorTarget::DeviceLinkSetter deviceLink(*this->GeneratorTarget);
+  std::string linkCmd = this->GetMakefile()->GetSafeDefinition(
+    cmStrCat("CMAKE_", language, "_DEVICE_LINK_LIBRARY"));
   auto vars = ComputeRuleVariables();
-  vars.Language = "CUDA";
-  vars.Objects = FASTBUILD_1_INPUT_PLACEHOLDER;
+  vars.Language = language.c_str();
+  // Libraries2 tracks archive changes; the computed link line already contains
+  // these archives in driver-required order, so expand only local objects
+  // here.
+  vars.Objects = FASTBUILD_1_0_INPUT_PLACEHOLDER;
   vars.Target = FASTBUILD_2_INPUT_PLACEHOLDER;
   std::unique_ptr<cmLinkLineDeviceComputer> linkLineComputer(
-    new cmLinkLineDeviceComputer(
+    new cmFastbuildLinkLineDeviceComputer(
       this->LocalGenerator,
-      this->LocalGenerator->GetStateSnapshot().GetDirectory()));
+      this->LocalGenerator->GetStateSnapshot().GetDirectory(),
+      this->GetGlobalGenerator(), language));
   std::string linkLibs;
   std::string targetFlags;
   std::string linkFlags;
   std::string frameworkPath;
   std::string linkPath;
-  // So that the call to "GetTargetFlags" does not pollute "LinkLibs" and
-  // "LinkFlags" with unneeded values.
+  // GetTargetFlags also collects host link flags and libraries, which are not
+  // part of the device link.
   std::string dummyLinkLibs;
   std::string dummyLinkFlags;
   this->LocalCommonGenerator->GetDeviceLinkFlags(
@@ -1391,22 +1413,23 @@ void cmFastbuildNormalTargetGenerator::GetCudaDeviceLinkLinkerAndArgs(
   SplitLinkerFromArgs(linkCmd, linker, args);
 }
 
-void cmFastbuildNormalTargetGenerator::GenerateCudaDeviceLink(
+void cmFastbuildNormalTargetGenerator::GenerateDeviceLink(
   FastbuildTarget& target) const
 {
   auto const arches = this->GetArches();
-  if (!requireDeviceLinking(*this->GeneratorTarget, *this->GetLocalGenerator(),
-                            Config)) {
+  std::string const language = deviceLinkLanguage(
+    *this->GeneratorTarget, *this->GetLocalGenerator(), Config);
+  if (language.empty()) {
     return;
   }
-  LogMessage("GenerateCudaDeviceLink(...)");
+  LogMessage("GenerateDeviceLink(...)");
   for (auto const& arch : arches) {
     std::string linker;
     std::string args;
-    GetCudaDeviceLinkLinkerAndArgs(linker, args);
+    GetDeviceLinkLinkerAndArgs(language, linker, args);
 
     FastbuildLinkerNode deviceLinkNode;
-    deviceLinkNode.Name = cmStrCat(target.Name, "_cuda_device_link");
+    deviceLinkNode.Name = cmStrCat(target.Name, "_device_link");
     deviceLinkNode.Type = FastbuildLinkerNode::SHARED_LIBRARY;
     deviceLinkNode.Linker = std::move(linker);
     deviceLinkNode.LinkerOptions = std::move(args);
@@ -1415,16 +1438,36 @@ void cmFastbuildNormalTargetGenerator::GenerateCudaDeviceLink(
       FASTBUILD_DOLLAR_TAG "TargetOutDi"
                            "r" FASTBUILD_DOLLAR_TAG "/cmake_device_link",
       (args.empty() ? "" : "_" + arch),
-      this->Makefile->GetSafeDefinition("CMAKE_CUDA_OUTPUT_"
-                                        "EXTENSION")));
+      this->Makefile->GetSafeDefinition(
+        cmStrCat("CMAKE_", language, "_OUTPUT_EXTENSION"))));
 
     // Input
     for (auto const& objList : target.ObjectListNodes) {
       deviceLinkNode.LibrarianAdditionalInputs.push_back(objList.Name);
     }
-    target.CudaDeviceLinkNode.emplace_back(std::move(deviceLinkNode));
+    deviceLinkNode.PreBuildDependencies.emplace(
+      target.Name + FASTBUILD_DEPS_ARTIFACTS_ALIAS_POSTFIX);
+    if (auto const* linkInfo =
+          this->GeneratorTarget->GetLinkInformation(this->Config)) {
+      for (auto const& dependency : linkInfo->GetDepends()) {
+        // ObjectList owns generated object nodes. Adding their paths here
+        // would create File nodes before FASTBuild discovers the objects.
+        if (cmHasLiteralSuffix(dependency, ".o") ||
+            cmHasLiteralSuffix(dependency, ".obj")) {
+          continue;
+        }
+        deviceLinkNode.Libraries2.push_back(
+          this->ConvertToFastbuildPath(dependency));
+      }
+    }
+    this->GetGlobalGenerator()->AddFileToClean(
+      cmStrCat(this->GeneratorTarget->GetObjectDirectory(this->Config),
+               "cmake_device_link", (args.empty() ? "" : "_" + arch),
+               this->Makefile->GetSafeDefinition(
+                 cmStrCat("CMAKE_", language, "_OUTPUT_EXTENSION"))));
+    target.DeviceLinkNodes.emplace_back(std::move(deviceLinkNode));
   }
-  LogMessage("GenerateCudaDeviceLink end");
+  LogMessage("GenerateDeviceLink end");
 }
 
 void cmFastbuildNormalTargetGenerator::GenerateObjects(FastbuildTarget& target)
@@ -1460,12 +1503,15 @@ void cmFastbuildNormalTargetGenerator::GenerateObjects(FastbuildTarget& target)
 
     cmSourceFile const& srcFile = *source;
     std::string const pathToFile = srcFile.GetFullPath();
+    std::string const language =
+      this->GeneratorTarget->GetSourceFileLanguage(&srcFile, Config);
     cmGeneratorFileSet const* const fileSet =
       GeneratorTarget->GetFileSetForSource(Config, source);
     bool fileUsesUnity = useUnity;
     if (useUnity) {
       // Check if the source should be added to "UnityInputExcludedFiles".
-      if (IsExcludedFromUnity(GeneratorTarget, fileSet, srcFile)) {
+      if (IsExcludedFromUnity(GeneratorTarget, fileSet, srcFile) ||
+          language != srcFile.GetLanguage()) {
         fileUsesUnity = false;
         excludedFromUnity.emplace(pathToFile);
       }
@@ -1480,12 +1526,10 @@ void cmFastbuildNormalTargetGenerator::GenerateObjects(FastbuildTarget& target)
       ObjectOutDir, '/', this->GeneratorTarget->GetObjectName(source)));
 
     // Do not generate separate node for PCH source file.
-    if (this->GeneratorTarget->GetPchSource(Config, srcFile.GetLanguage()) ==
-        pathToFile) {
+    if (this->GeneratorTarget->GetPchSource(Config, language) == pathToFile) {
       continue;
     }
 
-    std::string const language = srcFile.GetLanguage();
     LogMessage(
       cmStrCat("Source file: ", this->ConvertToFastbuildPath(pathToFile)));
     LogMessage("Language: " + language);
@@ -1524,7 +1568,7 @@ void cmFastbuildNormalTargetGenerator::GenerateObjects(FastbuildTarget& target)
         // If file does not need PCH - it must be in another ObjectList.
         (fileSet && fileSet->GetProperty("SKIP_PRECOMPILE_HEADERS")) ||
           srcFile.GetProperty("SKIP_PRECOMPILE_HEADERS"),
-        srcFile.GetLanguage()));
+        language));
 
       LogMessage("ObjectList Hash: " + objectListHash);
 
@@ -1796,8 +1840,9 @@ void cmFastbuildNormalTargetGenerator::AppendExternalObject(
     else if (target) {
       if (!linkedDeps.emplace(objLibName + FASTBUILD_OBJECTS_ALIAS_POSTFIX)
              .second) {
-        LogMessage("Object Target: " + objLibName +
-                   FASTBUILD_OBJECTS_ALIAS_POSTFIX " already linked");
+        LogMessage(cmStrCat("Object Target: ", objLibName,
+                            FASTBUILD_OBJECTS_ALIAS_POSTFIX
+                            " already linked"));
         continue;
       }
       linkerNode.LibrarianAdditionalInputs.emplace_back(
@@ -1885,8 +1930,12 @@ void cmFastbuildNormalTargetGenerator::AppendTargetDep(
     // Skip exported objects.
     // Tested in "ExportImport" test.
     if (depType == cm::TargetType::OBJECT_LIBRARY) {
-      LogMessage("target : " + item.Target->GetName() +
-                 " already linked... Skipping");
+      LogMessage(cmStrCat("target : ", item.Target->GetName(),
+                          " already linked... Skipping"));
+      return;
+    }
+    if (UsingCommandLine || feature != "DEFAULT") {
+      AppendCommandLineDep(linkerNode, item);
       return;
     }
     // Tested in "ExportImport" test.
@@ -1932,7 +1981,7 @@ void cmFastbuildNormalTargetGenerator::AppendTargetDep(
          ? FASTBUILD_OBJECTS_ALIAS_POSTFIX
          : FASTBUILD_LINK_ARTIFACTS_ALIAS_POSTFIX);
     if (!linkerNode.Arch.empty()) {
-      dep += cmStrCat('-', linkerNode.Arch);
+      dep = cmStrCat(std::move(dep), '-', linkerNode.Arch);
     }
     // If we have a special way of linking the dep, we can't have it in
     // ".Libraries" (since there might be multiple such deps, but
@@ -2023,7 +2072,7 @@ void cmFastbuildNormalTargetGenerator::AppendCommandLineDep(
 
   std::string formatted;
   if (item.Target && item.Target->IsImported()) {
-    formatted = GetImportedLoc(item);
+    formatted = item.GetFormattedItem(GetImportedLoc(item)).Value;
   } else {
     formatted = item.GetFormattedItem(item.Value.Value).Value;
   }
@@ -2042,6 +2091,10 @@ void cmFastbuildNormalTargetGenerator::AppendCommandLineDep(
   } else {
     // It's some link option, not a path.
     linkerNode.LinkerOptions += (" " + formatted);
+    if (item.IsPath == cmComputeLinkInformation::ItemIsPath::Yes) {
+      AppendToLibraries2IfApplicable(
+        linkerNode, this->ConvertToFastbuildPath(item.Value.Value));
+    }
   }
 }
 
@@ -2134,7 +2187,7 @@ void cmFastbuildNormalTargetGenerator::AppendDirectObjectLibs(
 
 void cmFastbuildNormalTargetGenerator::AppendLinkDeps(
   std::set<FastbuildTargetDep>& preBuildDeps, FastbuildLinkerNode& linkerNode,
-  FastbuildLinkerNode& cudaDeviceLinkLinkerNode)
+  FastbuildLinkerNode& deviceLinkNode)
 {
   std::set<std::string> linkedObjects;
   cmComputeLinkInformation const* linkInfo =
@@ -2148,6 +2201,12 @@ void cmFastbuildNormalTargetGenerator::AppendLinkDeps(
   // Object libs that are linked directly to target (e.g.
   // add_executable(test_exe archiveObjs)
   AppendDirectObjectLibs(linkerNode, linkedObjects);
+  AppendExternalObject(linkerNode, linkedObjects);
+  if (!deviceLinkNode.Name.empty()) {
+    std::set<std::string> deviceObjects;
+    AppendDirectObjectLibs(deviceLinkNode, deviceObjects);
+    AppendExternalObject(deviceLinkNode, deviceObjects);
+  }
   std::size_t numberOfDirectlyLinkedObjects =
     linkerNode.LibrarianAdditionalInputs.size();
   // target_link_libraries.
@@ -2199,29 +2258,20 @@ void cmFastbuildNormalTargetGenerator::AppendLinkDeps(
     else if (item.Target) {
       AppendTargetDep(linkerNode, linkedObjects, item);
       AppendPrebuildDeps(linkerNode, item);
-      if (!item.Target->IsImported() &&
-          item.Target->GetType() == cm::TargetType::OBJECT_LIBRARY) {
-        ++numberOfDirectlyLinkedObjects;
-        cudaDeviceLinkLinkerNode.LibrarianAdditionalInputs.emplace_back(
-          cmStrCat(item.Target->GetName(), FASTBUILD_OBJECTS_ALIAS_POSTFIX));
-      }
 
     } else {
       AppendCommandLineDep(linkerNode, item);
       UsingCommandLine = true;
     }
   }
-  AppendExternalObject(linkerNode, linkedObjects);
-
-  if (!cudaDeviceLinkLinkerNode.Name.empty()) {
-    linkerNode.LibrarianAdditionalInputs.push_back(
-      cudaDeviceLinkLinkerNode.Name);
-    // CUDA device-link stub needs to go AFTER direct object dependencies, but
+  if (!deviceLinkNode.Name.empty()) {
+    // The device-link stub needs to go AFTER direct object dependencies, but
     // BEFORE all other dependencies. Needed for the correct left-to-right
     // symbols resolution on Linux.
-    std::swap(
-      linkerNode.LibrarianAdditionalInputs[numberOfDirectlyLinkedObjects],
-      linkerNode.LibrarianAdditionalInputs.back());
+    linkerNode.LibrarianAdditionalInputs.insert(
+      linkerNode.LibrarianAdditionalInputs.begin() +
+        numberOfDirectlyLinkedObjects,
+      deviceLinkNode.Name);
   }
 }
 
@@ -2238,8 +2288,9 @@ void cmFastbuildNormalTargetGenerator::AddLipoCommand(FastbuildTarget& target)
   for (auto const& ArchSpecificTarget : target.LinkerNode) {
     exec.ExecInput.emplace_back(ArchSpecificTarget.LinkerOutput);
   }
-  exec.ExecArguments += cmStrCat("-create -output ", target.RealOutput, " ",
-                                 cmJoin(exec.ExecInput, " "));
+  exec.ExecArguments =
+    cmStrCat(std::move(exec.ExecArguments), "-create -output ",
+             target.RealOutput, ' ', cmJoin(exec.ExecInput, " "));
   target.PostBuildExecNodes.Alias.PreBuildDependencies.emplace(
     exec.ExecOutput);
   target.PostBuildExecNodes.Nodes.emplace_back(std::move(exec));
@@ -2361,8 +2412,9 @@ void cmFastbuildNormalTargetGenerator::GenerateLink(
     this->GetGlobalGenerator()->AddFileToClean(linkerNode.LinkerOutput);
     target.RealOutput = targetOutputReal;
     if (!arch.empty()) {
-      linkerNode.Name += cmStrCat('-', arch);
-      linkerNode.LinkerOutput += cmStrCat('.', arch);
+      linkerNode.Name = cmStrCat(std::move(linkerNode.Name), '-', arch);
+      linkerNode.LinkerOutput =
+        cmStrCat(std::move(linkerNode.LinkerOutput), '.', arch);
       linkerNode.Arch = arch;
     }
     linkerNode.Linker = executable;
@@ -2370,11 +2422,11 @@ void cmFastbuildNormalTargetGenerator::GenerateLink(
     linkerNode.LinkerOptions += linkerOptions;
 
     // Check if we have CUDA device link stub for this target.
-    FastbuildLinkerNode dummyCudaDeviceLinkNode;
+    FastbuildLinkerNode dummyDeviceLinkNode;
     AppendLinkDeps(target.PreBuildDependencies, linkerNode,
-                   target.CudaDeviceLinkNode.size() > i
-                     ? target.CudaDeviceLinkNode[i]
-                     : dummyCudaDeviceLinkNode);
+                   target.DeviceLinkNodes.size() > i
+                     ? target.DeviceLinkNodes[i]
+                     : dummyDeviceLinkNode);
     ApplyLWYUToLinkerCommand(linkerNode);
 
     // On macOS, only the last LinkerNode performs lipo in POST_BUILD.

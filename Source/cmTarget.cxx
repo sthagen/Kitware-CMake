@@ -21,6 +21,7 @@
 
 #include "cmAlgorithms.h"
 #include "cmCustomCommand.h"
+#include "cmCxxModuleUsageEffects.h"
 #include "cmFileSet.h"
 #include "cmFileSetMetadata.h"
 #include "cmFindPackageStack.h"
@@ -38,6 +39,7 @@
 #include "cmSourceFile.h"
 #include "cmSourceFileLocation.h"
 #include "cmSourceFileLocationKind.h"
+#include "cmStandardLevelResolver.h"
 #include "cmState.h"
 #include "cmStateDirectory.h"
 #include "cmStateSnapshot.h"
@@ -366,6 +368,16 @@ TargetProperty const StaticTargetProperties[] = {
   COMMON_LANGUAGE_PROPERTIES(C),
   // ---- C++
   COMMON_LANGUAGE_PROPERTIES(CXX),
+  // ---- SYCL
+  { "SYCL_COMPILER_LAUNCHER"_s, IC::CanCompileSources },
+  { "SYCL_CXX_STANDARD"_s, IC::CanCompileSources },
+  { "SYCL_CXX_STANDARD_REQUIRED"_s, IC::CanCompileSources },
+  { "SYCL_EXTENSIONS"_s, IC::CanCompileSources },
+  { "SYCL_VISIBILITY_PRESET"_s, IC::CanCompileSources },
+  { "SYCL_EXTENSION_MODE"_s, IC::CanCompileSources },
+  { "SYCL_DEVICE_TARGETS"_s, IC::CanCompileSources },
+  { "SYCL_SEPARABLE_COMPILATION"_s, IC::CanCompileSources },
+  { "SYCL_RESOLVE_DEVICE_SYMBOLS"_s, IC::CanCompileSources },
   // ---- CSharp
   { "DOTNET_SDK"_s, IC::NonImportedTarget },
   { "DOTNET_TARGET_FRAMEWORK"_s, IC::TargetWithCommands },
@@ -479,6 +491,8 @@ TargetProperty const StaticTargetProperties[] = {
   // ---- HIP
   { "HIP_LINKER_LAUNCHER"_s, IC::CanCompileSources },
   { "HIP_RUNTIME_LIBRARY"_s, IC::CanCompileSources },
+  // ---- SYCL
+  { "SYCL_LINKER_LAUNCHER"_s, IC::CanCompileSources },
   // ---- Objective C
   { "OBJC_LINKER_LAUNCHER"_s, IC::CanCompileSources },
   // ---- Objective C++
@@ -648,6 +662,8 @@ public:
   bool IsExportPassthrough = false;
   bool CxxModuleNeedsInterfaceObjects = false;
   cmTarget::Visibility TargetVisibility;
+  std::string ForeignPackageName;
+  cmTarget* ForeignTarget = nullptr;
   std::set<BT<std::pair<std::string, bool>>> Utilities;
   std::set<std::string> CodegenDependencies;
   std::vector<cmCustomCommand> PreBuildCommands;
@@ -669,14 +685,18 @@ public:
   UsageRequirementProperty CompileOptions;
   UsageRequirementProperty CompileFeatures;
   UsageRequirementProperty CompileDefinitions;
+  UsageRequirementProperty CompileWrappers;
   UsageRequirementProperty PrecompileHeaders;
   UsageRequirementProperty Sources;
   UsageRequirementProperty LinkOptions;
   UsageRequirementProperty LinkDirectories;
   UsageRequirementProperty LinkLibraries;
+  UsageRequirementProperty LinkWrappers;
+  UsageRequirementProperty InterfaceCompileWrappers;
   UsageRequirementProperty InterfaceLinkLibraries;
   UsageRequirementProperty InterfaceLinkLibrariesDirect;
   UsageRequirementProperty InterfaceLinkLibrariesDirectExclude;
+  UsageRequirementProperty InterfaceLinkWrappers;
   UsageRequirementProperty ImportedCxxModulesIncludeDirectories;
   UsageRequirementProperty ImportedCxxModulesCompileDefinitions;
   UsageRequirementProperty ImportedCxxModulesCompileFeatures;
@@ -731,15 +751,19 @@ cmTargetInternals::cmTargetInternals(std::string name, cm::TargetType type,
   , CompileOptions("COMPILE_OPTIONS"_s)
   , CompileFeatures("COMPILE_FEATURES"_s)
   , CompileDefinitions("COMPILE_DEFINITIONS"_s)
+  , CompileWrappers("COMPILE_WRAPPERS"_s)
   , PrecompileHeaders("PRECOMPILE_HEADERS"_s)
   , Sources("SOURCES"_s, UsageRequirementProperty::AppendEmpty::Yes)
   , LinkOptions("LINK_OPTIONS"_s)
   , LinkDirectories("LINK_DIRECTORIES"_s)
   , LinkLibraries("LINK_LIBRARIES"_s)
+  , LinkWrappers("LINK_WRAPPERS"_s)
+  , InterfaceCompileWrappers("INTERFACE_COMPILE_WRAPPERS"_s)
   , InterfaceLinkLibraries("INTERFACE_LINK_LIBRARIES"_s)
   , InterfaceLinkLibrariesDirect("INTERFACE_LINK_LIBRARIES_DIRECT"_s)
   , InterfaceLinkLibrariesDirectExclude(
       "INTERFACE_LINK_LIBRARIES_DIRECT_EXCLUDE"_s)
+  , InterfaceLinkWrappers("INTERFACE_LINK_WRAPPERS"_s)
   , ImportedCxxModulesIncludeDirectories(
       "IMPORTED_CXX_MODULES_INCLUDE_DIRECTORIES"_s)
   , ImportedCxxModulesCompileDefinitions(
@@ -1289,7 +1313,8 @@ void cmTarget::SetLanguageStandardProperty(std::string const& lang,
   }
 
   BTs<std::string>& languageStandardProperty =
-    this->impl->LanguageStandardProperties[cmStrCat(lang, "_STANDARD")];
+    this->impl->LanguageStandardProperties
+      [cmStandardLevelResolver::GetStandardPropertyName(lang)];
   if (languageStandardProperty.Value != value) {
     languageStandardProperty.Value = value;
     languageStandardProperty.Backtraces.clear();
@@ -1550,24 +1575,25 @@ std::string cmTarget::GetDebugGeneratorExpressions(
   std::vector<std::string> debugConfigs =
     this->impl->Makefile->GetCMakeInstance()->GetDebugConfigs();
 
-  std::string configString = "$<CONFIG:" + debugConfigs[0] + ">";
+  std::string configString = cmStrCat("$<CONFIG:", debugConfigs[0], '>');
 
   if (debugConfigs.size() > 1) {
     for (std::string const& conf : cmMakeRange(debugConfigs).advance(1)) {
-      configString += ",$<CONFIG:" + conf + ">";
+      configString =
+        cmStrCat(std::move(configString), ",$<CONFIG:", conf, '>');
     }
-    configString = "$<OR:" + configString + ">";
+    configString = cmStrCat("$<OR:", std::move(configString), '>');
   }
 
   if (llt == OPTIMIZED_LibraryType) {
-    configString = "$<NOT:" + configString + ">";
+    configString = cmStrCat("$<NOT:", std::move(configString), '>');
   }
-  return "$<" + configString + ":" + value + ">";
+  return cmStrCat("$<", configString, ':', value, '>');
 }
 
 static std::string targetNameGenex(std::string const& lib)
 {
-  return "$<TARGET_NAME:" + lib + ">";
+  return cmStrCat("$<TARGET_NAME:", lib, '>');
 }
 
 bool cmTarget::PushTLLCommandTrace(TLLSignature signature,
@@ -1780,6 +1806,11 @@ cmBTStringRange cmTarget::GetCompileDefinitionsEntries() const
   return cmMakeRange(this->impl->CompileDefinitions.Entries);
 }
 
+cmBTStringRange cmTarget::GetCompileWrappersEntries() const
+{
+  return cmMakeRange(this->impl->CompileWrappers.Entries);
+}
+
 cmBTStringRange cmTarget::GetPrecompileHeadersEntries() const
 {
   return cmMakeRange(this->impl->PrecompileHeaders.Entries);
@@ -1793,6 +1824,11 @@ cmBTStringRange cmTarget::GetSourceEntries() const
 cmBTStringRange cmTarget::GetLinkOptionsEntries() const
 {
   return cmMakeRange(this->impl->LinkOptions.Entries);
+}
+
+cmBTStringRange cmTarget::GetLinkWrappersEntries() const
+{
+  return cmMakeRange(this->impl->LinkWrappers.Entries);
 }
 
 cmBTStringRange cmTarget::GetLinkDirectoriesEntries() const
@@ -1854,6 +1890,9 @@ void cmTarget::CopyUsageEffects(cmGeneratorTarget const* gt,
   }
   copyProperty(tgt, this, "CXX_EXTENSIONS");
   copyProperty(tgt, this, "CXX_STANDARD_REQUIRED");
+  this->SetProperty(
+    "MSVC_RUNTIME_LIBRARY",
+    gt->GetCxxModuleUsageEffects(config).GetMsvcRuntimeLibrary());
 }
 
 void cmTarget::CopyPolicyStatuses(cmTarget const* tgt)
@@ -1942,7 +1981,6 @@ void cmTarget::CopyCxxModulesProperties(cmTarget const* tgt)
     // ---- Windows
     "MSVC_DEBUG_INFORMATION_FORMAT",
     "MSVC_RUNTIME_CHECKS",
-    "MSVC_RUNTIME_LIBRARY",
     "VS_PLATFORM_TOOLSET",
     // ---- OpenWatcom
     "WATCOM_RUNTIME_LIBRARY",
@@ -1973,7 +2011,6 @@ void cmTarget::CopyCxxModulesProperties(cmTarget const* tgt)
 
     // Metadata
     "EchoString",
-    "EXPORT_COMPILE_COMMANDS",
     // Do *not* copy this property; it should be re-initialized at synthesis
     // time from the `CMAKE_EXPORT_BUILD_DATABASE` variable as `IMPORTED`
     // targets ignore the property initialization.
@@ -1986,6 +2023,12 @@ void cmTarget::CopyCxxModulesProperties(cmTarget const* tgt)
 
   for (auto const& prop : propertiesToCopy) {
     copyProperty(tgt, this, prop);
+  }
+
+  // Imported targets do not initialize this property.  Keep the synthetic
+  // target's initialization from CMAKE_EXPORT_COMPILE_COMMANDS instead.
+  if (!tgt->IsImported()) {
+    copyProperty(tgt, this, "EXPORT_COMPILE_COMMANDS");
   }
 
   static cm::static_string_view const perConfigPropertiesToCopy[] = {
@@ -2073,9 +2116,11 @@ MAKE_PROP(CUDA_STANDARD);
 MAKE_PROP(HIP_STANDARD);
 MAKE_PROP(OBJC_STANDARD);
 MAKE_PROP(OBJCXX_STANDARD);
+MAKE_PROP(SYCL_CXX_STANDARD);
 MAKE_PROP(COMPILE_DEFINITIONS);
 MAKE_PROP(COMPILE_FEATURES);
 MAKE_PROP(COMPILE_OPTIONS);
+MAKE_PROP(COMPILE_WRAPPERS);
 MAKE_PROP(PRECOMPILE_HEADERS);
 MAKE_PROP(CUDA_CUBIN_COMPILATION);
 MAKE_PROP(CUDA_FATBIN_COMPILATION);
@@ -2092,6 +2137,7 @@ MAKE_PROP(IMPORTED_CXX_MODULES_COMPILE_OPTIONS);
 MAKE_PROP(IMPORTED_CXX_MODULES_LINK_LIBRARIES);
 MAKE_PROP(LINK_DIRECTORIES);
 MAKE_PROP(LINK_LIBRARIES);
+MAKE_PROP(LINK_WRAPPERS);
 MAKE_PROP(MANUALLY_ADDED_DEPENDENCIES);
 MAKE_PROP(NAME);
 MAKE_PROP(SOURCES);
@@ -2101,9 +2147,11 @@ MAKE_PROP(BINARY_DIR);
 MAKE_PROP(SOURCE_DIR);
 MAKE_PROP(FALSE);
 MAKE_PROP(TRUE);
+MAKE_PROP(INTERFACE_COMPILE_WRAPPERS);
 MAKE_PROP(INTERFACE_LINK_LIBRARIES);
 MAKE_PROP(INTERFACE_LINK_LIBRARIES_DIRECT);
 MAKE_PROP(INTERFACE_LINK_LIBRARIES_DIRECT_EXCLUDE);
+MAKE_PROP(INTERFACE_LINK_WRAPPERS);
 #undef MAKE_PROP
 }
 
@@ -2242,14 +2290,18 @@ void cmTarget::SetProperty(std::string const& prop, cmValue value)
     &this->impl->CompileOptions,
     &this->impl->CompileFeatures,
     &this->impl->CompileDefinitions,
+    &this->impl->CompileWrappers,
     &this->impl->PrecompileHeaders,
     &this->impl->Sources,
     &this->impl->LinkOptions,
     &this->impl->LinkDirectories,
     &this->impl->LinkLibraries,
+    &this->impl->LinkWrappers,
+    &this->impl->InterfaceCompileWrappers,
     &this->impl->InterfaceLinkLibraries,
     &this->impl->InterfaceLinkLibrariesDirect,
     &this->impl->InterfaceLinkLibrariesDirectExclude,
+    &this->impl->InterfaceLinkWrappers,
     &this->impl->ImportedCxxModulesIncludeDirectories,
     &this->impl->ImportedCxxModulesCompileDefinitions,
     &this->impl->ImportedCxxModulesCompileFeatures,
@@ -2278,10 +2330,11 @@ void cmTarget::SetProperty(std::string const& prop, cmValue value)
 
   if (prop == propIMPORTED_GLOBAL) {
     if (!value.IsOn()) {
-      std::ostringstream e;
-      e << "IMPORTED_GLOBAL property can't be set to FALSE on targets (\""
-        << this->impl->Name << "\")\n";
-      this->impl->Makefile->IssueMessage(MessageType::FATAL_ERROR, e.str());
+      this->impl->Makefile->IssueMessage(
+        MessageType::FATAL_ERROR,
+        cmStrCat("IMPORTED_GLOBAL property can't be set to FALSE on targets "
+                 "(\"",
+                 this->impl->Name, "\")\n"));
       return;
     }
     /* no need to change anything if value does not change */
@@ -2329,7 +2382,8 @@ void cmTarget::SetProperty(std::string const& prop, cmValue value)
     }
   } else if (prop == propC_STANDARD || prop == propCXX_STANDARD ||
              prop == propCUDA_STANDARD || prop == propHIP_STANDARD ||
-             prop == propOBJC_STANDARD || prop == propOBJCXX_STANDARD) {
+             prop == propOBJC_STANDARD || prop == propOBJCXX_STANDARD ||
+             prop == propSYCL_CXX_STANDARD) {
     if (value) {
       this->impl->LanguageStandardProperties[prop] =
         BTs<std::string>(value, this->impl->Makefile->GetBacktrace());
@@ -2362,14 +2416,18 @@ void cmTarget::AppendProperty(std::string const& prop,
     &this->impl->CompileOptions,
     &this->impl->CompileFeatures,
     &this->impl->CompileDefinitions,
+    &this->impl->CompileWrappers,
     &this->impl->PrecompileHeaders,
     &this->impl->Sources,
     &this->impl->LinkOptions,
     &this->impl->LinkDirectories,
     &this->impl->LinkLibraries,
+    &this->impl->LinkWrappers,
+    &this->impl->InterfaceCompileWrappers,
     &this->impl->InterfaceLinkLibraries,
     &this->impl->InterfaceLinkLibrariesDirect,
     &this->impl->InterfaceLinkLibrariesDirectExclude,
+    &this->impl->InterfaceLinkWrappers,
     &this->impl->ImportedCxxModulesIncludeDirectories,
     &this->impl->ImportedCxxModulesCompileDefinitions,
     &this->impl->ImportedCxxModulesCompileFeatures,
@@ -2396,7 +2454,8 @@ void cmTarget::AppendProperty(std::string const& prop,
       MessageType::FATAL_ERROR, prop + " property may not be APPENDed.");
   } else if (prop == "C_STANDARD" || prop == "CXX_STANDARD" ||
              prop == "CUDA_STANDARD" || prop == "HIP_STANDARD" ||
-             prop == "OBJC_STANDARD" || prop == "OBJCXX_STANDARD") {
+             prop == "OBJC_STANDARD" || prop == "OBJCXX_STANDARD" ||
+             prop == "SYCL_CXX_STANDARD") {
     this->impl->Makefile->IssueMessage(
       MessageType::FATAL_ERROR, prop + " property may not be appended.");
   } else {
@@ -2528,7 +2587,7 @@ void cmTarget::AppendBuildInterfaceIncludes()
     dirs += this->impl->Makefile->GetCurrentSourceDirectory();
     if (!dirs.empty()) {
       this->AppendProperty("INTERFACE_INCLUDE_DIRECTORIES",
-                           ("$<BUILD_INTERFACE:" + dirs + ">"));
+                           (cmStrCat("$<BUILD_INTERFACE:", dirs, '>')));
     }
   }
 }
@@ -2680,16 +2739,15 @@ void CheckINTERFACE_LINK_LIBRARIES(std::string const& value,
   static cmsys::RegularExpression keys("(^|;)(debug|optimized|general)(;|$)");
   if (keys.find(value)) {
     // Report an error.
-    std::ostringstream e;
-
-    e << "Property INTERFACE_LINK_LIBRARIES may not contain link-type "
-         "keyword \""
-      << keys.match(2)
-      << "\".  The INTERFACE_LINK_LIBRARIES "
-         "property may contain configuration-sensitive generator-expressions "
-         "which may be used to specify per-configuration rules.";
-
-    context->IssueMessage(MessageType::FATAL_ERROR, e.str());
+    context->IssueMessage(
+      MessageType::FATAL_ERROR,
+      cmStrCat("Property INTERFACE_LINK_LIBRARIES may not contain link-type "
+               "keyword \"",
+               keys.match(2),
+               "\".  The INTERFACE_LINK_LIBRARIES "
+               "property may contain configuration-sensitive "
+               "generator-expressions "
+               "which may be used to specify per-configuration rules."));
   }
 }
 
@@ -2702,11 +2760,11 @@ void CheckIMPORTED_GLOBAL(cmTarget const* target, cmMakefile* context)
                    return target == importTarget.get();
                  });
   if (it == targets.end()) {
-    std::ostringstream e;
-    e << "Attempt to promote imported target \"" << target->GetName()
-      << "\" to global scope (by setting IMPORTED_GLOBAL) "
-         "which is not built in this directory.";
-    context->IssueMessage(MessageType::FATAL_ERROR, e.str());
+    context->IssueMessage(
+      MessageType::FATAL_ERROR,
+      cmStrCat("Attempt to promote imported target \"", target->GetName(),
+               "\" to global scope (by setting IMPORTED_GLOBAL) "
+               "which is not built in this directory."));
   }
 }
 }
@@ -2743,15 +2801,18 @@ std::unordered_set<std::string> const& cmTarget::GetSpecialPropertyNames()
     propHIP_STANDARD,
     propOBJC_STANDARD,
     propOBJCXX_STANDARD,
+    propSYCL_CXX_STANDARD,
     propLINK_LIBRARIES,
     propTYPE,
     propINCLUDE_DIRECTORIES,
     propCOMPILE_FEATURES,
     propCOMPILE_OPTIONS,
     propCOMPILE_DEFINITIONS,
+    propCOMPILE_WRAPPERS,
     propPRECOMPILE_HEADERS,
     propLINK_OPTIONS,
     propLINK_DIRECTORIES,
+    propLINK_WRAPPERS,
     propIMPORTED,
     propIMPORTED_GLOBAL,
     propMANUALLY_ADDED_DEPENDENCIES,
@@ -2760,9 +2821,11 @@ std::unordered_set<std::string> const& cmTarget::GetSpecialPropertyNames()
     propSOURCE_DIR,
     propSOURCES,
     propSYMBOLIC,
+    propINTERFACE_COMPILE_WRAPPERS,
     propINTERFACE_LINK_LIBRARIES,
     propINTERFACE_LINK_LIBRARIES_DIRECT,
     propINTERFACE_LINK_LIBRARIES_DIRECT_EXCLUDE,
+    propINTERFACE_LINK_WRAPPERS,
     propIMPORTED_CXX_MODULES_INCLUDE_DIRECTORIES,
     propIMPORTED_CXX_MODULES_COMPILE_DEFINITIONS,
     propIMPORTED_CXX_MODULES_COMPILE_FEATURES,
@@ -2784,7 +2847,8 @@ cmValue cmTarget::GetProperty(std::string const& prop) const
   if (specialProps.count(prop)) {
     if (prop == propC_STANDARD || prop == propCXX_STANDARD ||
         prop == propCUDA_STANDARD || prop == propHIP_STANDARD ||
-        prop == propOBJC_STANDARD || prop == propOBJCXX_STANDARD) {
+        prop == propOBJC_STANDARD || prop == propOBJCXX_STANDARD ||
+        prop == propSYCL_CXX_STANDARD) {
       auto propertyIter = this->impl->LanguageStandardProperties.find(prop);
       if (propertyIter == this->impl->LanguageStandardProperties.end()) {
         return nullptr;
@@ -2801,14 +2865,18 @@ cmValue cmTarget::GetProperty(std::string const& prop) const
       &this->impl->CompileOptions,
       &this->impl->CompileFeatures,
       &this->impl->CompileDefinitions,
+      &this->impl->CompileWrappers,
       &this->impl->PrecompileHeaders,
       &this->impl->Sources,
       &this->impl->LinkOptions,
       &this->impl->LinkDirectories,
       &this->impl->LinkLibraries,
+      &this->impl->LinkWrappers,
+      &this->impl->InterfaceCompileWrappers,
       &this->impl->InterfaceLinkLibraries,
       &this->impl->InterfaceLinkLibrariesDirect,
       &this->impl->InterfaceLinkLibrariesDirectExclude,
+      &this->impl->InterfaceLinkWrappers,
       &this->impl->ImportedCxxModulesIncludeDirectories,
       &this->impl->ImportedCxxModulesCompileDefinitions,
       &this->impl->ImportedCxxModulesCompileFeatures,
@@ -3274,8 +3342,9 @@ std::string cmTarget::ImportedGetFullPath(
           auto const* library = plist->SelectSuitableLibrary(
             *this->impl->Makefile, this->impl->Backtrace);
           if (library) {
-            result = cmStrCat(result, '/', library->LibraryIdentifier, '/',
-                              library->LibraryPath);
+            result =
+              cmStrCat(std::move(result), '/', library->LibraryIdentifier, '/',
+                       library->LibraryPath);
           } else {
             return "";
           }
@@ -3337,6 +3406,26 @@ std::string cmTarget::ImportedGetFullPath(
     result = cmStrCat(this->GetName(), "-NOTFOUND");
   }
   return result;
+}
+
+void cmTarget::SetForeignPackageName(std::string const& name)
+{
+  this->impl->ForeignPackageName = name;
+}
+
+std::string const& cmTarget::GetForeignPackageName() const
+{
+  return this->impl->ForeignPackageName;
+}
+
+void cmTarget::SetForeignTarget(cmTarget* target)
+{
+  this->impl->ForeignTarget = target;
+}
+
+cmTarget* cmTarget::GetForeignTarget() const
+{
+  return this->impl->ForeignTarget;
 }
 
 cmFileSet const* cmTarget::GetFileSet(std::string const& name) const
@@ -3525,16 +3614,16 @@ bool cmTargetInternals::CheckImportedLibName(std::string const& prop,
   if (!value.empty()) {
     if (value[0] == '-') {
       this->Makefile->IssueMessage(MessageType::FATAL_ERROR,
-                                   prop + " property value\n  " + value +
-                                     "\nmay not start with '-'.");
+                                   cmStrCat(prop, " property value\n  ", value,
+                                            "\nmay not start with '-'."));
       return false;
     }
     std::string::size_type bad = value.find_first_of(":/\\;");
     if (bad != std::string::npos) {
       this->Makefile->IssueMessage(MessageType::FATAL_ERROR,
-                                   prop + " property value\n  " + value +
-                                     "\nmay not contain '" +
-                                     value.substr(bad, 1) + "'.");
+                                   cmStrCat(prop, " property value\n  ", value,
+                                            "\nmay not contain '",
+                                            value.substr(bad, 1), "'."));
       return false;
     }
   }

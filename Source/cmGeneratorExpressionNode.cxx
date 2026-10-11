@@ -12,7 +12,6 @@
 #include <map>
 #include <memory>
 #include <set>
-#include <sstream>
 #include <stdexcept>
 #include <unordered_map>
 #include <utility>
@@ -29,6 +28,7 @@
 #include "cmCMakePath.h"
 #include "cmCMakeString.hxx"
 #include "cmComputeLinkInformation.h"
+#include "cmDirectoryPropertyHelper.h"
 #include "cmGenExContext.h"
 #include "cmGenExEvaluation.h"
 #include "cmGeneratorExpression.h"
@@ -47,6 +47,7 @@
 #include "cmOutputConverter.h"
 #include "cmPolicies.h"
 #include "cmRange.h"
+#include "cmRule.h"
 #include "cmSourceFile.h"
 #include "cmStandardLevelResolver.h"
 #include "cmState.h"
@@ -70,14 +71,12 @@ bool HasKnownObjectFileLocation(cm::GenEx::Evaluation* eval,
   std::string reason;
   if (!eval->EvaluateForBuildsystem &&
       !target->Target->HasKnownObjectFileLocation(&reason)) {
-    std::ostringstream e;
-    e << "The evaluation of the " << genex
-      << " generator expression "
-         "is only suitable for consumption by CMake (limited"
-      << reason
-      << ").  "
-         "It is not suitable for writing out elsewhere.";
-    reportError(eval, content->GetOriginalExpression(), e.str());
+    reportError(
+      eval, content->GetOriginalExpression(),
+      cmStrCat("The evaluation of the ", genex,
+               " generator expression is only suitable for consumption by "
+               "CMake (limited",
+               reason, ").  It is not suitable for writing out elsewhere."));
     return false;
   }
   return true;
@@ -310,10 +309,9 @@ struct BooleanOpNode : public cmGeneratorExpressionNode
         return this->failureVal;
       }
       if (param != this->successVal) {
-        std::ostringstream e;
-        e << "Parameters to $<" << this->op;
-        e << "> must resolve to either '0' or '1'.";
-        reportError(eval, content->GetOriginalExpression(), e.str());
+        reportError(eval, content->GetOriginalExpression(),
+                    cmStrCat("Parameters to $<", this->op,
+                             "> must resolve to either '0' or '1'."));
         return std::string();
       }
     }
@@ -359,6 +357,30 @@ static const struct BoolNode : public cmGeneratorExpressionNode
     return !cmIsOff(parameters.front()) ? "1" : "0";
   }
 } boolNode;
+
+static const struct ArgsNode : public cmGeneratorExpressionNode
+{
+  ArgsNode() {} // NOLINT(modernize-use-equals-default)
+
+  int NumExpectedParameters() const override { return ZeroOrMoreParameters; }
+
+  std::string Evaluate(std::vector<std::string> const& parameters,
+                       cm::GenEx::Evaluation*,
+                       GeneratorExpressionContent const*,
+                       cmGeneratorExpressionDAGChecker*) const override
+  {
+    if (parameters.empty()) {
+      return std::string{};
+    }
+    if (parameters.size() == 1 && parameters[0].empty()) {
+      return parameters.front();
+    }
+
+    cmList args{ parameters.begin(), parameters.end(),
+                 cmList::ExpandElements::Yes, cmList::EmptyElements::Yes };
+    return cmStrCat("<ARGS>", args.join(","_s), "</ARGS>");
+  }
+} argsNode;
 
 static const struct IfNode : public cmGeneratorExpressionNode
 {
@@ -764,10 +786,9 @@ static const struct TargetGenexEvalNode : public GenexEvaluator
     auto const* target =
       eval->Context.LG->FindGeneratorTargetToUse(targetName);
     if (!target) {
-      std::ostringstream e;
-      e << "$<TARGET_GENEX_EVAL:tgt, ...> target \"" << targetName
-        << "\" not found.";
-      reportError(eval, content->GetOriginalExpression(), e.str());
+      reportError(eval, content->GetOriginalExpression(),
+                  cmStrCat("$<TARGET_GENEX_EVAL:tgt, ...> target \"",
+                           targetName, "\" not found."));
       return std::string();
     }
 
@@ -3003,11 +3024,11 @@ struct CompilerIdNode : public cmGeneratorExpressionNode
     cmGeneratorExpressionDAGChecker* dagChecker) const override
   {
     if (!eval->HeadTarget) {
-      std::ostringstream e;
-      e << "$<" << this->CompilerLanguage
-        << "_COMPILER_ID> may only be used with binary targets.  It may "
-           "not be used with add_custom_command or add_custom_target.";
-      reportError(eval, content->GetOriginalExpression(), e.str());
+      reportError(
+        eval, content->GetOriginalExpression(),
+        cmStrCat("$<", this->CompilerLanguage,
+                 "_COMPILER_ID> may only be used with binary targets.  It may "
+                 "not be used with add_custom_command or add_custom_target."));
       return {};
     }
     return this->EvaluateWithLanguage(parameters, eval, content, dagChecker,
@@ -3051,7 +3072,8 @@ struct CompilerIdNode : public cmGeneratorExpressionNode
 static CompilerIdNode const cCompilerIdNode("C"), cxxCompilerIdNode("CXX"),
   cudaCompilerIdNode("CUDA"), objcCompilerIdNode("OBJC"),
   objcxxCompilerIdNode("OBJCXX"), fortranCompilerIdNode("Fortran"),
-  hipCompilerIdNode("HIP"), ispcCompilerIdNode("ISPC");
+  hipCompilerIdNode("HIP"), ispcCompilerIdNode("ISPC"),
+  syclCompilerIdNode("SYCL");
 
 struct CompilerVersionNode : public cmGeneratorExpressionNode
 {
@@ -3068,11 +3090,11 @@ struct CompilerVersionNode : public cmGeneratorExpressionNode
     cmGeneratorExpressionDAGChecker* dagChecker) const override
   {
     if (!eval->HeadTarget) {
-      std::ostringstream e;
-      e << "$<" << this->CompilerLanguage
-        << "_COMPILER_VERSION> may only be used with binary targets.  It "
-           "may not be used with add_custom_command or add_custom_target.";
-      reportError(eval, content->GetOriginalExpression(), e.str());
+      reportError(eval, content->GetOriginalExpression(),
+                  cmStrCat("$<", this->CompilerLanguage,
+                           "_COMPILER_VERSION> may only be used with binary "
+                           "targets.  It may not be used with "
+                           "add_custom_command or add_custom_target."));
       return {};
     }
     return this->EvaluateWithLanguage(parameters, eval, content, dagChecker,
@@ -3115,7 +3137,7 @@ static CompilerVersionNode const cCompilerVersionNode("C"),
   cxxCompilerVersionNode("CXX"), cudaCompilerVersionNode("CUDA"),
   objcCompilerVersionNode("OBJC"), objcxxCompilerVersionNode("OBJCXX"),
   fortranCompilerVersionNode("Fortran"), ispcCompilerVersionNode("ISPC"),
-  hipCompilerVersionNode("HIP");
+  hipCompilerVersionNode("HIP"), syclCompilerVersionNode("SYCL");
 
 struct CompilerFrontendVariantNode : public cmGeneratorExpressionNode
 {
@@ -3132,11 +3154,12 @@ struct CompilerFrontendVariantNode : public cmGeneratorExpressionNode
     cmGeneratorExpressionDAGChecker* dagChecker) const override
   {
     if (!eval->HeadTarget) {
-      std::ostringstream e;
-      e << "$<" << this->CompilerLanguage
-        << "_COMPILER_FRONTEND_VARIANT> may only be used with binary targets. "
-           " It may not be used with add_custom_command or add_custom_target.";
-      reportError(eval, content->GetOriginalExpression(), e.str());
+      reportError(
+        eval, content->GetOriginalExpression(),
+        cmStrCat("$<", this->CompilerLanguage,
+                 "_COMPILER_FRONTEND_VARIANT> may only be used with binary "
+                 "targets.  It may not be used with add_custom_command or "
+                 "add_custom_target."));
       return {};
     }
     return this->EvaluateWithLanguage(parameters, eval, content, dagChecker,
@@ -3184,7 +3207,8 @@ static CompilerFrontendVariantNode const cCompilerFrontendVariantNode("C"),
   objcxxCompilerFrontendVariantNode("OBJCXX"),
   fortranCompilerFrontendVariantNode("Fortran"),
   hipCompilerFrontendVariantNode("HIP"),
-  ispcCompilerFrontendVariantNode("ISPC");
+  ispcCompilerFrontendVariantNode("ISPC"),
+  syclCompilerFrontendVariantNode("SYCL");
 
 struct PlatformIdNode : public cmGeneratorExpressionNode
 {
@@ -3329,14 +3353,15 @@ static const struct ConfigurationTestNode : public cmGeneratorExpressionNode
         }
         // for backwards compat invalid config names are only errors as
         // the first parameter
-        std::ostringstream e;
-        /* clang-format off */
-        e << "Warning evaluating generator expression:\n"
-          << "  " << content->GetOriginalExpression() << "\n"
-          << "The config name of \"" << param << "\" is invalid";
-        /* clang-format on */
         eval->Context.LG->GetCMakeInstance()->IssueMessage(
-          MessageType::WARNING, e.str(), eval->Backtrace);
+          MessageType::WARNING,
+          cmStrCat("Warning evaluating generator expression:\n"
+                   "  ",
+                   content->GetOriginalExpression(),
+                   "\n"
+                   "The config name of \"",
+                   param, "\" is invalid"),
+          eval->Backtrace);
       }
       firstParam = false;
     }
@@ -3499,8 +3524,8 @@ static const struct CompileLanguageNode : public cmGeneratorExpressionNode
       reportError(
         eval, content->GetOriginalExpression(),
         "$<COMPILE_LANGUAGE:...> may only be used to specify include "
-        "directories, compile definitions, compile options, and to evaluate "
-        "components of the file(GENERATE) command.");
+        "directories, compile definitions, compile options, compile wrappers, "
+        "and to evaluate components of the file(GENERATE) command.");
       return std::string();
     }
 
@@ -3549,9 +3574,9 @@ static const struct CompileLanguageAndIdNode : public cmGeneratorExpressionNode
         eval, content->GetOriginalExpression(),
         "$<COMPILE_LANG_AND_ID:lang,id> may only be used with binary "
         "targets "
-        "to specify include directories, compile definitions, and compile "
-        "options.  It may not be used with the add_custom_command, "
-        "add_custom_target, or file(GENERATE) commands.");
+        "to specify include directories, compile definitions, compile "
+        "options, and compile wrappers.  It may not be used with the "
+        "add_custom_command, add_custom_target, or file(GENERATE) commands.");
       return std::string();
     }
     cmGlobalGenerator const* gg = eval->Context.LG->GetGlobalGenerator();
@@ -3597,8 +3622,8 @@ static const struct LinkLanguageNode : public cmGeneratorExpressionNode
           dagChecker->EvaluatingLinkerLauncher())) {
       reportError(eval, content->GetOriginalExpression(),
                   "$<LINK_LANGUAGE:...> may only be used with binary targets "
-                  "to specify link libraries, link directories, link options "
-                  "and link depends.");
+                  "to specify link libraries, link directories, link options, "
+                  "link depends, and link wrappers.");
       return std::string();
     }
     if (dagChecker->EvaluatingLinkLibraries() && parameters.empty()) {
@@ -3693,9 +3718,8 @@ static const struct LinkLanguageAndIdNode : public cmGeneratorExpressionNode
       reportError(
         eval, content->GetOriginalExpression(),
         "$<LINK_LANG_AND_ID:lang,id> may only be used with binary targets "
-        "to specify link libraries, link directories, link options, and "
-        "link "
-        "depends.");
+        "to specify link libraries, link directories, link options, link "
+        "depends, and link wrappers.");
       return std::string();
     }
 
@@ -3794,7 +3818,8 @@ struct CompilerLinkerIdNode : public cmGeneratorExpressionNode
 static CompilerLinkerIdNode const cCompilerLinkerIdNode("C"),
   cxxCompilerLinkerIdNode("CXX"), cudaCompilerLinkerIdNode("CUDA"),
   objcCompilerLinkerIdNode("OBJC"), objcxxCompilerLinkerIdNode("OBJCXX"),
-  fortranCompilerLinkerIdNode("Fortran"), hipCompilerLinkerIdNode("HIP");
+  fortranCompilerLinkerIdNode("Fortran"), hipCompilerLinkerIdNode("HIP"),
+  syclCompilerLinkerIdNode("SYCL");
 
 struct CompilerLinkerFrontendVariantNode : public cmGeneratorExpressionNode
 {
@@ -3865,7 +3890,8 @@ static CompilerLinkerFrontendVariantNode const
   objcCompilerLinkerFrontendVariantNode("OBJC"),
   objcxxCompilerLinkerFrontendVariantNode("OBJCXX"),
   fortranCompilerLinkerFrontendVariantNode("Fortran"),
-  hipCompilerLinkerFrontendVariantNode("HIP");
+  hipCompilerLinkerFrontendVariantNode("HIP"),
+  syclCompilerLinkerFrontendVariantNode("SYCL");
 
 static const struct LinkLibraryNode : public cmGeneratorExpressionNode
 {
@@ -4079,6 +4105,75 @@ static const struct DeviceLinkNode : public cmGeneratorExpressionNode
     return std::string();
   }
 } deviceLinkNode;
+
+static const struct GlobalPropertyNode : public cmGeneratorExpressionNode
+{
+  GlobalPropertyNode() {} // NOLINT(modernize-use-equals-default)
+
+  // This node handles errors on parameter count itself.
+  int NumExpectedParameters() const override { return 1; }
+
+  std::string Evaluate(
+    std::vector<std::string> const& parameters, cm::GenEx::Evaluation* eval,
+    GeneratorExpressionContent const* content,
+    cmGeneratorExpressionDAGChecker* /*dagCheckerParent*/) const override
+  {
+    auto const& propertyName = parameters[0];
+
+    if (propertyName.empty()) {
+      reportError(eval, content->GetOriginalExpression(),
+                  "$<GLOBAL_PROPERTY:property> expression requires a "
+                  "non-empty property name.");
+      return std::string{};
+    }
+    cmake* cm = eval->Context.LG->GetCMakeInstance();
+    return cm->GetState()->GetGlobalProperty(propertyName);
+  }
+} globalPropertyNode;
+
+static const struct DirectoryPropertyNode : public cmGeneratorExpressionNode
+{
+  DirectoryPropertyNode() {} // NOLINT(modernize-use-equals-default)
+
+  // This node handles errors on parameter count itself.
+  int NumExpectedParameters() const override { return 2; }
+
+  std::string Evaluate(
+    std::vector<std::string> const& parameters, cm::GenEx::Evaluation* eval,
+    GeneratorExpressionContent const* content,
+    cmGeneratorExpressionDAGChecker* /*dagCheckerParent*/) const override
+  {
+    auto const& directoryName = parameters[0];
+    auto const& propertyName = parameters[1];
+
+    if (directoryName.empty()) {
+      reportError(
+        eval, content->GetOriginalExpression(),
+        "$<DIRECTORY_PROPERTY:directory,property> expression requires a "
+        "non-empty directory name.");
+      return std::string{};
+    }
+    if (propertyName.empty()) {
+      reportError(
+        eval, content->GetOriginalExpression(),
+        "$<DIRECTORY_PROPERTY:directory,property> expression requires a "
+        "non-empty property name.");
+      return std::string{};
+    }
+
+    cmValue value;
+    cmGetDirectoryPropertyResult status = cmGetDirectoryProperty(
+      directoryName, propertyName, *eval->Context.LG->GetMakefile(), value);
+    if (status == cmGetDirectoryPropertyResult::DirectoryNotFound) {
+      reportError(
+        eval, content->GetOriginalExpression(),
+        cmStrCat("Directory \"", directoryName, "\" was not found."));
+      return std::string{};
+    }
+
+    return value;
+  }
+} directoryPropertyNode;
 
 namespace {
 bool GetFileSet(std::vector<std::string> const& parameters,
@@ -4488,25 +4583,43 @@ static const struct RulePropertyNode : public cmGeneratorExpressionNode
     cmGeneratorRule* genRule = nullptr;
 
     genRule = eval->Context.LG->FindGeneratorRuleToUse(ruleName);
-
     if (!genRule) {
       reportError(eval, content->GetOriginalExpression(),
                   cmStrCat("Rule \"", ruleName, "\" is not known to CMake."));
       return std::string{};
     }
 
+    // retrieve associated target
+    cmGeneratorTarget* target = eval->Context.LG->FindGeneratorTargetToUse(
+      genRule->GetTarget()->GetName());
+    if (!target) {
+      reportError(eval, content->GetOriginalExpression(),
+                  cmStrCat("Internal error for rule \"",
+                           genRule->GetRule()->GetName(), "\"."));
+      return std::string{};
+    }
+
     propertyValue = genRule->GetProperty(propertyName);
 
-    if (propertyName == "INCLUDE_DIRECTORIES"_s ||
-        propertyName == "COMPILE_OPTIONS"_s ||
-        propertyName == "COMPILE_DEFINITIONS"_s) {
+    static cmsys::RegularExpression commandIndex("^COMMAND_[0-9]+$");
+    if (propertyValue &&
+        (propertyName == "OUTPUT"_s || propertyName == "COMMAND"_s ||
+         commandIndex.find(propertyName) || propertyName == "DEPENDS"_s ||
+         propertyName == "DEPFILE"_s ||
+         propertyName == "INCLUDE_DIRECTORIES"_s ||
+         propertyName == "COMPILE_OPTIONS"_s ||
+         propertyName == "COMPILE_DEFINITIONS"_s ||
+         propertyName == "WORKING_DIRECTORY"_s ||
+         propertyName == "COMMENT"_s)) {
       cmGeneratorExpressionDAGChecker dagChecker{
-        eval->HeadTarget, propertyName,  content,
+        target,           propertyName,  content,
         dagCheckerParent, eval->Context, eval->Backtrace,
       };
       switch (dagChecker.Check()) {
         case cmGeneratorExpressionDAGChecker::SELF_REFERENCE:
-          dagChecker.ReportError(eval, content->GetOriginalExpression());
+          reportError(eval, content->GetOriginalExpression(),
+                      cmStrCat("Self reference on rule \"",
+                               genRule->GetRule()->GetName(), "\"."));
           return std::string{};
         case cmGeneratorExpressionDAGChecker::CYCLIC_REFERENCE:
           // No error. We just skip cyclic references.
@@ -4518,9 +4631,8 @@ static const struct RulePropertyNode : public cmGeneratorExpressionNode
       }
 
       return cmGeneratorExpression::StripEmptyListElements(
-        this->EvaluateDependentExpression(propertyValue, eval,
-                                          eval->HeadTarget, &dagChecker,
-                                          eval->CurrentTarget));
+        this->EvaluateDependentExpression(propertyValue, eval, target,
+                                          &dagChecker, target));
     }
     return propertyValue;
   }
@@ -4634,9 +4746,8 @@ static const struct TargetPropertyNode : public cmGeneratorExpressionNode
       target = lg->FindGeneratorTargetToUse(targetName);
 
       if (!target) {
-        std::ostringstream e;
-        e << "Target \"" << targetName << "\" not found.";
-        reportError(eval, content->GetOriginalExpression(), e.str());
+        reportError(eval, content->GetOriginalExpression(),
+                    cmStrCat("Target \"", targetName, "\" not found."));
         return std::string();
       }
       eval->AllTargets.insert(target);
@@ -4834,7 +4945,12 @@ static const struct TargetPropertyNode : public cmGeneratorExpressionNode
       std::string linkedTargetsContent = getLinkedTargetsContent(
         target, interfacePropertyName, eval, &dagChecker, usage);
       if (!linkedTargetsContent.empty()) {
-        result += (result.empty() ? "" : ";") + linkedTargetsContent;
+        if (result.empty()) {
+          result = std::move(linkedTargetsContent);
+        } else {
+          result =
+            cmStrCat(std::move(result), ';', std::move(linkedTargetsContent));
+        }
       }
     }
     return result;
@@ -4880,9 +4996,8 @@ static const struct targetIntermediateDirNode
       target = lg->FindGeneratorTargetToUse(targetName);
 
       if (!target) {
-        std::ostringstream e;
-        e << "Target \"" << targetName << "\" not found.";
-        reportError(eval, content->GetOriginalExpression(), e.str());
+        reportError(eval, content->GetOriginalExpression(),
+                    cmStrCat("Target \"", targetName, "\" not found."));
         return std::string();
       }
       eval->AllTargets.insert(target);
@@ -4941,10 +5056,9 @@ static const struct TargetObjectsNode : public cmGeneratorExpressionNode
     cmGeneratorTarget* gt =
       eval->Context.LG->FindGeneratorTargetToUse(tgtName);
     if (!gt) {
-      std::ostringstream e;
-      e << "Objects of target \"" << tgtName
-        << "\" referenced but no such target exists.";
-      reportError(eval, content->GetOriginalExpression(), e.str());
+      reportError(eval, content->GetOriginalExpression(),
+                  cmStrCat("Objects of target \"", tgtName,
+                           "\" referenced but no such target exists."));
       return std::string();
     }
     cm::TargetType type = gt->GetType();
@@ -4953,11 +5067,11 @@ static const struct TargetObjectsNode : public cmGeneratorExpressionNode
         type != cm::TargetType::SHARED_LIBRARY &&
         type != cm::TargetType::MODULE_LIBRARY &&
         type != cm::TargetType::OBJECT_LIBRARY) {
-      std::ostringstream e;
-      e << "Objects of target \"" << tgtName
-        << "\" referenced but is not one of the allowed target types "
-        << "(EXECUTABLE, STATIC, SHARED, MODULE, OBJECT).";
-      reportError(eval, content->GetOriginalExpression(), e.str());
+      reportError(
+        eval, content->GetOriginalExpression(),
+        cmStrCat("Objects of target \"", tgtName,
+                 "\" referenced but is not one of the allowed target types "
+                 "(EXECUTABLE, STATIC, SHARED, MODULE, OBJECT)."));
       return std::string();
     }
     cmGlobalGenerator const* gg = eval->Context.LG->GetGlobalGenerator();
@@ -5044,7 +5158,7 @@ static const struct TargetObjectsNode : public cmGeneratorExpressionNode
       }
 
       for (auto& o : objects) {
-        o = cmStrCat(obj_dir, o);
+        o = cmStrCat(obj_dir, std::move(o));
       }
     }
 
@@ -5070,21 +5184,20 @@ struct TargetRuntimeDllsBaseNode : public cmGeneratorExpressionNode
     cmGeneratorTarget* gt =
       eval->Context.LG->FindGeneratorTargetToUse(tgtName);
     if (!gt) {
-      std::ostringstream e;
-      e << "Objects of target \"" << tgtName
-        << "\" referenced but no such target exists.";
-      reportError(eval, content->GetOriginalExpression(), e.str());
+      reportError(eval, content->GetOriginalExpression(),
+                  cmStrCat("Objects of target \"", tgtName,
+                           "\" referenced but no such target exists."));
       return std::vector<std::string>();
     }
     cm::TargetType type = gt->GetType();
     if (type != cm::TargetType::EXECUTABLE &&
         type != cm::TargetType::SHARED_LIBRARY &&
         type != cm::TargetType::MODULE_LIBRARY) {
-      std::ostringstream e;
-      e << "Objects of target \"" << tgtName
-        << "\" referenced but is not one of the allowed target types "
-        << "(EXECUTABLE, SHARED, MODULE).";
-      reportError(eval, content->GetOriginalExpression(), e.str());
+      reportError(
+        eval, content->GetOriginalExpression(),
+        cmStrCat("Objects of target \"", tgtName,
+                 "\" referenced but is not one of the allowed target types "
+                 "(EXECUTABLE, SHARED, MODULE)."));
       return std::vector<std::string>();
     }
 
@@ -6431,6 +6544,7 @@ cmGeneratorExpressionNode const* cmGeneratorExpressionNode::GetNode(
     { "AND", &andNode },
     { "OR", &orNode },
     { "NOT", &notNode },
+    { "ARGS", &argsNode },
     { "C_COMPILER_ID", &cCompilerIdNode },
     { "CXX_COMPILER_ID", &cxxCompilerIdNode },
     { "OBJC_COMPILER_ID", &objcCompilerIdNode },
@@ -6438,6 +6552,7 @@ cmGeneratorExpressionNode const* cmGeneratorExpressionNode::GetNode(
     { "CUDA_COMPILER_ID", &cudaCompilerIdNode },
     { "Fortran_COMPILER_ID", &fortranCompilerIdNode },
     { "HIP_COMPILER_ID", &hipCompilerIdNode },
+    { "SYCL_COMPILER_ID", &syclCompilerIdNode },
     { "VERSION_GREATER", &versionGreaterNode },
     { "VERSION_GREATER_EQUAL", &versionGreaterEqNode },
     { "VERSION_LESS", &versionLessNode },
@@ -6450,6 +6565,7 @@ cmGeneratorExpressionNode const* cmGeneratorExpressionNode::GetNode(
     { "OBJCXX_COMPILER_VERSION", &objcxxCompilerVersionNode },
     { "Fortran_COMPILER_VERSION", &fortranCompilerVersionNode },
     { "HIP_COMPILER_VERSION", &hipCompilerVersionNode },
+    { "SYCL_COMPILER_VERSION", &syclCompilerVersionNode },
     { "C_COMPILER_FRONTEND_VARIANT", &cCompilerFrontendVariantNode },
     { "CXX_COMPILER_FRONTEND_VARIANT", &cxxCompilerFrontendVariantNode },
     { "CUDA_COMPILER_FRONTEND_VARIANT", &cudaCompilerFrontendVariantNode },
@@ -6458,6 +6574,7 @@ cmGeneratorExpressionNode const* cmGeneratorExpressionNode::GetNode(
     { "Fortran_COMPILER_FRONTEND_VARIANT",
       &fortranCompilerFrontendVariantNode },
     { "HIP_COMPILER_FRONTEND_VARIANT", &hipCompilerFrontendVariantNode },
+    { "SYCL_COMPILER_FRONTEND_VARIANT", &syclCompilerFrontendVariantNode },
     { "PLATFORM_ID", &platformIdNode },
     { "COMPILE_FEATURES", &compileFeaturesNode },
     { "CONFIGURATION", &configurationNode },
@@ -6537,6 +6654,8 @@ cmGeneratorExpressionNode const* cmGeneratorExpressionNode::GetNode(
     { "COMMA", &commaNode },
     { "SEMICOLON", &semicolonNode },
     { "QUOTE", &quoteNode },
+    { "GLOBAL_PROPERTY", &globalPropertyNode },
+    { "DIRECTORY_PROPERTY", &directoryPropertyNode },
     { "RULE_PROPERTY", &rulePropertyNode },
     { "SOURCE_EXISTS", &sourceExistsNode },
     { "SOURCE_PROPERTY", &sourcePropertyNode },
@@ -6571,6 +6690,7 @@ cmGeneratorExpressionNode const* cmGeneratorExpressionNode::GetNode(
     { "CUDA_COMPILER_LINKER_ID", &cudaCompilerLinkerIdNode },
     { "Fortran_COMPILER_LINKER_ID", &fortranCompilerLinkerIdNode },
     { "HIP_COMPILER_LINKER_ID", &hipCompilerLinkerIdNode },
+    { "SYCL_COMPILER_LINKER_ID", &syclCompilerLinkerIdNode },
     { "C_COMPILER_LINKER_FRONTEND_VARIANT",
       &cCompilerLinkerFrontendVariantNode },
     { "CXX_COMPILER_LINKER_FRONTEND_VARIANT",
@@ -6585,6 +6705,8 @@ cmGeneratorExpressionNode const* cmGeneratorExpressionNode::GetNode(
       &fortranCompilerLinkerFrontendVariantNode },
     { "HIP_COMPILER_LINKER_FRONTEND_VARIANT",
       &hipCompilerLinkerFrontendVariantNode },
+    { "SYCL_COMPILER_LINKER_FRONTEND_VARIANT",
+      &syclCompilerLinkerFrontendVariantNode },
     { "LINK_LIBRARY", &linkLibraryNode },
     { "LINK_GROUP", &linkGroupNode },
     { "HOST_LINK", &hostLinkNode },
@@ -6609,12 +6731,10 @@ void reportError(cm::GenEx::Evaluation* eval, std::string const& expr,
     return;
   }
 
-  std::ostringstream e;
-  /* clang-format off */
-  e << "Error evaluating generator expression:\n"
-    << "  " << expr << "\n"
-    << result;
-  /* clang-format on */
-  eval->Context.LG->GetCMakeInstance()->IssueMessage(MessageType::FATAL_ERROR,
-                                                     e.str(), eval->Backtrace);
+  eval->Context.LG->GetCMakeInstance()->IssueMessage(
+    MessageType::FATAL_ERROR,
+    cmStrCat("Error evaluating generator expression:\n"
+             "  ",
+             expr, '\n', result),
+    eval->Backtrace);
 }

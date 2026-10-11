@@ -336,6 +336,7 @@ add_library(
   cmGeneratorTarget_Options.cxx
   cmGeneratorTarget_Sources.cxx
   cmGeneratorTarget_TransitiveProperty.cxx
+  cmGeneratorTarget_Wrappers.cxx
   cmLinkItemGraphVisitor.cxx
   cmLinkItemGraphVisitor.h
   cmGetPipes.cxx
@@ -1276,6 +1277,8 @@ endif()
 #
 add_library(
   CPackLib
+  CPack/cmCPackAPKGenerator.cxx
+  CPack/cmCPackAPKGenerator.h
   CPack/cmCPackArchiveGenerator.cxx
   CPack/cmCPackComponentGroup.cxx
   CPack/cmCPackDebGenerator.cxx

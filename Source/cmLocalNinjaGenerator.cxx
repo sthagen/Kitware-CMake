@@ -25,6 +25,8 @@
 #include "cmGeneratorTarget.h"
 #include "cmGlobalGenerator.h"
 #include "cmGlobalNinjaGenerator.h"
+#include "cmInstrumentation.h"
+#include "cmInstrumentationQuery.h"
 #include "cmList.h"
 #include "cmListFileCache.h"
 #include "cmLocalGenerator.h"
@@ -438,7 +440,7 @@ std::string cmLocalNinjaGenerator::WriteCommandScript(
   scriptPath += '/';
   scriptPath += customStep;
   if (this->GlobalGenerator->IsMultiConfig()) {
-    scriptPath += cmStrCat('-', commandConfig);
+    scriptPath = cmStrCat(std::move(scriptPath), '-', commandConfig);
   }
 #ifdef _WIN32
   scriptPath += ".bat";
@@ -476,6 +478,13 @@ std::string cmLocalNinjaGenerator::WriteCommandScript(
             "echo Batch file failed at line %FAIL_LINE% "
             "with errorcode %ERRORLEVEL%\n"
             "exit /b %ERROR_CODE%";
+#elif !defined(CMAKE_BOOTSTRAP)
+  if (this->GetCMakeInstance()->GetInstrumentation()->HasOption(
+        cmInstrumentationQuery::Option::ProcessMetrics)) {
+    // Prevent shell exec optimization from passing accumulated child resource
+    // usage to the final instrumentation wrapper.
+    script << ":\n";
+  }
 #endif
 
   return scriptPath;
@@ -567,6 +576,14 @@ std::string cmLocalNinjaGenerator::BuildCommandLine(
     }
     cmd << *li;
   }
+#  ifndef CMAKE_BOOTSTRAP
+  if (this->GetCMakeInstance()->GetInstrumentation()->HasOption(
+        cmInstrumentationQuery::Option::ProcessMetrics)) {
+    // Prevent shell exec optimization from passing accumulated child resource
+    // usage to the final instrumentation wrapper.
+    cmd << " && :";
+  }
+#  endif
 #endif
   return cmd.str();
 }
@@ -901,16 +918,17 @@ std::string cmLocalNinjaGenerator::MakeCustomLauncher(
 
   std::string output;
   std::vector<std::string> const& outputs = ccg.GetOutputs();
-  for (size_t i = 0; i < outputs.size(); ++i) {
-    output = cmStrCat(output,
-                      this->ConvertToOutputFormat(
-                        ccg.GetWorkingDirectory().empty()
-                          ? this->MaybeRelativeToCurBinDir(outputs[i])
-                          : outputs[i],
-                        cmOutputConverter::SHELL));
-    if (i != outputs.size() - 1) {
-      output = cmStrCat(output, ',');
-    }
+  for (std::string const& ccgOut : outputs) {
+    output = cmStrCat(
+      std::move(output),
+      this->ConvertToOutputFormat(ccg.GetWorkingDirectory().empty()
+                                    ? this->MaybeRelativeToCurBinDir(ccgOut)
+                                    : ccgOut,
+                                  cmOutputConverter::SHELL),
+      ',');
+  }
+  if (!output.empty()) {
+    output.pop_back();
   }
   vars.Output = output.c_str();
 

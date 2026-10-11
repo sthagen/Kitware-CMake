@@ -127,13 +127,14 @@ void cmExportCMakeConfigGenerator::SetImportLinkInterface(
 
   if (!this->ExportOld) {
     cmLocalGenerator* lg = target->GetLocalGenerator();
-    std::ostringstream e;
-    e << "Target \"" << target->GetName()
-      << "\" has policy CMP0022 enabled, "
-         "but also has old-style LINK_INTERFACE_LIBRARIES properties "
-         "populated, but it was exported without the "
-         "EXPORT_LINK_INTERFACE_LIBRARIES to export the old-style properties";
-    lg->IssueMessage(MessageType::FATAL_ERROR, e.str());
+    lg->IssueMessage(
+      MessageType::FATAL_ERROR,
+      cmStrCat(
+        "Target \"", target->GetName(),
+        "\" has policy CMP0022 enabled, "
+        "but also has old-style LINK_INTERFACE_LIBRARIES properties "
+        "populated, but it was exported without the "
+        "EXPORT_LINK_INTERFACE_LIBRARIES to export the old-style properties"));
     return;
   }
 
@@ -185,8 +186,14 @@ void cmExportCMakeConfigGenerator::GeneratePolicyHeaderCode(std::ostream& os)
         "cmake_policy(VERSION "
      << this->RequiredCMakeVersionMajor << '.'
      << this->RequiredCMakeVersionMinor << '.'
-     << this->RequiredCMakeVersionPatch << "...4.3)\n";
+     << this->RequiredCMakeVersionPatch;
   /* clang-format on */
+  if (CMake_VERSION_ENCODE(
+        this->RequiredCMakeVersionMajor, this->RequiredCMakeVersionMinor,
+        this->RequiredCMakeVersionPatch) <= CMake_VERSION_ENCODE(4, 3, 0)) {
+    os << "...4.3";
+  }
+  os << ")\n";
 }
 
 void cmExportCMakeConfigGenerator::GeneratePolicyFooterCode(std::ostream& os)
@@ -636,6 +643,18 @@ void cmExportCMakeConfigGenerator::GenerateTargetFileSets(
     std::string targetName = cmStrCat(this->Namespace, gte->GetExportName());
     for (auto const& type : types) {
       auto fsInfo = GetFileSetInformation(type);
+      bool const requiresFileSetLanguage = fsInfo &&
+        std::any_of(gfs->GetInterfaceFileSets(type).begin(),
+                    gfs->GetInterfaceFileSets(type).end(),
+                    [](cmGeneratorFileSet const* fileSet) {
+                      return fileSet->GetName() == cm::FileSetMetadata::SYCL ||
+                        fileSet->GetName() ==
+                        cm::FileSetMetadata::SYCL_HEADERS ||
+                        !fileSet->GetProperty("LANGUAGE").IsEmpty();
+                    });
+      if (requiresFileSetLanguage) {
+        fsInfo->CMakeVersion = "4.5.0"_s;
+      }
       if (fsInfo) {
         os << "if(NOT CMAKE_VERSION VERSION_LESS \"" << fsInfo->CMakeVersion
            << "\")\n  ";
@@ -665,12 +684,21 @@ void cmExportCMakeConfigGenerator::GenerateTargetFileSets(
 
       if (fsInfo) {
         if (type == cm::FileSetMetadata::HEADERS) {
-          os << "\nelse()\n  set_property(TARGET " << targetName
-             << "\n    APPEND PROPERTY INTERFACE_INCLUDE_DIRECTORIES";
-          for (auto const* fileSet : gfs->GetInterfaceFileSets(type)) {
-            os << "\n      " << this->GetFileSetDirectories(gte, fileSet, te);
+          if (requiresFileSetLanguage) {
+            os << "\nelse()\n  message(FATAL_ERROR \"The target '"
+               << targetName
+               << "' cannot be imported because it relies on the 'LANGUAGE' "
+                  "property of a 'HEADERS' file set which is not supported "
+                  "by this CMake version.\")";
+          } else {
+            os << "\nelse()\n  set_property(TARGET " << targetName
+               << "\n    APPEND PROPERTY INTERFACE_INCLUDE_DIRECTORIES";
+            for (auto const* fileSet : gfs->GetInterfaceFileSets(type)) {
+              os << "\n      "
+                 << this->GetFileSetDirectories(gte, fileSet, te);
+            }
+            os << "\n  )";
           }
-          os << "\n  )";
         } else if (type == cm::FileSetMetadata::SOURCES) {
           os << "\nelse()\n  message(FATAL_ERROR \"The target '" << targetName
              << "' cannot be imported because it relies on 'FILE_SET' of type "

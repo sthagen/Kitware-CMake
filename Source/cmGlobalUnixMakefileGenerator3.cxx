@@ -115,8 +115,11 @@ void cmGlobalUnixMakefileGenerator3::Generate()
   this->ClangTidyExportFixesDirs.clear();
   this->ClangTidyExportFixesFiles.clear();
 
+  this->TestPrepTargets.clear();
+  this->TestPrepEnabled = false;
+
   // Compute the "test_prep/" targets before generating the local makefiles
-  // so their convenience rules can be written into the top-level Makefile.
+  // so they can be emitted in a single pass.
   this->ComputeTestPrepTargets();
 
   // first do superclass method
@@ -795,26 +798,19 @@ void cmGlobalUnixMakefileGenerator3::WriteConvenienceRules2(
 
       {
         // TODO: Convert the total progress count to a make variable.
-        std::ostringstream progCmd;
-        progCmd << "$(CMAKE_COMMAND) -E cmake_progress_start ";
-        // # in target
-        progCmd << lg.ConvertToOutputFormat(progress.Dir,
-                                            cmOutputConverter::SHELL);
-        //
         std::set<cmGeneratorTarget const*> emitted;
-        progCmd << " "
-                << this->CountProgressMarksInTarget(gtarget.get(), emitted);
-        commands.push_back(progCmd.str());
+        commands.push_back(cmStrCat(
+          "$(CMAKE_COMMAND) -E cmake_progress_start ",
+          lg.ConvertToOutputFormat(progress.Dir, cmOutputConverter::SHELL),
+          ' ', this->CountProgressMarksInTarget(gtarget.get(), emitted)));
       }
       std::string tmp = "CMakeFiles/Makefile2";
       commands.push_back(lg.GetRecursiveMakeCall(tmp, localName));
       {
-        std::ostringstream progCmd;
-        progCmd << "$(CMAKE_COMMAND) -E cmake_progress_start "; // # 0
-        progCmd << lg.ConvertToOutputFormat(progress.Dir,
-                                            cmOutputConverter::SHELL);
-        progCmd << " 0";
-        commands.push_back(progCmd.str());
+        commands.push_back(cmStrCat(
+          "$(CMAKE_COMMAND) -E cmake_progress_start ",
+          lg.ConvertToOutputFormat(progress.Dir, cmOutputConverter::SHELL),
+          " 0"));
       }
       depends.clear();
       if (regenerate) {
@@ -1054,7 +1050,7 @@ void cmGlobalUnixMakefileGenerator3::ComputeTestPrepTargets()
       }
 
       std::vector<std::string>& rules =
-        this->TestPrepTargets[cmStrCat("test_prep/", testName)];
+        this->GetTestPrepTarget(cmStrCat("test_prep/", testName)).Rules;
 
       // Target dependencies are filtered to build-system targets by
       // GetBuildDependencies.
@@ -1064,10 +1060,12 @@ void cmGlobalUnixMakefileGenerator3::ComputeTestPrepTargets()
 
       for (cmTestGenerator::BuildDependencies::FileDependency const& file :
            deps.Files) {
-        if (file.Owner) {
+        if (cmGeneratorTarget* owner = file.Owner
+              ? file.Owner
+              : this->FindOutputOwningTarget(file.Path)) {
           // The file is the primary output of one build-system target; build
           // that target to produce the file.
-          rules.push_back(targetAllRule(file.Owner));
+          rules.push_back(targetAllRule(owner));
         } else if (file.Generated) {
           // The file is generated but cannot be attributed to a single owning
           // target (e.g. a byproduct or an ambiguous/shared output), so the
@@ -1088,13 +1086,69 @@ void cmGlobalUnixMakefileGenerator3::ComputeTestPrepTargets()
         // file that already exists) and needs no build rule.
       }
     }
+
+    this->AddDirectoryTestPrepTargets(lg.get());
   }
 
   // Sort and de-duplicate each rule list (as the Ninja generator does).
   for (auto& entry : this->TestPrepTargets) {
-    std::vector<std::string>& rules = entry.second;
+    std::vector<std::string>& rules = entry.second.Rules;
     std::sort(rules.begin(), rules.end());
     rules.erase(std::unique(rules.begin(), rules.end()), rules.end());
+  }
+}
+
+cmGlobalUnixMakefileGenerator3::TestPrepTarget&
+cmGlobalUnixMakefileGenerator3::GetTestPrepTarget(std::string const& name)
+{
+  // Merge targets whose names differ only in case where the make tool does
+  // not distinguish them. Keep the first spelling for the user-facing name.
+  TestPrepTarget& testPrepTarget =
+    this->TestPrepTargets[this->TargetNamesAreCaseInsensitive()
+                            ? cmSystemTools::LowerCase(name)
+                            : name];
+  if (testPrepTarget.Name.empty()) {
+    testPrepTarget.Name = name;
+  }
+  return testPrepTarget;
+}
+
+void cmGlobalUnixMakefileGenerator3::AddDirectoryTestPrepTargets(
+  cmLocalGenerator* lg)
+{
+  cmLocalGenerator::DirectoryTestPrepTarget directoryTarget;
+  if (!lg->GetDirectoryTestPrepTarget(
+        directoryTarget,
+        lg->GetMakefile()->GetSafeDefinition("CMAKE_BUILD_TYPE"))) {
+    return;
+  }
+
+  std::vector<std::string>& rules =
+    this->GetTestPrepTarget(directoryTarget.Name).Rules;
+
+  for (cmLocalGenerator::DirectoryTestPrepDependency const& dep :
+       directoryTarget.Dependencies) {
+    cmGeneratorTarget* target = dep.Target ? dep.Target : dep.Owner;
+    if (!target) {
+      target = this->FindOutputOwningTarget(dep.Raw);
+    }
+    if (target) {
+      auto* lg3 = static_cast<cmLocalUnixMakefileGenerator3*>(
+        target->GetLocalGenerator());
+      rules.push_back(
+        cmStrCat(lg3->GetRelativeTargetDirectory(target), "/all"));
+    } else if (dep.Generated) {
+      lg->GetMakefile()->IssueMessage(
+        MessageType::WARNING,
+        cmStrCat("Directory test prep dependency\n  ", dep.Raw,
+                 "\nis generated but is not the unique output of a build "
+                 "target, so the \"",
+                 directoryTarget.Name,
+                 "\" target cannot build it with this generator.  Depend "
+                 "on the target that produces it (for example one created "
+                 "with add_custom_target) instead."),
+        lg->GetMakefile()->GetBacktrace());
+    }
   }
 }
 
@@ -1111,13 +1165,19 @@ void cmGlobalUnixMakefileGenerator3::WriteTestPrepRules(
   std::vector<std::string> no_commands;
   std::vector<std::string> allDeps;
   for (auto const& entry : this->TestPrepTargets) {
-    std::vector<std::string> depends = entry.second;
+    // A test whose target name matches "test_prep/all" is prepared by the
+    // rule for all tests.
+    if (entry.first == "test_prep/all") {
+      cm::append(allDeps, entry.second.Rules);
+      continue;
+    }
+    std::vector<std::string> depends = entry.second.Rules;
     if (depends.empty() && !this->EmptyRuleHackDepends.empty()) {
       depends.push_back(this->EmptyRuleHackDepends);
     }
     rootLG.WriteMakeRule(makefileStream, "Build the dependencies of a test.",
-                         entry.first, depends, no_commands, true);
-    allDeps.push_back(entry.first);
+                         entry.second.Name, depends, no_commands, true);
+    allDeps.push_back(entry.second.Name);
   }
 
   if (allDeps.empty() && !this->EmptyRuleHackDepends.empty()) {
@@ -1142,24 +1202,33 @@ void cmGlobalUnixMakefileGenerator3::WriteTestPrepConvenienceRules(
 
   std::vector<std::string> depends;
   std::vector<std::string> commands;
-  auto writeForward = [&](std::string const& prepName) {
-    depends.clear();
-    if (regenerate) {
-      depends.emplace_back("cmake_check_build_system");
-    }
-    commands.clear();
-    commands.push_back(lg.GetRecursiveMakeCall(makefile2, prepName));
-    lg.WriteMakeRule(ruleFileStream, "Build the dependencies of a test.",
-                     prepName, depends, commands, true);
-  };
 
   lg.WriteDivider(ruleFileStream);
   ruleFileStream << "# Convenience rules to build test dependencies.\n\n";
 
   for (auto const& entry : this->TestPrepTargets) {
-    writeForward(entry.first);
+    // The "test_prep/all" rule is written below.
+    if (entry.first == "test_prep/all") {
+      continue;
+    }
+    depends.clear();
+    if (regenerate) {
+      depends.emplace_back("cmake_check_build_system");
+    }
+    commands.clear();
+    commands.push_back(lg.GetRecursiveMakeCall(makefile2, entry.second.Name));
+    lg.WriteMakeRule(ruleFileStream, "Build the dependencies of a test.",
+                     entry.second.Name, depends, commands, true);
   }
-  writeForward("test_prep/all");
+
+  depends.clear();
+  if (regenerate) {
+    depends.emplace_back("cmake_check_build_system");
+  }
+  commands.clear();
+  commands.push_back(lg.GetRecursiveMakeCall(makefile2, "test_prep/all"));
+  lg.WriteMakeRule(ruleFileStream, "Build the dependencies of a test.",
+                   "test_prep/all", depends, commands, true);
 }
 
 void cmGlobalUnixMakefileGenerator3::WriteHelpRule(

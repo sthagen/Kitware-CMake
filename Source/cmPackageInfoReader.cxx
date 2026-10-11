@@ -31,6 +31,12 @@
 #include "cmTargetTypes.h"
 #include "cmValue.h"
 
+// When adding or changing CPS schema versions, component types, languages, or
+// branch-selecting attributes, review Tests/Fuzzing/cmPackageInfoReader.dict.
+// Add tokens including keys that help mutations reach the new paths; keep the
+// dictionary focused on useful parser inputs, not an exhaustive list of CPS
+// keywords.
+
 namespace {
 
 // Map of CPS language names to CMake language name.  Case insensitivity is
@@ -509,12 +515,19 @@ std::unique_ptr<cmPackageInfoReader> cmPackageInfoReader::Read(
   if (parent) {
     reader->ComponentTargets = parent->ComponentTargets;
     reader->DefaultConfigurations = parent->DefaultConfigurations;
+    reader->RequirementDomains = parent->RequirementDomains;
   } else {
     for (std::string const& config :
          ReadList(reader->Data, "configurations")) {
       reader->DefaultConfigurations.emplace_back(
         cmSystemTools::UpperCase(config));
     }
+  }
+
+  // Read package-level requirements. (Configuration supplements are not
+  // allowed to declare package requirements.)
+  if (cmSystemTools::GetFilenameName(path).find('@') == std::string::npos) {
+    reader->ReadRequirements();
   }
 
   // Check for a default license.
@@ -590,24 +603,56 @@ cmPackageInfoReader::ParseVersion(
   return cm::nullopt;
 }
 
-std::vector<cmPackageRequirement> cmPackageInfoReader::GetRequirements() const
+void cmPackageInfoReader::ReadRequirements()
 {
-  std::vector<cmPackageRequirement> requirements;
-
   auto const& requirementObjects = this->Data["requires"];
   if (!requirementObjects.isObject()) {
-    return {};
+    return;
   }
 
   for (auto ri = requirementObjects.begin(), re = requirementObjects.end();
        ri != re; ++ri) {
-    cmPackageRequirement r{ ri.name(), ToString((*ri)["version"]),
+    cmPackageRequirement r{ ri.name(),
+                            ToString((*ri)["version"]),
                             ReadList(*ri, "components"),
-                            ReadList(*ri, "hints") };
-    requirements.emplace_back(std::move(r));
+                            ReadList(*ri, "hints"),
+                            {} };
+    for (std::string const& domain :
+         ReadList(GetExtensions(*ri), "domains@v1")) {
+      r.Domains.push_back(domain == "pkg-config" ? cm::PackageDomain::PkgConfig
+                                                 : cm::PackageDomain::Unknown);
+    }
+    if (!r.Domains.empty()) {
+      this->RequirementDomains[r.Name] = r.Domains;
+    } else {
+      // A local declaration without domains clears any inherited domains.
+      this->RequirementDomains.erase(r.Name);
+    }
+    this->Requirements.emplace_back(std::move(r));
+  }
+}
+
+std::string cmPackageInfoReader::ResolveTargetName(
+  cmMakefile* makefile, std::string const& name,
+  std::string const& context) const
+{
+  // A pkg-config package is exposed as a single component of the same name.
+  // Only resolve it to a foreign target if this requirement opts in.
+  std::string::size_type const n = name.find(':');
+  if (n != std::string::npos && n > 0 &&
+      name.substr(0, n) == name.substr(n + 1)) {
+    std::string const package = name.substr(0, n);
+    auto const di = this->RequirementDomains.find(package);
+    if (di != this->RequirementDomains.end() &&
+        cm::contains(di->second, cm::PackageDomain::PkgConfig)) {
+      if (cmTarget* foreignTarget =
+            makefile->FindForeignTarget("pkgcfg", package)) {
+        return foreignTarget->GetName();
+      }
+    }
   }
 
-  return requirements;
+  return NormalizeTargetName(name, context);
 }
 
 std::vector<std::string> cmPackageInfoReader::GetComponentNames() const
@@ -794,24 +839,26 @@ void cmPackageInfoReader::SetTargetProperties(
   // Add transitive dependencies.
   for (std::string const& dep : ReadList(data, "requires")) {
     AppendProperty(makefile, target, "LINK_LIBRARIES"_s, configuration,
-                   NormalizeTargetName(dep, package));
+                   this->ResolveTargetName(makefile, dep, package));
   }
 
   for (std::string const& dep : ReadList(data, "compile_requires")) {
     std::string const& lib =
-      cmStrCat("$<COMPILE_ONLY:"_s, NormalizeTargetName(dep, package), '>');
+      cmStrCat("$<COMPILE_ONLY:"_s,
+               this->ResolveTargetName(makefile, dep, package), '>');
     AppendProperty(makefile, target, "LINK_LIBRARIES"_s, configuration, lib);
   }
 
   for (std::string const& dep : ReadList(data, "link_requires")) {
-    std::string const& lib =
-      cmStrCat("$<LINK_ONLY:"_s, NormalizeTargetName(dep, package), '>');
+    std::string const& lib = cmStrCat(
+      "$<LINK_ONLY:"_s, this->ResolveTargetName(makefile, dep, package), '>');
     AppendProperty(makefile, target, "LINK_LIBRARIES"_s, configuration, lib);
   }
 
   for (std::string const& dep : ReadList(data, "dyld_requires")) {
     AppendImportProperty(makefile, target, "LINK_DEPENDENT_LIBRARIES"_s,
-                         configuration, NormalizeTargetName(dep, package));
+                         configuration,
+                         this->ResolveTargetName(makefile, dep, package));
   }
 
   for (std::string const& lib : ReadList(data, "link_libraries")) {
@@ -910,7 +957,7 @@ void cmPackageInfoReader::AddTargetSources(cmMakefile* makefile,
         cmListFileBacktrace const& bt = makefile->GetBacktrace();
 
         for (std::string& file : files) {
-          file = cmStrCat(root, '/', file);
+          file = cmStrCat(root, '/', std::move(file));
         }
         fileSet.first->AddFileEntry(
           BT<std::string>{ cmList{ files }.to_string(), bt });
@@ -932,8 +979,6 @@ bool cmPackageInfoReader::ImportTargets(cmMakefile* makefile,
 
   for (auto ci = components.begin(), ce = components.end(); ci != ce; ++ci) {
     cm::string_view const name = IterKey(ci);
-    std::string const& type =
-      cmSystemTools::LowerCase(ToString((*ci)["type"]));
 
     // Get and validate full target name.
     std::string const& fullName = cmStrCat(package, "::"_s, name);
@@ -945,12 +990,22 @@ bool cmPackageInfoReader::ImportTargets(cmMakefile* makefile,
       }
     }
 
+    Json::Value const& component = *ci;
+    if (!component.isObject()) {
+      makefile->IssueMessage(
+        MessageType::WARNING,
+        cmStrCat(R"(Component ")"_s, fullName, R"(" is not an object.)"_s));
+      continue;
+    }
+
     auto createTarget = [&](cm::TargetType typeEnum) {
-      return this->AddComponent(makefile, typeEnum, fullName, *ci, package,
-                                scope);
+      return this->AddComponent(makefile, typeEnum, fullName, component,
+                                package, scope);
     };
 
     cmTarget* target = nullptr;
+    std::string const& type =
+      cmSystemTools::LowerCase(ToString(component["type"]));
     if (type == "symbolic"_s) {
       target = createTarget(cm::TargetType::INTERFACE_LIBRARY);
       target->SetSymbolic(true);

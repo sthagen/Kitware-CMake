@@ -23,9 +23,12 @@ Properties of Global Scope
    /prop_gbl/AUTORCC_SOURCE_GROUP
    /prop_gbl/AUTOUIC_SOURCE_GROUP
    /prop_gbl/CMAKE_C_KNOWN_FEATURES
+   /prop_gbl/CMAKE_COMPILE_WRAPPER_NAME
    /prop_gbl/CMAKE_CUDA_KNOWN_FEATURES
    /prop_gbl/CMAKE_CXX_KNOWN_FEATURES
    /prop_gbl/CMAKE_HIP_KNOWN_FEATURES
+   /prop_gbl/CMAKE_LINK_WRAPPER_NAME
+   /prop_gbl/CMAKE_SYCL_KNOWN_FEATURES
    /prop_gbl/CMAKE_ROLE
    /prop_gbl/DEBUG_CONFIGURATIONS
    /prop_gbl/DISABLED_FEATURES
@@ -72,6 +75,7 @@ Properties on Directories
    /prop_dir/CACHE_VARIABLES
    /prop_dir/CLEAN_NO_CUSTOM
    /prop_dir/CMAKE_CONFIGURE_DEPENDS
+   /prop_dir/CMAKE_TEST_BUILD_DEPENDS
    /prop_dir/COMPILE_DEFINITIONS
    /prop_dir/COMPILE_OPTIONS
    /prop_dir/DEFINITIONS
@@ -213,6 +217,7 @@ Properties on Targets
    /prop_tgt/COMPILE_PDB_OUTPUT_DIRECTORY
    /prop_tgt/COMPILE_PDB_OUTPUT_DIRECTORY_CONFIG
    /prop_tgt/COMPILE_WARNING_AS_ERROR
+   /prop_tgt/COMPILE_WRAPPERS
    /prop_tgt/CONFIG_OUTPUT_NAME
    /prop_tgt/CONFIG_POSTFIX
    /prop_tgt/CROSSCOMPILING_EMULATOR
@@ -233,7 +238,6 @@ Properties on Targets
    /prop_tgt/CXX_MODULE_SET
    /prop_tgt/CXX_MODULE_SET_NAME
    /prop_tgt/CXX_MODULE_SETS
-   /prop_tgt/CXX_MODULE_STD
    /prop_tgt/CXX_SCAN_FOR_MODULES
    /prop_tgt/CXX_STANDARD
    /prop_tgt/CXX_STANDARD_REQUIRED
@@ -330,6 +334,7 @@ Properties on Targets
    /prop_tgt/INTERFACE_COMPILE_DEFINITIONS
    /prop_tgt/INTERFACE_COMPILE_FEATURES
    /prop_tgt/INTERFACE_COMPILE_OPTIONS
+   /prop_tgt/INTERFACE_COMPILE_WRAPPERS
    /prop_tgt/INTERFACE_CXX_MODULE_SETS
    /prop_tgt/INTERFACE_FILE_SETS_TYPE
    /prop_tgt/INTERFACE_HEADER_SETS
@@ -341,6 +346,7 @@ Properties on Targets
    /prop_tgt/INTERFACE_LINK_LIBRARIES_DIRECT
    /prop_tgt/INTERFACE_LINK_LIBRARIES_DIRECT_EXCLUDE
    /prop_tgt/INTERFACE_LINK_OPTIONS
+   /prop_tgt/INTERFACE_LINK_WRAPPERS
    /prop_tgt/INTERFACE_POSITION_INDEPENDENT_CODE
    /prop_tgt/INTERFACE_PRECOMPILE_HEADERS
    /prop_tgt/INTERFACE_SOURCE_SETS
@@ -391,6 +397,7 @@ Properties on Targets
    /prop_tgt/LINK_SEARCH_START_STATIC
    /prop_tgt/LINK_WARNING_AS_ERROR
    /prop_tgt/LINK_WHAT_YOU_USE
+   /prop_tgt/LINK_WRAPPERS
    /prop_tgt/LINKER_LANGUAGE
    /prop_tgt/LINKER_TYPE
    /prop_tgt/LOCATION
@@ -465,6 +472,13 @@ Properties on Targets
    /prop_tgt/Swift_MODULE_NAME
    /prop_tgt/Swift_PACKAGE_NAME
    /prop_tgt/Swift_SEPARATE_MODULE_EMISSION
+   /prop_tgt/SYCL_CXX_STANDARD
+   /prop_tgt/SYCL_CXX_STANDARD_REQUIRED
+   /prop_tgt/SYCL_DEVICE_TARGETS
+   /prop_tgt/SYCL_EXTENSIONS
+   /prop_tgt/SYCL_EXTENSION_MODE
+   /prop_tgt/SYCL_RESOLVE_DEVICE_SYMBOLS
+   /prop_tgt/SYCL_SEPARABLE_COMPILATION
    /prop_tgt/SYMBOLIC
    /prop_tgt/SYSTEM
    /prop_tgt/TEST_LAUNCHER
@@ -582,6 +596,7 @@ Properties on File Sets
    /prop_fs/COMPILE_DEFINITIONS
    /prop_fs/COMPILE_OPTIONS
    /prop_fs/CXX_SCAN_FOR_MODULES
+   /prop_fs/LANGUAGE
    /prop_fs/JOB_POOL_COMPILE
    /prop_fs/INCLUDE_DIRECTORIES
    /prop_fs/INDEPENDENT_FILES
@@ -625,6 +640,7 @@ Properties on Tests
    /prop_test/PROCESSOR_AFFINITY
    /prop_test/PROCESSORS
    /prop_test/REQUIRED_FILES
+   /prop_test/RESOURCE_ERROR_ACTION
    /prop_test/RESOURCE_GROUPS
    /prop_test/RESOURCE_LOCK
    /prop_test/RUN_SERIAL

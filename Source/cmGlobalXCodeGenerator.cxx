@@ -1094,7 +1094,10 @@ private:
 cmXCodeObject* cmGlobalXCodeGenerator::CreateXCodeSourceFile(
   cmLocalGenerator* lg, cmSourceFile* sf, cmGeneratorTarget* gtgt)
 {
-  std::string lang = this->CurrentLocalGenerator->GetSourceFileLanguage(*sf);
+  // Sources are independent of the config but a config is needed to evaluate
+  // file set properties.
+  auto const& config = this->CurrentConfigurationTypes[0];
+  std::string lang = gtgt->GetSourceFileLanguage(sf, config);
 
   XCodeGeneratorExpressionInterpreter genexInterpreter(sf, lg, gtgt, lang);
 
@@ -1103,24 +1106,22 @@ cmXCodeObject* cmGlobalXCodeGenerator::CreateXCodeSourceFile(
   std::string const& srcfmt = sf->GetSafeProperty("Fortran_FORMAT");
   switch (cmOutputConverter::GetFortranFormat(srcfmt)) {
     case cmOutputConverter::FortranFormatFixed:
-      flags = cmStrCat("-fixed ", flags);
+      flags = cmStrCat("-fixed ", std::move(flags));
       break;
     case cmOutputConverter::FortranFormatFree:
-      flags = cmStrCat("-free ", flags);
+      flags = cmStrCat("-free ", std::move(flags));
       break;
     default:
       break;
   }
 
   // lookup for the associated file set, if any.
-  //// sources are independent of the config but needed here
-  auto const& config = this->CurrentConfigurationTypes[0];
   auto const* fileSet =
     gtgt->GetGeneratorFileSets()->GetFileSetForSource(config, sf);
 
   // Explicitly add the explicit language flag before any other flag
   // so user flags can override it.
-  gtgt->AddExplicitLanguageFlags(flags, *sf);
+  gtgt->AddExplicitLanguageFlags(flags, *sf, config);
 
   std::string const COMPILE_FLAGS("COMPILE_FLAGS");
   if (cmValue cflags = sf->GetProperty(COMPILE_FLAGS)) {
@@ -1754,20 +1755,19 @@ bool cmGlobalXCodeGenerator::CreateXCodeTarget(
                                         this->CreateString("2147483647"));
       copyFilesBuildPhase->AddAttribute("dstSubfolderSpec",
                                         this->CreateString("6"));
-      std::ostringstream ostr;
+      std::string ostr;
       if (gtgt->IsFrameworkOnApple()) {
         // dstPath in frameworks is relative to Versions/<version>
-        ostr << keySources.first;
+        ostr = keySources.first;
       } else if (keySources.first != "MacOS"_s) {
         if (gtgt->Target->GetMakefile()->PlatformIsAppleEmbedded()) {
-          ostr << keySources.first;
+          ostr = keySources.first;
         } else {
           // dstPath in bundles is relative to Contents/MacOS
-          ostr << "../" << keySources.first;
+          ostr = cmStrCat("../", keySources.first);
         }
       }
-      copyFilesBuildPhase->AddAttribute("dstPath",
-                                        this->CreateString(ostr.str()));
+      copyFilesBuildPhase->AddAttribute("dstPath", this->CreateString(ostr));
       copyFilesBuildPhase->AddAttribute("runOnlyForDeploymentPostprocessing",
                                         this->CreateString("0"));
       buildFiles = this->CreateObject(cmXCodeObject::OBJECT_LIST);
@@ -2168,8 +2168,8 @@ cmXCodeObject* cmGlobalXCodeGenerator::CreateRunScriptBuildPhase(
     allConfigOutputs.insert(ccg.GetOutputs().begin(), ccg.GetOutputs().end());
 
     shellScript =
-      cmStrCat(shellScript, R"(if test "$CONFIGURATION" = ")", configName,
-               "\"; then :\n", this->ConstructScript(ccg), "fi\n");
+      cmStrCat(std::move(shellScript), R"(if test "$CONFIGURATION" = ")",
+               configName, "\"; then :\n", this->ConstructScript(ccg), "fi\n");
   }
 
   if (!cc.GetDepfile().empty()) {
@@ -2260,16 +2260,18 @@ cmXCodeObject* cmGlobalXCodeGenerator::CreateRunScriptBuildPhase(
 
   std::string shellScript = "set -e\n";
   for (std::string const& configName : this->CurrentConfigurationTypes) {
-    shellScript = cmStrCat(shellScript, R"(if test "$CONFIGURATION" = ")",
-                           configName, "\"; then :\n");
+    shellScript =
+      cmStrCat(std::move(shellScript), R"(if test "$CONFIGURATION" = ")",
+               configName, "\"; then :\n");
     for (cmCustomCommand const& cc : commands) {
       cmCustomCommandGenerator ccg(cc, configName,
                                    this->CurrentLocalGenerator);
-      shellScript = cmStrCat(shellScript, this->ConstructScript(ccg));
+      shellScript =
+        cmStrCat(std::move(shellScript), this->ConstructScript(ccg));
       allConfigOutputs.insert(ccg.GetByproducts().begin(),
                               ccg.GetByproducts().end());
     }
-    shellScript = cmStrCat(shellScript, "fi\n");
+    shellScript = cmStrCat(std::move(shellScript), "fi\n");
   }
 
   cmXCodeObject* buildPhase =
@@ -2325,7 +2327,7 @@ std::string cmGlobalXCodeGenerator::ConstructScript(
   }
   wd = lg->ConvertToOutputFormat(wd, cmOutputConverter::SHELL);
   ReplaceScriptVars(wd);
-  script = cmStrCat(script, "  cd ", wd, '\n');
+  script = cmStrCat(std::move(script), "  cd ", wd, '\n');
   for (unsigned int c = 0; c < ccg.GetNumberOfCommands(); ++c) {
     std::string cmd = ccg.GetCommand(c);
     if (cmd.empty()) {
@@ -2335,7 +2337,7 @@ std::string cmGlobalXCodeGenerator::ConstructScript(
     cmd = lg->ConvertToOutputFormat(cmd, cmOutputConverter::SHELL);
     ccg.AppendArguments(c, cmd);
     ReplaceScriptVars(cmd);
-    script = cmStrCat(script, "  ", cmd, '\n');
+    script = cmStrCat(std::move(script), "  ", cmd, '\n');
   }
   return script;
 }
@@ -2489,9 +2491,8 @@ void cmGlobalXCodeGenerator::CreateCustomRulesMakefile(
           makefileStream << "\\\n\t" << ConvertToMakefilePath(output);
         }
       } else {
-        std::ostringstream str;
-        str << "_buildpart_" << count++;
-        tname[&ccg.GetCC()] = cmStrCat(target->GetName(), str.str());
+        tname[&ccg.GetCC()] =
+          cmStrCat(target->GetName(), "_buildpart_", count++);
         makefileStream << "\\\n\t" << tname[&ccg.GetCC()];
       }
     }
@@ -2724,7 +2725,8 @@ void cmGlobalXCodeGenerator::CreateBuildSettings(cmGeneratorTarget* gtgt,
       std::set<std::string> defines(targetSwiftDefines.begin(),
                                     targetSwiftDefines.end());
       this->CurrentLocalGenerator->JoinDefines(defines, defineString, "Swift");
-      cflags["Swift"] += cmStrCat(' ', defineString);
+      cflags["Swift"] =
+        cmStrCat(std::move(cflags["Swift"]), ' ', defineString);
     } else {
       BuildObjectListOrString swiftDefs(this, true);
       this->AppendDefines(swiftDefs, targetSwiftDefines);
@@ -2748,6 +2750,14 @@ void cmGlobalXCodeGenerator::CreateBuildSettings(cmGeneratorTarget* gtgt,
             cmStrCat("Unknown Swift_COMPILATION_MODE on target '",
                      gtgt->GetName(), '\''));
           break;
+      }
+    }
+
+    // Add Swift module-name to target
+    if (cmValue moduleName = gtgt->GetProperty("Swift_MODULE_NAME")) {
+      if (gtgt->GetPolicyStatusCMP0226() == cmPolicies::NEW) {
+        buildSettings->AddAttribute("PRODUCT_MODULE_NAME",
+                                    this->CreateString(*moduleName));
       }
     }
 
@@ -3090,6 +3100,10 @@ void cmGlobalXCodeGenerator::CreateBuildSettings(cmGeneratorTarget* gtgt,
   if (!sysdirs.IsEmpty()) {
     buildSettings->AddAttribute("SYSTEM_HEADER_SEARCH_PATHS",
                                 sysdirs.CreateList());
+    if (languages.count("Swift")) {
+      buildSettings->AddAttribute("SWIFT_SYSTEM_INCLUDE_PATHS",
+                                  sysdirs.CreateList());
+    }
   }
 
   if (this->XcodeVersion >= 60 && !emitSystemIncludes) {
@@ -3102,7 +3116,8 @@ void cmGlobalXCodeGenerator::CreateBuildSettings(cmGeneratorTarget* gtgt,
         includes, gtgt, language, configName);
 
       if (!includeFlags.empty()) {
-        cflags[language] += cmStrCat(' ', includeFlags);
+        cflags[language] =
+          cmStrCat(std::move(cflags[language]), ' ', includeFlags);
       }
     }
   }
@@ -3292,26 +3307,26 @@ void cmGlobalXCodeGenerator::CreateBuildSettings(cmGeneratorTarget* gtgt,
     // MACHO_CURRENT_VERSION or VERSION -> current_version
     gtgt->GetTargetVersionFallback("MACHO_CURRENT_VERSION", "VERSION", major,
                                    minor, patch);
-    std::ostringstream v;
+    std::string v;
 
     // Xcode always wants at least 1.0.0 or nothing
     if (!(major == 0 && minor == 0 && patch == 0)) {
-      v << major << '.' << minor << '.' << patch;
+      v = cmStrCat(major, '.', minor, '.', patch);
     }
     buildSettings->AddAttribute("DYLIB_CURRENT_VERSION",
-                                this->CreateString(v.str()));
+                                this->CreateString(v));
 
     // MACHO_COMPATIBILITY_VERSION or SOVERSION -> compatibility_version
     gtgt->GetTargetVersionFallback("MACHO_COMPATIBILITY_VERSION", "SOVERSION",
                                    major, minor, patch);
-    std::ostringstream vso;
+    std::string vso;
 
     // Xcode always wants at least 1.0.0 or nothing
     if (!(major == 0 && minor == 0 && patch == 0)) {
-      vso << major << '.' << minor << '.' << patch;
+      vso = cmStrCat(major, '.', minor, '.', patch);
     }
     buildSettings->AddAttribute("DYLIB_COMPATIBILITY_VERSION",
-                                this->CreateString(vso.str()));
+                                this->CreateString(vso));
   }
 
   // Precompile Headers
@@ -3422,6 +3437,18 @@ std::string cmGlobalXCodeGenerator::AddConfigurations(cmXCodeObject* target,
   configlist->SetComment(comment);
   target->AddAttribute("buildConfigurationList",
                        this->CreateObjectReference(configlist));
+
+  if (gtgt->GetProperty("Swift_MODULE_NAME")) {
+    cmPolicies::PolicyStatus cmp0226 = gtgt->GetPolicyStatusCMP0226();
+    if (cmp0226 == cmPolicies::WARN) {
+      gtgt->GetLocalGenerator()->GetMakefile()->IssuePolicyWarning(
+        cmPolicies::CMP0226, {},
+        cmStrCat("Explicit Swift_MODULE_NAME is not applied to target \"",
+                 gtgt->GetName(), '"'),
+        gtgt->GetBacktrace());
+    }
+  }
+
   for (auto const& i : configList) {
     cmXCodeObject* config =
       this->CreateObject(cmXCodeObject::XCBuildConfiguration);
@@ -4761,21 +4788,6 @@ bool cmGlobalXCodeGenerator::CreateXCodeObjects(
   this->RootObject = nullptr;
   this->MainGroupChildren = nullptr;
   this->FrameworkGroup = nullptr;
-  cmXCodeObject* group = this->CreateObject(cmXCodeObject::ATTRIBUTE_GROUP);
-  group->AddAttribute("COPY_PHASE_STRIP", this->CreateString("NO"));
-  cmXCodeObject* listObjs = this->CreateObject(cmXCodeObject::OBJECT_LIST);
-  for (std::string const& CurrentConfigurationType :
-       this->CurrentConfigurationTypes) {
-    cmXCodeObject* buildStyle =
-      this->CreateObject(cmXCodeObject::PBXBuildStyle);
-    std::string const& name = CurrentConfigurationType;
-    buildStyle->AddAttribute("name", this->CreateString(name));
-    buildStyle->SetComment(name);
-    cmXCodeObject* sgroup = this->CreateObject(cmXCodeObject::ATTRIBUTE_GROUP);
-    sgroup->AddAttribute("COPY_PHASE_STRIP", this->CreateString("NO"));
-    buildStyle->AddAttribute("buildSettings", sgroup);
-    listObjs->AddObject(buildStyle);
-  }
 
   cmXCodeObject* mainGroup = this->CreateObject(cmXCodeObject::PBXGroup);
   this->MainGroupChildren = this->CreateObject(cmXCodeObject::OBJECT_LIST);
@@ -4820,20 +4832,22 @@ bool cmGlobalXCodeGenerator::CreateXCodeObjects(
   this->RootObject->SetId(
     this->GetOrCreateId(project_id, this->RootObject->GetId()));
 
-  group = this->CreateObject(cmXCodeObject::ATTRIBUTE_GROUP);
+  cmXCodeObject* projectBuildSettings =
+    this->CreateObject(cmXCodeObject::ATTRIBUTE_GROUP);
   this->RootObject->AddAttribute("mainGroup",
                                  this->CreateObjectReference(mainGroup));
-  this->RootObject->AddAttribute("buildSettings", group);
-  this->RootObject->AddAttribute("buildStyles", listObjs);
+  this->RootObject->AddAttribute("buildSettings", projectBuildSettings);
   this->RootObject->AddAttribute("hasScannedForEncodings",
                                  this->CreateString("0"));
-  group = this->CreateObject(cmXCodeObject::ATTRIBUTE_GROUP);
-  group->AddAttribute("BuildIndependentTargetsInParallel",
-                      this->CreateString("YES"));
+  cmXCodeObject* projectAttributes =
+    this->CreateObject(cmXCodeObject::ATTRIBUTE_GROUP);
+  projectAttributes->AddAttribute("BuildIndependentTargetsInParallel",
+                                  this->CreateString("YES"));
   std::ostringstream v;
   v << std::setfill('0') << std::setw(4) << XcodeVersion * 10;
-  group->AddAttribute("LastUpgradeCheck", this->CreateString(v.str()));
-  this->RootObject->AddAttribute("attributes", group);
+  projectAttributes->AddAttribute("LastUpgradeCheck",
+                                  this->CreateString(v.str()));
+  this->RootObject->AddAttribute("attributes", projectAttributes);
   this->RootObject->AddAttribute("compatibilityVersion",
                                  this->CreateString("Xcode 3.2"));
   // Point Xcode at the top of the source tree.
@@ -4995,16 +5009,17 @@ bool cmGlobalXCodeGenerator::CreateXCodeObjects(
         std::vector<std::string> const& outputs =
           ccRoot.first->GetCustomCommand()->GetOutputs();
         if (!outputs.empty()) {
-          e = cmStrCat(e, "generating\n  ", outputs[0]);
+          e = cmStrCat(std::move(e), "generating\n  ", outputs[0]);
         } else {
-          e = cmStrCat(e, "driven by\n  ", ccRoot.first->GetFullPath());
+          e = cmStrCat(std::move(e), "driven by\n  ",
+                       ccRoot.first->GetFullPath());
         }
-        e = cmStrCat(e, "\nis attached to multiple targets:");
+        e = cmStrCat(std::move(e), "\nis attached to multiple targets:");
         for (cmGeneratorTarget const* gt : ccRoot.second) {
-          e = cmStrCat(e, "\n  ", gt->GetName());
+          e = cmStrCat(std::move(e), "\n  ", gt->GetName());
         }
         e = cmStrCat(
-          e,
+          std::move(e),
           "\nbut none of these is a common dependency of the other(s).  "
           "This is not allowed by the Xcode \"new build system\".");
         generator->IssueMessage(MessageType::FATAL_ERROR, e);
@@ -5255,6 +5270,30 @@ void cmGlobalXCodeGenerator::OutputXCodeProject(
   //
   root->GetMakefile()->GetCMakeInstance()->SaveCache(
     root->GetBinaryDirectory());
+}
+
+std::string cmGlobalXCodeGenerator::GetTestBuildDependencyPath(
+  cmGeneratorTarget const* target, std::string const& config) const
+{
+  // Replicates the CMake-language logic that computes _test_bundle_dir in
+  // xctest_add_test() in Modules/FindXCTest.cmake.
+  if (!target->IsImported() && target->IsXCTestOnApple() &&
+      this->XcodeVersion >= 73) {
+    cmValue testeeName = target->GetProperty("XCTEST_TESTEE");
+    cmGeneratorTarget const* testee = testeeName
+      ? target->GetLocalGenerator()->FindGeneratorTargetToUse(*testeeName)
+      : nullptr;
+    if (testee && testee->IsAppBundleOnApple()) {
+      std::string path = testee->GetMacContentDirectory(
+        config, cmStateEnums::RuntimeBinaryArtifact);
+      if (!(this->XcodeBuildSystem == BuildSystem::Twelve &&
+            this->XcodeVersion < 125 && this->SystemName != "Darwin"_s)) {
+        path += "/PlugIns";
+      }
+      return cmStrCat(path, '/', target->GetFullName(config));
+    }
+  }
+  return this->cmGlobalGenerator::GetTestBuildDependencyPath(target, config);
 }
 
 bool cmGlobalXCodeGenerator::OutputXCodeSharedSchemes(

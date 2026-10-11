@@ -8,7 +8,6 @@
 #include <initializer_list>
 #include <iterator>
 #include <queue>
-#include <sstream>
 
 #include <cm/memory>
 
@@ -443,12 +442,11 @@ void cmGlobalFastbuildGenerator::Generate()
   if (cmSystemTools::VersionCompare(cmSystemTools::OP_LESS,
                                     this->FastbuildVersion,
                                     RequiredFastbuildVersion())) {
-    std::ostringstream msg;
-    msg << "The detected version of Fastbuild (" << this->FastbuildVersion;
-    msg << ") is less than the version of Fastbuild required by CMake (";
-    msg << this->RequiredFastbuildVersion() << ").";
-    this->GetCMakeInstance()->IssueMessage(MessageType::FATAL_ERROR,
-                                           msg.str());
+    this->GetCMakeInstance()->IssueMessage(
+      MessageType::FATAL_ERROR,
+      cmStrCat("The detected version of Fastbuild (", this->FastbuildVersion,
+               ") is less than the version of Fastbuild required by CMake (",
+               this->RequiredFastbuildVersion(), ")."));
     return;
   }
   this->ProcessEnvironment();
@@ -634,7 +632,7 @@ void cmGlobalFastbuildGenerator::WriteVariable(std::string const& key,
 {
   Indent(indent);
   *this->BuildFileStream << "." << key
-                         << cmStrCat(" ", op, (value.empty() ? "" : " "))
+                         << cmStrCat(' ', op, (value.empty() ? "" : " "))
                          << value << "\n";
 }
 
@@ -1431,7 +1429,7 @@ void cmGlobalFastbuildGenerator::WriteTarget(FastbuildTarget const& target)
 
   // Libraries / executables.
   if (!target.LinkerNode.empty()) {
-    for (auto const& cudaDeviceLinkNode : target.CudaDeviceLinkNode) {
+    for (auto const& cudaDeviceLinkNode : target.DeviceLinkNodes) {
       this->WriteLinker(cudaDeviceLinkNode, target.AllowDistribution);
     }
     for (auto const& linkerNode : target.LinkerNode) {
@@ -1598,10 +1596,14 @@ void cmGlobalFastbuildGenerator::WriteTestPrepTargets()
 
   struct TestPrepTarget
   {
+    std::string Name;
     std::string Comment;
     std::set<FastbuildTargetDep> Dependencies;
   };
 
+  // FASTBuild alias names are case-insensitive, so merge tests whose
+  // test_prep target names differ only in case.
+  std::string const allName = "test_prep/all";
   std::map<std::string, TestPrepTarget> testPrepTargets;
   for (auto const& localGen : this->LocalGenerators) {
     auto const& testGenerators = localGen->GetMakefile()->GetTestGenerators();
@@ -1613,7 +1615,11 @@ void cmGlobalFastbuildGenerator::WriteTestPrepTargets()
       }
       std::string const depName =
         cmStrCat("test_prep/", tester->GetTest()->GetName());
-      auto& testPrepTarget = testPrepTargets[depName];
+      auto& testPrepTarget =
+        testPrepTargets[cmSystemTools::LowerCase(depName)];
+      if (testPrepTarget.Name.empty()) {
+        testPrepTarget.Name = depName;
+      }
       testPrepTarget.Comment =
         cmStrCat("Build dependencies for test ", tester->GetTest()->GetName());
 
@@ -1625,14 +1631,41 @@ void cmGlobalFastbuildGenerator::WriteTestPrepTargets()
         testPrepTarget.Dependencies.emplace(depFile.Path);
       }
     }
+    cmLocalGenerator::DirectoryTestPrepTarget directoryTarget;
+    if (localGen->GetDirectoryTestPrepTarget(
+          directoryTarget,
+          localGen->GetMakefile()->GetSafeDefinition("CMAKE_BUILD_TYPE"))) {
+      TestPrepTarget& testPrepTarget =
+        testPrepTargets[cmSystemTools::LowerCase(directoryTarget.Name)];
+      if (testPrepTarget.Name.empty()) {
+        testPrepTarget.Name = directoryTarget.Name;
+      }
+      testPrepTarget.Comment = std::move(directoryTarget.Comment);
+
+      for (cmLocalGenerator::DirectoryTestPrepDependency const& dep :
+           directoryTarget.Dependencies) {
+        if (dep.Target) {
+          testPrepTarget.Dependencies.emplace(dep.Target->GetName());
+        } else {
+          testPrepTarget.Dependencies.emplace(dep.Raw);
+        }
+      }
+    }
   }
 
   FastbuildAliasNode allAliasNode;
-  allAliasNode.Name = "test_prep/all";
+  allAliasNode.Name = allName;
   allAliasNode.Hidden = false;
   for (auto& prepEntry : testPrepTargets) {
+    // A test whose target name matches test_prep/all is prepared by it.
+    if (prepEntry.first == allName) {
+      allAliasNode.PreBuildDependencies.insert(
+        prepEntry.second.Dependencies.begin(),
+        prepEntry.second.Dependencies.end());
+      continue;
+    }
     FastbuildAliasNode alias;
-    alias.Name = prepEntry.first;
+    alias.Name = prepEntry.second.Name;
     alias.Hidden = false;
     alias.PreBuildDependencies = std::move(prepEntry.second.Dependencies);
     if (alias.PreBuildDependencies.empty()) {
@@ -1640,7 +1673,7 @@ void cmGlobalFastbuildGenerator::WriteTestPrepTargets()
     }
     this->WriteComment(prepEntry.second.Comment);
     this->WriteAlias(alias);
-    allAliasNode.PreBuildDependencies.emplace(prepEntry.first);
+    allAliasNode.PreBuildDependencies.emplace(prepEntry.second.Name);
   }
   if (!allAliasNode.PreBuildDependencies.empty()) {
     this->WriteComment("Build dependencies for all tests");

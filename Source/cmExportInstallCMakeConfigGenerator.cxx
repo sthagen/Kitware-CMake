@@ -5,8 +5,8 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <ostream>
 #include <set>
-#include <sstream>
 #include <utility>
 #include <vector>
 
@@ -49,7 +49,8 @@ bool cmExportInstallCMakeConfigGenerator::GenerateMainFile(std::ostream& os)
     std::string sep;
     auto visitor = [&](cmTargetExport const* te) {
       allTargets.push_back(te);
-      expectedTargets += sep + this->Namespace + te->Target->GetExportName();
+      expectedTargets = cmStrCat(std::move(expectedTargets), sep,
+                                 this->Namespace, te->Target->GetExportName());
       sep = " ";
     };
 
@@ -288,7 +289,7 @@ std::string cmExportInstallCMakeConfigGenerator::GetFileSetDirectories(
     std::string dest = cmOutputConverter::EscapeForCMake(
       result.UnescapedDestination, cmOutputConverter::WrapQuotes::NoWrap);
     if (!cmSystemTools::FileIsFullPath(result.UnescapedDestination)) {
-      dest = cmStrCat("${_IMPORT_PREFIX}/", dest);
+      dest = cmStrCat("${_IMPORT_PREFIX}/", std::move(dest));
     }
 
     if (result.HadContextSensitiveCondition && configs.size() != 1) {
@@ -326,7 +327,7 @@ std::string cmExportInstallCMakeConfigGenerator::GetFileSetFiles(
                  unescapedDest, cmOutputConverter::WrapQuotes::NoWrap),
                '/');
     if (!cmSystemTools::FileIsFullPath(unescapedDest)) {
-      dest = cmStrCat("${_IMPORT_PREFIX}/", dest);
+      dest = cmStrCat("${_IMPORT_PREFIX}/", std::move(dest));
     }
 
     bool const contextSensitive =
@@ -399,9 +400,8 @@ bool cmExportInstallCMakeConfigGenerator::
   cmGeneratedFileStream os(fileName, true);
   if (!os) {
     std::string se = cmSystemTools::GetLastSystemError();
-    std::ostringstream e;
-    e << "cannot write to file \"" << fileName << "\": " << se;
-    cmSystemTools::Error(e.str());
+    cmSystemTools::Error(
+      cmStrCat("cannot write to file \"", fileName, "\": ", se));
     return false;
   }
   os.SetCopyIfDifferent(true);

@@ -280,7 +280,8 @@ bool cmCTestDiscoverTestsCommand::InitialPass(
   }
 
   if (!unparsed.empty()) {
-    status.SetError(" given unknown argument \"" + unparsed.front() + "\".");
+    status.SetError(
+      cmStrCat(" given unknown argument \"", unparsed.front(), "\"."));
     return false;
   }
 
@@ -443,8 +444,8 @@ void cmCTestTestHandler::PopulateCustomVectors(cmMakefile* mf)
   if (dval) {
     if (!SetTruncationMode(this->TestOptions.OutputTruncation, *dval)) {
       cmCTestLog(this->CTest, ERROR_MESSAGE,
-                 "Invalid value for CTEST_CUSTOM_TEST_OUTPUT_TRUNCATION: "
-                   << *dval << std::endl);
+                 "Invalid value for CTEST_CUSTOM_TEST_OUTPUT_TRUNCATION: ",
+                 *dval, '\n');
     }
   }
 }
@@ -453,7 +454,7 @@ int cmCTestTestHandler::PreProcessHandler()
 {
   if (!this->ExecuteCommands(this->CustomPreTest)) {
     cmCTestLog(this->CTest, ERROR_MESSAGE,
-               "Problem executing pre-test command(s)." << std::endl);
+               "Problem executing pre-test command(s).\n");
     return 0;
   }
   return 1;
@@ -463,7 +464,7 @@ int cmCTestTestHandler::PostProcessHandler()
 {
   if (!this->ExecuteCommands(this->CustomPostTest)) {
     cmCTestLog(this->CTest, ERROR_MESSAGE,
-               "Problem executing post-test command(s)." << std::endl);
+               "Problem executing post-test command(s).\n");
     return 0;
   }
   return 1;
@@ -477,12 +478,9 @@ int cmCTestTestHandler::ProcessHandler()
 
   this->TestResults.clear();
 
-  cmCTestOptionalLog(this->CTest, HANDLER_OUTPUT,
-                     (this->MemCheck ? "Memory check" : "Test")
-                       << " project "
-                       << cmSystemTools::GetLogicalWorkingDirectory()
-                       << std::endl,
-                     this->Quiet);
+  cmCTestOptionalLog(this->CTest, HANDLER_OUTPUT, this->Quiet,
+                     (this->MemCheck ? "Memory check" : "Test"), " project ",
+                     cmSystemTools::GetLogicalWorkingDirectory(), '\n');
   if (!this->CTest->GetShowOnly() && !this->PreProcessHandler()) {
     return -1;
   }
@@ -507,8 +505,7 @@ int cmCTestTestHandler::ProcessHandler()
   if (passed.size() + failed.size() == 0) {
     if (!this->CTest->GetShowOnly() && !this->CTest->ShouldPrintLabels() &&
         this->CTest->GetNoTestsMode() != cmCTest::NoTests::Ignore) {
-      cmCTestLog(this->CTest, ERROR_MESSAGE,
-                 "No tests were found!!!" << std::endl);
+      cmCTestLog(this->CTest, ERROR_MESSAGE, "No tests were found!!!\n");
       if (this->CTest->GetNoTestsMode() == cmCTest::NoTests::Error) {
         noTestsFoundError = true;
       }
@@ -516,13 +513,11 @@ int cmCTestTestHandler::ProcessHandler()
   } else {
     if (this->HandlerVerbose && !passed.empty() &&
         (this->UseIncludeRegExpFlag || this->UseExcludeRegExpFlag)) {
-      cmCTestOptionalLog(this->CTest, HANDLER_VERBOSE_OUTPUT,
-                         std::endl
-                           << "The following tests passed:" << std::endl,
-                         this->Quiet);
+      cmCTestOptionalLog(this->CTest, HANDLER_VERBOSE_OUTPUT, this->Quiet,
+                         "\nThe following tests passed:\n");
       for (std::string const& j : passed) {
-        cmCTestOptionalLog(this->CTest, HANDLER_VERBOSE_OUTPUT,
-                           "\t" << j << std::endl, this->Quiet);
+        cmCTestOptionalLog(this->CTest, HANDLER_VERBOSE_OUTPUT, this->Quiet,
+                           '\t', j, '\n');
       }
     }
 
@@ -614,7 +609,7 @@ bool cmCTestTestHandler::ProcessOptions()
       }
     } else {
       cmCTestLog(this->CTest, ERROR_MESSAGE,
-                 "Repeat option invalid value: " << *repeat << std::endl);
+                 "Repeat option invalid value: ", *repeat, '\n');
       return false;
     }
   }
@@ -627,8 +622,7 @@ bool cmCTestTestHandler::ProcessOptions()
       unsigned long plevel = 0;
       if (!cmStrToULong(*parallelLevel, &plevel)) {
         cmCTestLog(this->CTest, ERROR_MESSAGE,
-                   "ParallelLevel invalid value: " << *parallelLevel
-                                                   << std::endl);
+                   "ParallelLevel invalid value: ", *parallelLevel, '\n');
         return false;
       }
       this->CTest->SetParallelLevel(plevel);
@@ -672,13 +666,13 @@ void cmCTestTestHandler::LogTestSummary(std::vector<std::string> const& passed,
   }
   if (failed.empty()) {
     cmCTestColorLog(this->CTest, HANDLER_OUTPUT, summaryAttrs,
-                    cmStrCat("\n", std::lround(percent),
-                             "% tests passed out of ", total, "\n"));
+                    cmStrCat('\n', std::lround(percent),
+                             "% tests passed out of ", total, '\n'));
   } else {
     cmCTestColorLog(this->CTest, HANDLER_OUTPUT, summaryAttrs,
-                    cmStrCat("\n", std::lround(percent), "% tests passed, ",
+                    cmStrCat('\n', std::lround(percent), "% tests passed, ",
                              failed.size(), " tests failed out of ", total,
-                             "\n"));
+                             '\n'));
   }
   if ((!this->CTest->GetLabelsForSubprojects().empty() &&
        this->CTest->GetSubprojectSummary())) {
@@ -689,9 +683,8 @@ void cmCTestTestHandler::LogTestSummary(std::vector<std::string> const& passed,
   }
   char realBuf[1024];
   snprintf(realBuf, sizeof(realBuf), "%6.2f sec", durationInSecs.count());
-  cmCTestOptionalLog(this->CTest, HANDLER_OUTPUT,
-                     "\nTotal Test time (real) = " << realBuf << "\n",
-                     this->Quiet);
+  cmCTestOptionalLog(this->CTest, HANDLER_OUTPUT, this->Quiet,
+                     "\nTotal Test time (real) = ", realBuf, "\n");
 }
 
 void cmCTestTestHandler::LogDisabledTests(
@@ -700,8 +693,7 @@ void cmCTestTestHandler::LogDisabledTests(
   if (!disabledTests.empty()) {
     cmGeneratedFileStream ofs;
     cmCTestLog(this->CTest, HANDLER_OUTPUT,
-               std::endl
-                 << "The following tests did not run:" << std::endl);
+               "\nThe following tests did not run:\n");
     this->StartLogFile("TestsDisabled", ofs);
 
     char const* disabled_reason;
@@ -713,10 +705,9 @@ void cmCTestTestHandler::LogDisabledTests(
       } else {
         disabled_reason = "Skipped";
       }
-      std::ostringstream msg;
-      msg << "\t" << std::setw(3) << dt.TestCount << " - " << dt.Name << " ("
-          << disabled_reason << ")\n";
-      cmCTestColorLog(this->CTest, HANDLER_OUTPUT, disabledAttrs, msg.str());
+      cmCTestColorLog(this->CTest, HANDLER_OUTPUT, disabledAttrs, '\t',
+                      cmPadToWidth(3, std::to_string(dt.TestCount)), " - ",
+                      dt.Name, " (", disabled_reason, ")\n");
     }
   }
 }
@@ -726,9 +717,7 @@ void cmCTestTestHandler::LogFailedTests(std::vector<std::string> const& failed,
 {
   if (!failed.empty()) {
     cmGeneratedFileStream ofs;
-    cmCTestLog(this->CTest, HANDLER_OUTPUT,
-               std::endl
-                 << "The following tests FAILED:" << std::endl);
+    cmCTestLog(this->CTest, HANDLER_OUTPUT, "\nThe following tests FAILED:\n");
     this->StartLogFile("TestsFailed", ofs);
 
     for (cmCTestTestResult const& ft : resultsSet) {
@@ -751,10 +740,9 @@ void cmCTestTestHandler::LogFailedTests(std::vector<std::string> const& failed,
             : maxLen - ft_name_and_status.size();
           labels = cmStrCat(std::string(ns, ' '), cmJoin(p.Labels, " "));
         }
-        std::ostringstream msg;
-        msg << "\t" << std::setw(3) << ft.TestCount << " - "
-            << ft_name_and_status << labels << "\n";
-        cmCTestColorLog(this->CTest, HANDLER_OUTPUT, testAttrs, msg.str());
+        cmCTestColorLog(this->CTest, HANDLER_OUTPUT, testAttrs, '\t',
+                        cmPadToWidth(3, std::to_string(ft.TestCount)), " - ",
+                        ft_name_and_status, labels, "\n");
       }
     }
   }
@@ -767,10 +755,8 @@ bool cmCTestTestHandler::GenerateXML()
     if (!this->StartResultingXML(
           (this->MemCheck ? cmCTest::PartMemCheck : cmCTest::PartTest),
           (this->MemCheck ? "DynamicAnalysis" : "Test"), xmlfile)) {
-      cmCTestLog(this->CTest, ERROR_MESSAGE,
-                 "Cannot create "
-                   << (this->MemCheck ? "memory check" : "testing")
-                   << " XML file" << std::endl);
+      cmCTestLog(this->CTest, ERROR_MESSAGE, "Cannot create ",
+                 (this->MemCheck ? "memory check" : "testing"), " XML file\n");
       this->LogFile = nullptr;
       return false;
     }
@@ -789,7 +775,7 @@ bool cmCTestTestHandler::GenerateXML()
     if (!this->StartResultingXML(cmCTest::PartTest, "DynamicAnalysis-Test",
                                  xmlfile)) {
       cmCTestLog(this->CTest, ERROR_MESSAGE,
-                 "Cannot create testing XML file" << std::endl);
+                 "Cannot create testing XML file\n");
       this->LogFile = nullptr;
       return false;
     }
@@ -850,11 +836,11 @@ void cmCTestTestHandler::PrintLabelOrSubprojectSummary(bool doSubProject)
   }
   // now print times
   if (doSubProject) {
-    cmCTestOptionalLog(this->CTest, HANDLER_OUTPUT,
-                       "\nSubproject Time Summary:", this->Quiet);
+    cmCTestOptionalLog(this->CTest, HANDLER_OUTPUT, this->Quiet,
+                       "\nSubproject Time Summary:");
   } else {
-    cmCTestOptionalLog(this->CTest, HANDLER_OUTPUT,
-                       "\nLabel Time Summary:", this->Quiet);
+    cmCTestOptionalLog(this->CTest, HANDLER_OUTPUT, this->Quiet,
+                       "\nLabel Time Summary:");
   }
   for (std::string const& i : labels) {
     std::string label = i;
@@ -869,11 +855,8 @@ void cmCTestTestHandler::PrintLabelOrSubprojectSummary(bool doSubProject)
       labelCountStr << "s";
     }
     labelCountStr << ")";
-    cmCTestOptionalLog(this->CTest, HANDLER_OUTPUT,
-                       "\n"
-                         << label << " = " << buf << " "
-                         << labelCountStr.str(),
-                       this->Quiet);
+    cmCTestOptionalLog(this->CTest, HANDLER_OUTPUT, this->Quiet, "\n", label,
+                       " = ", buf, ' ', labelCountStr.str());
     if (this->LogFile) {
       *this->LogFile << "\n" << i << " = " << buf << "\n";
     }
@@ -881,7 +864,7 @@ void cmCTestTestHandler::PrintLabelOrSubprojectSummary(bool doSubProject)
   if (this->LogFile) {
     *this->LogFile << "\n";
   }
-  cmCTestOptionalLog(this->CTest, HANDLER_OUTPUT, "\n", this->Quiet);
+  cmCTestOptionalLog(this->CTest, HANDLER_OUTPUT, this->Quiet, '\n');
 }
 
 /**
@@ -1012,6 +995,10 @@ bool cmCTestTestHandler::ComputeTestList()
       }
     }
 
+    if (this->TestOptions.OutOfDateOnly && !tp.IsOutOfDate) {
+      continue;
+    }
+
     if (this->TestsToRunByName) {
       if (this->TestsToRunByName->find(tp.Name) ==
           this->TestsToRunByName->end()) {
@@ -1074,19 +1061,19 @@ bool cmCTestTestHandler::ComputeTestListForRerunFailed()
 
 void cmCTestTestHandler::ComputeOutOfDateTests()
 {
-  ListOfTests finalList;
   std::string const stampDir = this->CTest->GetStampDir();
   cmSystemTools::MakeDirectory(stampDir);
 
   for (cmCTestTestProperties& tp : this->TestList) {
+    tp.IsOutOfDate = false;
     if (tp.BuildDepends.empty()) {
       continue;
     }
 
-    std::string const stampFile = stampDir + "/" + tp.GetStampFile();
+    std::string const stampFile = cmStrCat(stampDir, '/', tp.GetStampFile());
 
     if (!cmSystemTools::FileExists(stampFile)) {
-      finalList.push_back(tp);
+      tp.IsOutOfDate = true;
       continue;
     }
 
@@ -1097,8 +1084,7 @@ void cmCTestTestHandler::ComputeOutOfDateTests()
         continue;
       }
       if (!cmSystemTools::FileExists(dep)) {
-        // If any dependencies don't exist, skip the test
-        outOfDate = false;
+        outOfDate = true;
         break;
       }
       int result = 0;
@@ -1108,18 +1094,14 @@ void cmCTestTestHandler::ComputeOutOfDateTests()
         outOfDate = true;
       }
     }
-    if (outOfDate) {
-      finalList.push_back(tp);
-    }
+    tp.IsOutOfDate = outOfDate;
   }
-  this->TestList = finalList;
 }
 
 void cmCTestTestHandler::UpdateForFixtures(ListOfTests& tests) const
 {
-  cmCTestOptionalLog(this->CTest, HANDLER_VERBOSE_OUTPUT,
-                     "Updating test list for fixtures" << std::endl,
-                     this->Quiet);
+  cmCTestOptionalLog(this->CTest, HANDLER_VERBOSE_OUTPUT, this->Quiet,
+                     "Updating test list for fixtures\n");
 
   // Prepare regular expression evaluators
   std::string setupRegExp(this->TestOptions.ExcludeFixtureRegularExpression);
@@ -1128,18 +1110,18 @@ void cmCTestTestHandler::UpdateForFixtures(ListOfTests& tests) const
     if (setupRegExp.empty()) {
       setupRegExp = this->TestOptions.ExcludeFixtureSetupRegularExpression;
     } else {
-      setupRegExp.append(
-        "(" + setupRegExp + ")|(" +
-        this->TestOptions.ExcludeFixtureSetupRegularExpression + ")");
+      setupRegExp =
+        cmStrCat('(', std::move(setupRegExp), ")|(",
+                 this->TestOptions.ExcludeFixtureSetupRegularExpression, ')');
     }
   }
   if (!this->TestOptions.ExcludeFixtureCleanupRegularExpression.empty()) {
     if (cleanupRegExp.empty()) {
       cleanupRegExp = this->TestOptions.ExcludeFixtureCleanupRegularExpression;
     } else {
-      cleanupRegExp.append(
-        "(" + cleanupRegExp + ")|(" +
-        this->TestOptions.ExcludeFixtureCleanupRegularExpression + ")");
+      cleanupRegExp = cmStrCat(
+        '(', std::move(cleanupRegExp), ")|(",
+        this->TestOptions.ExcludeFixtureCleanupRegularExpression, ')');
     }
   }
   cmsys::RegularExpression excludeSetupRegex(setupRegExp);
@@ -1255,11 +1237,10 @@ void cmCTestTestHandler::UpdateForFixtures(ListOfTests& tests) const
             1 + static_cast<int>(std::distance(this->TestList.begin(), lotIt));
           ++fixtureTestsAdded;
 
-          cmCTestOptionalLog(this->CTest, HANDLER_VERBOSE_OUTPUT,
-                             "Added setup test "
-                               << p.Name << " required by fixture "
-                               << requiredFixtureName << std::endl,
-                             this->Quiet);
+          cmCTestOptionalLog(this->CTest, HANDLER_VERBOSE_OUTPUT, this->Quiet,
+                             "Added setup test ", p.Name,
+                             " required by fixture ", requiredFixtureName,
+                             '\n');
         }
       }
 
@@ -1286,11 +1267,10 @@ void cmCTestTestHandler::UpdateForFixtures(ListOfTests& tests) const
             1 + static_cast<int>(std::distance(this->TestList.begin(), lotIt));
           ++fixtureTestsAdded;
 
-          cmCTestOptionalLog(this->CTest, HANDLER_VERBOSE_OUTPUT,
-                             "Added cleanup test "
-                               << p.Name << " required by fixture "
-                               << requiredFixtureName << std::endl,
-                             this->Quiet);
+          cmCTestOptionalLog(this->CTest, HANDLER_VERBOSE_OUTPUT, this->Quiet,
+                             "Added cleanup test ", p.Name,
+                             " required by fixture ", requiredFixtureName,
+                             '\n');
         }
       }
     }
@@ -1342,11 +1322,9 @@ void cmCTestTestHandler::UpdateForFixtures(ListOfTests& tests) const
     }
   }
 
-  cmCTestOptionalLog(this->CTest, HANDLER_VERBOSE_OUTPUT,
-                     "Added " << fixtureTestsAdded
-                              << " tests to meet fixture requirements"
-                              << std::endl,
-                     this->Quiet);
+  cmCTestOptionalLog(this->CTest, HANDLER_VERBOSE_OUTPUT, this->Quiet,
+                     "Added ", fixtureTestsAdded,
+                     " tests to meet fixture requirements\n");
 }
 
 void cmCTestTestHandler::UpdateMaxTestNameWidth()
@@ -1373,9 +1351,8 @@ bool cmCTestTestHandler::GetValue(char const* tag, int& value,
     fin >> value;
     ret = cmSystemTools::GetLineFromStream(fin, line); // read blank line
   } else {
-    cmCTestLog(this->CTest, ERROR_MESSAGE,
-               "parse error: missing tag: " << tag << " found [" << line << "]"
-                                            << std::endl);
+    cmCTestLog(this->CTest, ERROR_MESSAGE, "parse error: missing tag: ", tag,
+               " found [", line, "]\n");
     ret = false;
   }
   return ret;
@@ -1391,9 +1368,8 @@ bool cmCTestTestHandler::GetValue(char const* tag, double& value,
     fin >> value;
     ret = cmSystemTools::GetLineFromStream(fin, line); // read blank line
   } else {
-    cmCTestLog(this->CTest, ERROR_MESSAGE,
-               "parse error: missing tag: " << tag << " found [" << line << "]"
-                                            << std::endl);
+    cmCTestLog(this->CTest, ERROR_MESSAGE, "parse error: missing tag: ", tag,
+               " found [", line, "]\n");
     ret = false;
   }
   return ret;
@@ -1418,9 +1394,8 @@ bool cmCTestTestHandler::GetValue(char const* tag, bool& value,
 #endif
     ret = cmSystemTools::GetLineFromStream(fin, line); // read blank line
   } else {
-    cmCTestLog(this->CTest, ERROR_MESSAGE,
-               "parse error: missing tag: " << tag << " found [" << line << "]"
-                                            << std::endl);
+    cmCTestLog(this->CTest, ERROR_MESSAGE, "parse error: missing tag: ", tag,
+               " found [", line, "]\n");
     ret = false;
   }
   return ret;
@@ -1436,9 +1411,8 @@ bool cmCTestTestHandler::GetValue(char const* tag, size_t& value,
     fin >> value;
     ret = cmSystemTools::GetLineFromStream(fin, line); // read blank line
   } else {
-    cmCTestLog(this->CTest, ERROR_MESSAGE,
-               "parse error: missing tag: " << tag << " found [" << line << "]"
-                                            << std::endl);
+    cmCTestLog(this->CTest, ERROR_MESSAGE, "parse error: missing tag: ", tag,
+               " found [", line, "]\n");
     ret = false;
   }
   return ret;
@@ -1453,9 +1427,8 @@ bool cmCTestTestHandler::GetValue(char const* tag, std::string& value,
   if (line == tag) {
     ret = cmSystemTools::GetLineFromStream(fin, value);
   } else {
-    cmCTestLog(this->CTest, ERROR_MESSAGE,
-               "parse error: missing tag: " << tag << " found [" << line << "]"
-                                            << std::endl);
+    cmCTestLog(this->CTest, ERROR_MESSAGE, "parse error: missing tag: ", tag,
+               " found [", line, "]\n");
     ret = false;
   }
   return ret;
@@ -1574,7 +1547,7 @@ void cmCTestTestHandler::GenerateCTestXML(cmXMLWriter& xml)
   xml.Element("StartTestTime", this->StartTestTime);
   xml.StartElement("TestList");
   for (cmCTestTestResult const& result : this->TestResults) {
-    std::string testPath = result.Path + "/" + result.Name;
+    std::string testPath = cmStrCat(result.Path, '/', result.Name);
     xml.Element("Test", this->CTest->GetShortPathToFile(testPath));
   }
   xml.EndElement(); // TestList
@@ -1696,7 +1669,7 @@ void cmCTestTestHandler::WriteTestResultHeader(cmXMLWriter& xml,
   } else {
     xml.Attribute("Status", "failed");
   }
-  std::string testPath = result.Path + "/" + result.Name;
+  std::string testPath = cmStrCat(result.Path, '/', result.Name);
   xml.Element("Name", result.Name);
   xml.Element("Path", this->CTest->GetShortPathToFile(result.Path));
   xml.Element("FullName", this->CTest->GetShortPathToFile(testPath));
@@ -1759,14 +1732,14 @@ int cmCTestTestHandler::ExecuteCommands(std::vector<std::string>& vec)
 {
   for (std::string const& it : vec) {
     int retVal = 0;
-    cmCTestOptionalLog(this->CTest, HANDLER_VERBOSE_OUTPUT,
-                       "Run command: " << it << std::endl, this->Quiet);
+    cmCTestOptionalLog(this->CTest, HANDLER_VERBOSE_OUTPUT, this->Quiet,
+                       "Run command: ", it, '\n');
     if (!cmSystemTools::RunSingleCommand(it, nullptr, nullptr, &retVal,
                                          nullptr, cmSystemTools::OUTPUT_MERGE
                                          /*this->Verbose*/) ||
         retVal != 0) {
-      cmCTestLog(this->CTest, ERROR_MESSAGE,
-                 "Problem running command: " << it << std::endl);
+      cmCTestLog(this->CTest, ERROR_MESSAGE, "Problem running command: ", it,
+                 '\n');
       return 0;
     }
   }
@@ -1901,12 +1874,10 @@ std::string cmCTestTestHandler::FindExecutable(
     }
   }
   if (fullPath.empty()) {
-    cmCTestLog(ctest, HANDLER_OUTPUT,
-               "Could not find executable "
-                 << testCommand << "\n"
-                 << "Looked in the following places:\n");
+    cmCTestLog(ctest, HANDLER_OUTPUT, "Could not find executable ",
+               testCommand, "\nLooked in the following places:\n");
     for (std::string const& f : failed) {
-      cmCTestLog(ctest, HANDLER_OUTPUT, f << "\n");
+      cmCTestLog(ctest, HANDLER_OUTPUT, f, '\n');
     }
   }
 
@@ -1931,8 +1902,8 @@ bool cmCTestTestHandler::GetListOfTests()
     this->ExcludeTestsRegularExpression.compile(
       this->TestOptions.ExcludeRegularExpression);
   }
-  cmCTestOptionalLog(this->CTest, HANDLER_VERBOSE_OUTPUT,
-                     "Constructing a list of tests" << std::endl, this->Quiet);
+  cmCTestOptionalLog(this->CTest, HANDLER_VERBOSE_OUTPUT, this->Quiet,
+                     "Constructing a list of tests\n");
   cmake cm(cmState::Role::CTest);
   cm.GetCurrentSnapshot().SetDefaultDefinitions();
   cmGlobalGenerator gg(&cm);
@@ -1984,6 +1955,17 @@ bool cmCTestTestHandler::GetListOfTests()
   if (this->TestOptions.ResourceSpecFile.empty() && specFile) {
     this->TestOptions.ResourceSpecFile = *specFile;
   }
+  cmValue specErrorAction = mf.GetDefinition("CTEST_RESOURCE_ERROR_ACTION");
+  if (specErrorAction) {
+    auto action = cmCTestTypes::GetResourceErrorAction(*specErrorAction);
+    if (!action) {
+      cmCTestLog(this->CTest, ERROR_MESSAGE,
+                 "Invalid value for CTEST_RESOURCE_ERROR_ACTION: ",
+                 *specErrorAction, '\n');
+    } else {
+      this->TestOptions.ResourceErrorAction = *action;
+    }
+  }
 
   if (!this->TestOptions.TestListFile.empty()) {
     this->TestsToRunByName =
@@ -2000,9 +1982,8 @@ bool cmCTestTestHandler::GetListOfTests()
     }
   }
 
-  cmCTestOptionalLog(this->CTest, HANDLER_VERBOSE_OUTPUT,
-                     "Done constructing a list of tests" << std::endl,
-                     this->Quiet);
+  cmCTestOptionalLog(this->CTest, HANDLER_VERBOSE_OUTPUT, this->Quiet,
+                     "Done constructing a list of tests\n");
   return true;
 }
 
@@ -2100,8 +2081,8 @@ void cmCTestTestHandler::ExpandTestsToRunInformationForRerunFailed()
 
   cmsys::Directory directory;
   if (!directory.Load(dirName)) {
-    cmCTestLog(this->CTest, ERROR_MESSAGE,
-               "Unable to read the contents of " << dirName << std::endl);
+    cmCTestLog(this->CTest, ERROR_MESSAGE, "Unable to read the contents of ",
+               dirName, '\n');
     return;
   }
 
@@ -2128,12 +2109,12 @@ void cmCTestTestHandler::ExpandTestsToRunInformationForRerunFailed()
   }
 
   std::string lastTestsFailedLog =
-    this->CTest->GetBinaryDir() + "/Testing/Temporary/" + logName;
+    cmStrCat(this->CTest->GetBinaryDir(), "/Testing/Temporary/", logName);
 
   if (!cmSystemTools::FileExists(lastTestsFailedLog)) {
     if (!this->CTest->GetShowOnly() && !this->CTest->ShouldPrintLabels()) {
-      cmCTestLog(this->CTest, ERROR_MESSAGE,
-                 lastTestsFailedLog << " does not exist!" << std::endl);
+      cmCTestLog(this->CTest, ERROR_MESSAGE, lastTestsFailedLog,
+                 " does not exist!\n");
     }
     return;
   }
@@ -2157,10 +2138,8 @@ void cmCTestTestHandler::ExpandTestsToRunInformationForRerunFailed()
   } else if (!this->CTest->GetShowOnly() &&
              !this->CTest->ShouldPrintLabels()) {
     cmCTestLog(this->CTest, ERROR_MESSAGE,
-               "Problem reading file: "
-                 << lastTestsFailedLog
-                 << " while generating list of previously failed tests."
-                 << std::endl);
+               "Problem reading file: ", lastTestsFailedLog,
+               " while generating list of previously failed tests.\n");
   }
 }
 
@@ -2180,9 +2159,8 @@ cm::optional<std::set<std::string>> cmCTestTestHandler::ReadTestListFile(
     result = std::move(testNames);
   } else {
     cmCTestLog(this->CTest, ERROR_MESSAGE,
-               "Problem reading test list file: "
-                 << testListFileName
-                 << " while generating list of tests to run." << std::endl);
+               "Problem reading test list file: ", testListFileName,
+               " while generating list of tests to run.\n");
   }
   return result;
 }
@@ -2210,11 +2188,10 @@ void cmCTestTestHandler::RecordCustomTestMeasurements(cmXMLWriter& xml,
         xml.StartElement("NamedMeasurement");
         xml.Attribute("name", parser.MeasurementName);
         xml.Attribute("text", "text/string");
-        xml.Element("Value", "File " + filename + " not found");
+        xml.Element("Value", cmStrCat("File ", filename, " not found"));
         xml.EndElement();
-        cmCTestOptionalLog(
-          this->CTest, HANDLER_OUTPUT,
-          "File \"" << filename << "\" not found." << std::endl, this->Quiet);
+        cmCTestOptionalLog(this->CTest, HANDLER_OUTPUT, this->Quiet, "File \"",
+                           filename, "\" not found.\n");
       } else {
         long len = cmSystemTools::FileLength(filename);
         if (len == 0) {
@@ -2222,7 +2199,7 @@ void cmCTestTestHandler::RecordCustomTestMeasurements(cmXMLWriter& xml,
           xml.Attribute("name", parser.MeasurementName);
           xml.Attribute("type", "text/string");
           xml.Attribute("encoding", "none");
-          xml.Element("Value", "Image " + filename + " is empty");
+          xml.Element("Value", cmStrCat("Image ", filename, " is empty"));
           xml.EndElement();
         } else {
           if (parser.MeasurementType == "file") {
@@ -2328,7 +2305,7 @@ void cmCTestTestHandler::CleanTestOutput(std::string& output, size_t length,
   } else if (truncate == cmCTestTypes::TruncationMode::Middle) {
     char const* current = utf8_advance(begin, end, length / 2);
     output.erase(current - begin, output.size() - length);
-    output.insert(current - begin, "..." + msg + "...");
+    output.insert(current - begin, cmStrCat("...", msg, "..."));
   } else { // default or "tail"
     char const* current = utf8_advance(begin, end, length);
     output.erase(current - begin);
@@ -2549,6 +2526,16 @@ bool cmCTestTestHandler::SetTestsProperties(
           } else if (key == "GENERATED_RESOURCE_SPEC_FILE"_s) {
             rt.RawProperties[key] = val;
             rt.GeneratedResourceSpecFile = val;
+          } else if (key == "RESOURCE_ERROR_ACTION"_s) {
+            rt.RawProperties[key] = val;
+            rt.ResourceErrorAction = cmCTestTypes::GetResourceErrorAction(val);
+            if (!rt.ResourceErrorAction) {
+              cmCTestLog(
+                this->CTest, ERROR_MESSAGE,
+                "Invalid value for CTEST_RESOURCE_ERROR_ACTION: ", val, '\n');
+              return false;
+            }
+
           } else if (key == "SKIP_RETURN_CODE"_s) {
             rt.RawProperties[key] = val;
             rt.SkipReturnCode = atoi(val.c_str());
@@ -2597,8 +2584,8 @@ bool cmCTestTestHandler::SetTestsProperties(
             cmList propArgs{ val };
             if (propArgs.size() != 2) {
               cmCTestLog(this->CTest, WARNING,
-                         "TIMEOUT_AFTER_MATCH expects two arguments, found "
-                           << propArgs.size() << std::endl);
+                         "TIMEOUT_AFTER_MATCH expects two arguments, found ",
+                         propArgs.size(), '\n');
             } else {
               rt.AlternateTimeout = cmDuration(atof(propArgs[0].c_str()));
               cmList lval{ propArgs[1] };
@@ -2668,8 +2655,8 @@ bool cmCTestTestHandler::SetDirectoryProperties(
 bool cmCTestTestHandler::AddTest(std::vector<std::string> const& args)
 {
   std::string const& testname = args[0];
-  cmCTestOptionalLog(this->CTest, DEBUG, "Add test: " << args[0] << std::endl,
-                     this->Quiet);
+  cmCTestOptionalLog(this->CTest, DEBUG, this->Quiet, "Add test: ", args[0],
+                     '\n');
 
   if (this->UseExcludeRegExpFlag && this->UseExcludeRegExpFirst &&
       this->ExcludeTestsRegularExpression.find(testname)) {
@@ -2677,10 +2664,9 @@ bool cmCTestTestHandler::AddTest(std::vector<std::string> const& args)
   }
 
   if (cm::contains(this->CustomTestsIgnore, testname)) {
-    cmCTestOptionalLog(this->CTest, HANDLER_VERBOSE_OUTPUT,
-                       "Ignore " << (this->MemCheck ? "memcheck" : "test")
-                                 << ": " << testname << std::endl,
-                       this->Quiet);
+    cmCTestOptionalLog(this->CTest, HANDLER_VERBOSE_OUTPUT, this->Quiet,
+                       "Ignore ", (this->MemCheck ? "memcheck" : "test"), ": ",
+                       testname, '\n');
     return true;
   }
 
@@ -2690,9 +2676,8 @@ bool cmCTestTestHandler::AddTest(std::vector<std::string> const& args)
   test.CTestDirectory = cmSystemTools::GetLogicalWorkingDirectory();
   test.Directory = test.CTestDirectory;
   test.RawProperties["WORKING_DIRECTORY"] = test.CTestDirectory;
-  cmCTestOptionalLog(this->CTest, DEBUG,
-                     "Set test directory: " << test.Directory << std::endl,
-                     this->Quiet);
+  cmCTestOptionalLog(this->CTest, DEBUG, this->Quiet,
+                     "Set test directory: ", test.Directory, '\n');
 
   if (this->UseIncludeRegExpFlag &&
       (!this->IncludeTestsRegularExpression.find(testname) ||
@@ -2735,8 +2720,8 @@ bool cmCTestTestHandler::WriteJUnitXML()
   xmlfile.Open(this->TestOptions.JUnitXMLFileName);
   if (!xmlfile) {
     cmCTestLog(this->CTest, ERROR_MESSAGE,
-               "Problem opening file: " << this->TestOptions.JUnitXMLFileName
-                                        << std::endl);
+               "Problem opening file: ", this->TestOptions.JUnitXMLFileName,
+               '\n');
     return false;
   }
   cmXMLWriter xml(xmlfile);

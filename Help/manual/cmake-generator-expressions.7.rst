@@ -1449,6 +1449,33 @@ Configuration Expressions
   in ``...`` are evaluated using the custom command's "command config".
   With other generators, the content of ``...`` is evaluated normally.
 
+Global Expressions
+------------------
+
+Global Properties
+^^^^^^^^^^^^^^^^^
+
+.. genex:: $<GLOBAL_PROPERTY:prop>
+
+  .. versionadded:: 4.5
+
+  Value of the global property ``prop``, or empty if
+  the property is not set.
+
+Directory-dependent Expressions
+-------------------------------
+
+Directory Properties
+^^^^^^^^^^^^^^^^^^^^
+
+.. genex:: $<DIRECTORY_PROPERTY:dir,prop>
+
+  .. versionadded:: 4.5
+
+  Value of the property ``prop`` on the directory ``dir``, or empty if
+  the property is not set. An error will be raised if the directory is not
+  known by CMake.
+
 Rule-Dependent Expressions
 --------------------------
 
@@ -2462,6 +2489,26 @@ closely related to most of the expressions in this sub-section.
   ``1`` if CMake's linker id of the HIP linker matches any one
   of the entries in ``linker_ids``, otherwise ``0``.
 
+.. genex:: $<SYCL_COMPILER_LINKER_ID>
+
+  .. versionadded:: 4.5
+
+  .. note::
+    Experimental. Gated by ``CMAKE_EXPERIMENTAL_SYCL``.
+
+  CMake's linker id of the SYCL linker used.
+
+.. genex:: $<SYCL_COMPILER_LINKER_ID:linker_ids>
+
+  .. versionadded:: 4.5
+
+  .. note::
+    Experimental. Gated by ``CMAKE_EXPERIMENTAL_SYCL``.
+
+  where ``linker_ids`` is a comma-separated list.
+  ``1`` if CMake's linker id of the SYCL linker matches any one
+  of the entries in ``linker_ids``, otherwise ``0``.
+
 .. genex:: $<C_COMPILER_LINKER_FRONTEND_VARIANT>
 
   .. versionadded:: 4.2
@@ -2558,6 +2605,26 @@ closely related to most of the expressions in this sub-section.
 
   where ``variant_ids`` is a comma-separated list.
   ``1`` if CMake's linker frontend variant of the HIP linker matches
+  any one of the entries in ``variant_ids``, otherwise ``0``.
+
+.. genex:: $<SYCL_COMPILER_LINKER_FRONTEND_VARIANT>
+
+  .. versionadded:: 4.5
+
+  .. note::
+    Experimental. Gated by ``CMAKE_EXPERIMENTAL_SYCL``.
+
+  CMake's linker frontend variant of the SYCL linker used.
+
+.. genex:: $<SYCL_COMPILER_LINKER_FRONTEND_VARIANT:variant_ids>
+
+  .. versionadded:: 4.5
+
+  .. note::
+    Experimental. Gated by ``CMAKE_EXPERIMENTAL_SYCL``.
+
+  where ``variant_ids`` is a comma-separated list.
+  ``1`` if CMake's linker frontend variant of the SYCL linker matches
   any one of the entries in ``variant_ids``, otherwise ``0``.
 
 
@@ -3621,8 +3688,31 @@ Multi-level Expression Evaluation
         echo $<TARGET_GENEX_EVAL:foo,$<TARGET_PROPERTY:foo,CUSTOM_KEYS>>
     )
 
+Support Expressions
+-------------------
+
+Conversions
+^^^^^^^^^^^
+
+.. genex:: $<ARGS:cmake-list>
+
+  .. versionadded:: 4.5
+
+  Transform a :ref:`semicolon-separated list <CMake Language Lists>` into a
+  comma-separated list as expected by many generator expressions.
+
+  .. code-block:: cmake
+
+    # check if the current config is a debug one
+
+    ## Converting a cmake list by hand does not give the expected result
+    $<CONFIG:$<LIST:JOIN,$<GLOBAL_PROPERTY:DEBUG_CONFIGURATIONS>,$<COMMA>>>
+
+    ## correct way to proceed
+    $<CONFIG:$<ARGS:$<GLOBAL_PROPERTY:DEBUG_CONFIGURATIONS>>>
+
 Escaped Characters
-------------------
+^^^^^^^^^^^^^^^^^^
 
 These expressions evaluate to specific string literals. Use them in place of
 the actual string literal where you need to prevent them from having their

@@ -4,7 +4,6 @@
 
 #include <cstddef>
 #include <map>
-#include <sstream>
 #include <utility>
 
 #include <cm/string_view>
@@ -239,10 +238,9 @@ int cmCPackIFWPackage::ConfigureFromComponent(cmCPackComponent* component)
     cmExpandList(option, this->Licenses);
     if (this->Licenses.size() % 2 != 0) {
       cmCPackIFWLogger(
-        WARNING,
-        prefix << "LICENSES"
-               << " should contain pairs of <display_name> and <file_path>."
-               << std::endl);
+        WARNING, prefix,
+        "LICENSES"
+        " should contain pairs of <display_name> and <file_path>.\n");
       this->Licenses.clear();
     }
   }
@@ -251,11 +249,10 @@ int cmCPackIFWPackage::ConfigureFromComponent(cmCPackComponent* component)
   if (cmValue option = this->GetOption(prefix + "PRIORITY")) {
     this->SortingPriority = *option;
     cmCPackIFWLogger(
-      WARNING,
-      "The \"PRIORITY\" option is set "
-        << "for component \"" << component->Name << "\", but there option is "
-        << "deprecated. Please use \"SORTING_PRIORITY\" option instead."
-        << std::endl);
+      WARNING, "The \"PRIORITY\" option is set for component \"",
+      component->Name,
+      "\", but there option is "
+      "deprecated. Please use \"SORTING_PRIORITY\" option instead.\n");
   }
 
   // Default
@@ -318,10 +315,9 @@ int cmCPackIFWPackage::ConfigureFromGroup(cmCPackComponentGroup* group)
     cmExpandList(option, this->Licenses);
     if (this->Licenses.size() % 2 != 0) {
       cmCPackIFWLogger(
-        WARNING,
-        prefix << "LICENSES"
-               << " should contain pairs of <display_name> and <file_path>."
-               << std::endl);
+        WARNING, prefix,
+        "LICENSES"
+        " should contain pairs of <display_name> and <file_path>.\n");
       this->Licenses.clear();
     }
   }
@@ -330,12 +326,10 @@ int cmCPackIFWPackage::ConfigureFromGroup(cmCPackComponentGroup* group)
   if (cmValue option = this->GetOption(prefix + "PRIORITY")) {
     this->SortingPriority = *option;
     cmCPackIFWLogger(
-      WARNING,
-      "The \"PRIORITY\" option is set "
-        << "for component group \"" << group->Name
-        << "\", but there option is "
-        << "deprecated. Please use \"SORTING_PRIORITY\" option instead."
-        << std::endl);
+      WARNING, "The \"PRIORITY\" option is set for component group \"",
+      group->Name,
+      "\", but there option is "
+      "deprecated. Please use \"SORTING_PRIORITY\" option instead.\n");
   }
 
   return this->ConfigureFromPrefix(prefix);
@@ -651,19 +645,19 @@ void cmCPackIFWPackage::GeneratePackageFile()
   }
   // Write dependencies
   if (!compDepSet.empty()) {
-    std::ostringstream dependencies;
     auto it = compDepSet.begin();
     warnUnsupportedNames |=
       hyphensInNamesUnsupported && it->Name.find('-') != std::string::npos;
-    dependencies << it->NameWithCompare();
+    std::string dependencies = it->NameWithCompare();
     ++it;
     while (it != compDepSet.end()) {
       warnUnsupportedNames |=
         hyphensInNamesUnsupported && it->Name.find('-') != std::string::npos;
-      dependencies << "," << it->NameWithCompare();
+      dependencies =
+        cmStrCat(std::move(dependencies), ',', it->NameWithCompare());
       ++it;
     }
-    xout.Element("Dependencies", dependencies.str());
+    xout.Element("Dependencies", dependencies);
   }
 
   // Automatic dependency on
@@ -673,28 +667,27 @@ void cmCPackIFWPackage::GeneratePackageFile()
   }
   // Write automatic dependency on
   if (!compAutoDepSet.empty()) {
-    std::ostringstream dependencies;
     auto it = compAutoDepSet.begin();
     warnUnsupportedNames |=
       hyphensInNamesUnsupported && it->Name.find('-') != std::string::npos;
-    dependencies << it->NameWithCompare();
+    std::string dependencies = it->NameWithCompare();
     ++it;
     while (it != compAutoDepSet.end()) {
       warnUnsupportedNames |=
         hyphensInNamesUnsupported && it->Name.find('-') != std::string::npos;
-      dependencies << "," << it->NameWithCompare();
+      dependencies =
+        cmStrCat(std::move(dependencies), ',', it->NameWithCompare());
       ++it;
     }
-    xout.Element("AutoDependOn", dependencies.str());
+    xout.Element("AutoDependOn", dependencies);
   }
 
   if (warnUnsupportedNames) {
     cmCPackIFWLogger(
-      WARNING,
-      "The dependencies for component \""
-        << this->Name << "\" specify names that contain hyphens. "
-        << "This requires QtIFW 3.1 or later, but you are using version "
-        << this->Generator->FrameworkVersion << std::endl);
+      WARNING, "The dependencies for component \"", this->Name,
+      "\" specify names that contain hyphens. "
+      "This requires QtIFW 3.1 or later, but you are using version ",
+      this->Generator->FrameworkVersion, '\n');
   }
 
   // Licenses (copy to meta dir)
@@ -722,15 +715,7 @@ void cmCPackIFWPackage::GeneratePackageFile()
 
   // Replaces
   if (!this->Replaces.empty()) {
-    std::ostringstream replaces;
-    auto it = this->Replaces.begin();
-    replaces << *it;
-    ++it;
-    while (it != this->Replaces.end()) {
-      replaces << "," << *it;
-      ++it;
-    }
-    xout.Element("Replaces", replaces.str());
+    xout.Element("Replaces", cmJoin(this->Replaces, ","));
   }
 
   if (!this->RequiresAdminRights.empty()) {

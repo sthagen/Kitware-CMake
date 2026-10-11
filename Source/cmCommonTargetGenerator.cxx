@@ -3,7 +3,6 @@
 #include "cmCommonTargetGenerator.h"
 
 #include <algorithm>
-#include <sstream>
 #include <utility>
 
 #include <cm/filesystem>
@@ -19,6 +18,7 @@
 #include "cmGlobalCommonGenerator.h"
 #include "cmGlobalGenerator.h"
 #include "cmList.h"
+#include "cmListFileCache.h"
 #include "cmLocalCommonGenerator.h"
 #include "cmLocalGenerator.h"
 #include "cmMakefile.h"
@@ -290,7 +290,7 @@ cmCommonTargetGenerator::GetLinkedTargetDirectories(
         cmLocalGenerator* lg = mappedLinkee->GetLocalGenerator();
         std::string di = mappedLinkee->GetSupportDirectory();
         if (lg->GetGlobalGenerator()->IsMultiConfig()) {
-          di = cmStrCat(di, '/', config);
+          di = cmStrCat(std::move(di), '/', config);
         }
         if (forward == Forwarding::Yes &&
             forward_emitted.insert(mappedLinkee).second) {
@@ -417,9 +417,8 @@ void cmCommonTargetGenerator::AppendOSXVerFlag(std::string& flags,
                                                   minor, patch);
   if (major > 0 || minor > 0 || patch > 0) {
     // Append the flag since a non-zero version is specified.
-    std::ostringstream vflag;
-    vflag << *flag << major << "." << minor << "." << patch;
-    this->LocalCommonGenerator->AppendFlags(flags, vflag.str());
+    std::string vflag = cmStrCat(*flag, major, '.', minor, '.', patch);
+    this->LocalCommonGenerator->AppendFlags(flags, vflag);
   }
 }
 
@@ -428,7 +427,23 @@ std::vector<std::string> cmCommonTargetGenerator::GetCompilerLauncher(
 {
   std::vector<std::string> compilerLauncher;
   if (lang == "C" || lang == "CXX" || lang == "Fortran" || lang == "CUDA" ||
-      lang == "HIP" || lang == "ISPC" || lang == "OBJC" || lang == "OBJCXX") {
+      lang == "HIP" || lang == "ISPC" || lang == "OBJC" || lang == "OBJCXX" ||
+      lang == "SYCL") {
+    // FIXME(#27402,#28110): The FASTBuild generator's limitations w.r.t.
+    // shell escaping and command line ordering means we can't support
+    // wrappers for now.
+    std::string const generatorName =
+      this->GeneratorTarget->GetLocalGenerator()
+        ->GetGlobalGenerator()
+        ->GetName();
+    if (generatorName.find("FASTBuild") == std::string::npos) {
+      // Wrappers go outside of the launcher.
+      compilerLauncher = this->ParseWrappers(
+        this->GeneratorTarget->GetCompileWrappers(config, lang),
+        "CMAKE_COMPILE_WRAPPER_"_s, "COMPILE_WRAPPERS"_s,
+        this->GeneratorTarget->GetName(), config, lang);
+    }
+
     std::string const propName = cmStrCat(lang, "_COMPILER_LAUNCHER");
     cmValue cLauncherValue = this->GeneratorTarget->GetProperty(propName);
     std::string const evaluatedCLauncher = cmGeneratorExpression::Evaluate(
@@ -447,7 +462,8 @@ std::string cmCommonTargetGenerator::GenerateCodeCheckRules(
   std::string const& cmakeCmd, std::string const& config,
   std::function<std::string(std::string const&)> const& pathConverter)
 {
-  std::string const lang = source.GetLanguage();
+  std::string const lang =
+    this->GeneratorTarget->GetSourceFileLanguage(&source, config);
   std::string tidy;
   std::string iwyu;
   std::string cpplint;
@@ -649,6 +665,21 @@ std::vector<std::string> cmCommonTargetGenerator::GetLinkerLauncher(
 {
   std::vector<std::string> linkLauncher;
   std::string const lang = this->GeneratorTarget->GetLinkerLanguage(config);
+
+  // FIXME(#27402,#28110): The FASTBuild generator's limitations w.r.t.
+  // shell escaping and command line ordering means we can't support
+  // wrappers for now.
+  std::string const generatorName = this->GeneratorTarget->GetLocalGenerator()
+                                      ->GetGlobalGenerator()
+                                      ->GetName();
+  if (generatorName.find("FASTBuild") == std::string::npos) {
+    // Wrappers go outside of the launcher.
+    linkLauncher =
+      this->ParseWrappers(this->GeneratorTarget->GetLinkWrappers(config, lang),
+                          "CMAKE_LINK_WRAPPER_"_s, "LINK_WRAPPERS"_s,
+                          this->GeneratorTarget->GetName(), config, lang);
+  }
+
   std::string const propName = cmStrCat(lang, "_LINKER_LAUNCHER");
   cmValue launcherProp = this->GeneratorTarget->GetProperty(propName);
   if (cmNonempty(launcherProp)) {
@@ -685,11 +716,12 @@ std::string cmCommonTargetGenerator::ConvertLauncherToShell(
 }
 
 bool cmCommonTargetGenerator::HaveRequiredLanguages(
-  std::vector<cmSourceFile const*> const& sources,
+  std::vector<cmSourceFile const*> const& sources, std::string const& config,
   std::set<std::string>& languagesNeeded) const
 {
   for (cmSourceFile const* sf : sources) {
-    languagesNeeded.insert(sf->GetLanguage());
+    languagesNeeded.insert(
+      this->GeneratorTarget->GetSourceFileLanguage(sf, config));
   }
 
   auto* makefile = this->Makefile;
@@ -714,8 +746,6 @@ void cmCommonTargetGenerator::ComputeRustFlagsForObjects(
   std::string& linkCrates, std::string& nativeObjects,
   std::vector<std::string> const& objects)
 {
-  std::stringstream rlibsArgs;
-  std::stringstream objectsArgs;
   auto const processObject = [&](std::string const& obj) {
     cm::filesystem::path const objPath(obj);
     if (objPath.extension() == ".rlib") {
@@ -725,18 +755,60 @@ void cmCommonTargetGenerator::ComputeRustFlagsForObjects(
       // common usage in Rust.
       std::string objStem = objPath.stem().string();
       objStem = objStem.substr(3, objStem.length() - 6);
-      rlibsArgs << " --extern=" << objStem << "="
-                << this->LocalCommonGenerator->ConvertToOutputFormat(
-                     obj, cmOutputConverter::SHELL);
+      linkCrates = cmStrCat(std::move(linkCrates), " --extern=", objStem, '=',
+                            this->LocalCommonGenerator->ConvertToOutputFormat(
+                              obj, cmOutputConverter::SHELL));
     } else {
-      objectsArgs << " -Clink-arg="
-                  << this->LocalCommonGenerator->ConvertToOutputFormat(
-                       obj, cmOutputConverter::SHELL);
+      nativeObjects =
+        cmStrCat(std::move(nativeObjects), " -Clink-arg=",
+                 this->LocalCommonGenerator->ConvertToOutputFormat(
+                   obj, cmOutputConverter::SHELL));
     }
   };
   for (std::string const& obj : objects) {
     processObject(obj);
   }
-  linkCrates += rlibsArgs.str();
-  nativeObjects += objectsArgs.str();
+}
+
+std::vector<std::string> cmCommonTargetGenerator::ParseWrappers(
+  std::vector<BT<std::string>> const& wrappers, cm::string_view prefix,
+  cm::string_view targetPropName, std::string const& targetName,
+  std::string const& config, std::string const& lang) const
+{
+  std::vector<std::string> wrapperCommandLine;
+  if (wrappers.empty()) {
+    return wrapperCommandLine;
+  }
+
+  cm::GenEx::Context context(this->LocalCommonGenerator, config, lang);
+
+  for (BT<std::string> const& wrapper : wrappers) {
+    std::string const wrapperPropName = cmStrCat(prefix, wrapper.Value);
+    cmValue globalPropValue =
+      this->Makefile->GetState()->GetGlobalProperty(wrapperPropName);
+    if (!globalPropValue.IsSet()) {
+      this->Makefile->IssueMessage(
+        MessageType::FATAL_ERROR,
+        cmStrCat("Specified wrapper \'", wrapper.Value, "\' for target \'",
+                 targetName, "\' does not exist. Set the GLOBAL property \'",
+                 wrapperPropName, "\'."),
+        wrapper.Backtrace);
+      return {};
+    }
+
+    cmGeneratorExpressionDAGChecker dagChecker{ this->GeneratorTarget,
+                                                std::string(targetPropName),
+                                                nullptr, nullptr, context };
+    std::string const evaluatedWrapper = cmGeneratorExpression::Evaluate(
+      *globalPropValue, context.LG, context.Config, this->GeneratorTarget,
+      &dagChecker, this->GeneratorTarget, context.Language);
+    // An empty definition is a no-op wrapper, but empty arguments within a
+    // non-empty definition must reach the command line.
+    if (!evaluatedWrapper.empty()) {
+      cm::append(wrapperCommandLine,
+                 cmList{ evaluatedWrapper, cmList::EmptyElements::Yes });
+    }
+  }
+
+  return wrapperCommandLine;
 }

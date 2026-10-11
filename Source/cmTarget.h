@@ -289,6 +289,11 @@ public:
 
   bool HasKnownObjectFileLocation(std::string* reason = nullptr) const;
 
+  void SetForeignPackageName(std::string const& name);
+  std::string const& GetForeignPackageName() const;
+  void SetForeignTarget(cmTarget* target);
+  cmTarget* GetForeignTarget() const;
+
   //! Get a backtrace from the creation of the target.
   cmListFileBacktrace const& GetBacktrace() const;
 
@@ -333,6 +338,9 @@ public:
   cmBTStringRange GetImportedCxxModulesCompileOptionsEntries() const;
 
   cmBTStringRange GetCompileFeaturesEntries() const;
+
+  cmBTStringRange GetCompileWrappersEntries() const;
+
   cmBTStringRange GetImportedCxxModulesCompileFeaturesEntries() const;
 
   cmBTStringRange GetCompileDefinitionsEntries() const;
@@ -342,6 +350,8 @@ public:
   cmBTStringRange GetSourceEntries() const;
 
   cmBTStringRange GetLinkOptionsEntries() const;
+
+  cmBTStringRange GetLinkWrappersEntries() const;
 
   cmBTStringRange GetLinkDirectoriesEntries() const;
 

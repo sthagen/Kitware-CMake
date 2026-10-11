@@ -272,7 +272,8 @@ LinkLibraryFeatureAttributeSet const& GetLinkLibraryFeatureAttributes(
               featureAttributes.LibraryTypes.emplace(
                 cm::TargetType::EXECUTABLE);
             } else {
-              errorMessage += cmStrCat("  ", option, '\n');
+              errorMessage =
+                cmStrCat(std::move(errorMessage), "  ", option, '\n');
               break;
             }
           }
@@ -290,7 +291,8 @@ LinkLibraryFeatureAttributeSet const& GetLinkLibraryFeatureAttributes(
             featureAttributes.Deduplication =
               LinkLibraryFeatureAttributeSet::Default;
           } else {
-            errorMessage += cmStrCat("  ", option, '\n');
+            errorMessage =
+              cmStrCat(std::move(errorMessage), "  ", option, '\n');
           }
         } else if (processingOption.match(1) == "OVERRIDE") {
           featureAttributes.Override.clear();
@@ -299,7 +301,7 @@ LinkLibraryFeatureAttributeSet const& GetLinkLibraryFeatureAttributes(
           featureAttributes.Override.insert(values.begin(), values.end());
         }
       } else {
-        errorMessage += cmStrCat("  ", option, '\n');
+        errorMessage = cmStrCat(std::move(errorMessage), "  ", option, '\n');
       }
     }
     if (!errorMessage.empty()) {
@@ -403,7 +405,8 @@ public:
                 } else if (processingOption.match(2) == "REVERSE") {
                   this->Order = Reverse;
                 } else {
-                  errorMessage += cmStrCat("  ", option, '\n');
+                  errorMessage =
+                    cmStrCat(std::move(errorMessage), "  ", option, '\n');
                 }
               } else if (processingOption.match(1) == "UNICITY" ||
                          processingOption.match(1) == "DEDUPLICATION") {
@@ -414,11 +417,13 @@ public:
                 } else if (processingOption.match(2) == "SHARED") {
                   this->Deduplication = Shared;
                 } else {
-                  errorMessage += cmStrCat("  ", option, '\n');
+                  errorMessage =
+                    cmStrCat(std::move(errorMessage), "  ", option, '\n');
                 }
               }
             } else {
-              errorMessage += cmStrCat("  ", option, '\n');
+              errorMessage =
+                cmStrCat(std::move(errorMessage), "  ", option, '\n');
             }
           }
           if (!errorMessage.empty()) {
@@ -1108,8 +1113,24 @@ void cmComputeLinkDepends::AddLinkEntries(cm::optional<size_t> depender_index,
     dependee_index = ale.first;
     LinkEntry& entry = this->EntryList[dependee_index];
     bool supportedItem = true;
-    auto const& itemFeature =
+    std::string itemFeature =
       this->GetCurrentFeature(entry.Item.Value, item.Feature);
+    if (entry.Target &&
+        entry.Target->GetType() == cm::TargetType::STATIC_LIBRARY &&
+        entry.Target->GetPropertyAsBool("SYCL_RESOLVE_DEVICE_SYMBOLS") &&
+        (entry.Target->IsImported() ||
+         entry.Target->Makefile->IsOn(
+           "CMAKE_SYCL_COMPILER_HAS_DEVICE_LINK_PHASE"))) {
+      if (itemFeature != LinkEntry::DEFAULT &&
+          itemFeature != "WHOLE_ARCHIVE") {
+        this->CMakeInstance->IssueMessage(
+          MessageType::FATAL_ERROR,
+          cmStrCat("Finalized SYCL static library \"", entry.Item.Value,
+                   "\" requires the WHOLE_ARCHIVE link-library feature."),
+          this->Target->GetBacktrace());
+      }
+      itemFeature = "WHOLE_ARCHIVE";
+    }
     if (group && ale.second && entry.Target &&
         (entry.Target->GetType() == cm::TargetType::OBJECT_LIBRARY ||
          entry.Target->GetType() == cm::TargetType::INTERFACE_LIBRARY)) {

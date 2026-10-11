@@ -446,7 +446,8 @@ std::string cmCustomCommandGenerator::GetFullDepfile() const
   }
 
   if (!cmSystemTools::FileIsFullPath(depfile)) {
-    depfile = cmStrCat(this->LG->GetCurrentBinaryDirectory(), '/', depfile);
+    depfile =
+      cmStrCat(this->LG->GetCurrentBinaryDirectory(), '/', std::move(depfile));
   }
   return cmSystemTools::CollapseFullPath(depfile);
 }
@@ -534,7 +535,7 @@ std::string cmCustomCommandGenerator::StoreContentToFile(
     return "";
   }
 
-  std::string fileName = cmStrCat(fileDir, "/", hash.HashString(content));
+  std::string fileName = cmStrCat(fileDir, '/', hash.HashString(content));
 
   cmsys::ofstream file(fileName.c_str(), std::ios::out);
   if (!file) {

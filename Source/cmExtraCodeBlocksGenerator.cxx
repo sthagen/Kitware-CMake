@@ -154,7 +154,8 @@ void Tree::BuildVirtualFolder(cmXMLWriter& xml) const
 void Tree::BuildVirtualFolderImpl(std::string& virtualFolders,
                                   std::string const& prefix) const
 {
-  virtualFolders += cmStrCat("CMake Files\\", prefix, this->path, "\\;");
+  virtualFolders = cmStrCat(std::move(virtualFolders), "CMake Files\\", prefix,
+                            this->path, "\\;");
   for (Tree const& folder : this->folders) {
     folder.BuildVirtualFolderImpl(virtualFolders,
                                   cmStrCat(prefix, this->path, '\\'));
@@ -738,14 +739,14 @@ std::string cmExtraCodeBlocksGenerator::BuildMakeCommand(
     // no escaping of spaces in this case, see
     // https://gitlab.kitware.com/cmake/cmake/-/issues/10014
     std::string const& makefileName = makefile;
-    command = cmStrCat(std::move(command), " -f \"", makefileName, "\" ",
-                       " VERBOSE=1 ", target);
+    command = cmStrCat(std::move(command), " -f \"", makefileName,
+                       "\" VERBOSE=1 ", target);
   } else if (generator == "Ninja") {
     command = cmStrCat(std::move(command), " -v ", target);
   } else {
     std::string makefileName = cmSystemTools::ConvertToOutputPath(makefile);
-    command = cmStrCat(std::move(command), " -f \"", makefileName, "\" ",
-                       " VERBOSE=1 ", target);
+    command = cmStrCat(std::move(command), " -f \"", makefileName,
+                       "\" VERBOSE=1 ", target);
   }
   return command;
 }

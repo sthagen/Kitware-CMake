@@ -89,8 +89,8 @@ std::string OutputVarFor(cm::string_view prefix, cmMakefile& makefile)
 {
   cmListFileContext context = makefile.GetBacktrace().Top();
   std::size_t hash =
-    std::hash<std::string>{}(cmStrCat(context.FilePath, ":", context.Line));
-  return cmStrCat(prefix, hash, "_");
+    std::hash<std::string>{}(cmStrCat(context.FilePath, ':', context.Line));
+  return cmStrCat(prefix, hash, '_');
 }
 
 void RequireFunction(cmMakefile const& makefile,
@@ -1139,7 +1139,7 @@ std::string& cmList::append(std::string& list, std::string&& value)
   if (list.empty()) {
     list = std::move(value);
   } else {
-    list += cmStrCat(cmList::element_separator, value);
+    list = cmStrCat(std::move(list), cmList::element_separator, value);
   }
 
   return list;

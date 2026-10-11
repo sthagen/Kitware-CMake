@@ -11,6 +11,8 @@
 #include <cmext/algorithm>
 #include <cmext/string_view>
 
+#include "cmExperimental.h"
+#include "cmGeneratorExpression.h"
 #include "cmList.h"
 #include "cmListFileCache.h"
 #include "cmMakefile.h"
@@ -179,6 +181,7 @@ cm::string_view const INTERFACE_COMPILE_DEFINITIONS =
 cm::string_view const COMPILE_OPTIONS = "COMPILE_OPTIONS"_s;
 cm::string_view const INTERFACE_COMPILE_OPTIONS =
   "INTERFACE_COMPILE_OPTIONS"_s;
+cm::string_view const LANGUAGE = "LANGUAGE"_s;
 }
 
 void cmFileSet::SetProperty(std::string const& prop, cmValue value)
@@ -265,6 +268,30 @@ void cmFileSet::SetProperty(std::string const& prop, cmValue value)
       cmListFileBacktrace lfbt = this->GetMakefile()->GetBacktrace();
       this->InterfaceCompileDefinitions.emplace_back(value, lfbt);
     }
+  } else if (prop == LANGUAGE) {
+    if (this->GetType() != cm::FileSetMetadata::SOURCES &&
+        this->GetType() != cm::FileSetMetadata::HEADERS) {
+      this->Makefile->IssueMessage(
+        MessageType::FATAL_ERROR,
+        "LANGUAGE property may only be set on a SOURCES or HEADERS file set.");
+      return;
+    }
+    if (this->GetType() == cm::FileSetMetadata::HEADERS &&
+        !cmExperimental::HasSupportEnabled(*this->Makefile,
+                                           cmExperimental::Feature::SYCL)) {
+      this->Makefile->IssueMessage(
+        MessageType::FATAL_ERROR,
+        "LANGUAGE property on a HEADERS file set is experimental and must be "
+        "enabled by the CMAKE_EXPERIMENTAL_SYCL gate.");
+      return;
+    }
+    if (value && cmGeneratorExpression::Find(*value) != std::string::npos) {
+      this->Makefile->IssueMessage(
+        MessageType::FATAL_ERROR,
+        "LANGUAGE file set property does not support generator expressions.");
+      return;
+    }
+    this->Properties.SetProperty(prop, value);
   } else {
     this->Properties.SetProperty(prop, value);
   }
@@ -346,6 +373,10 @@ void cmFileSet::AppendProperty(std::string const& prop,
       cmListFileBacktrace lfbt = this->GetMakefile()->GetBacktrace();
       this->InterfaceCompileDefinitions.emplace_back(value, lfbt);
     }
+  } else if (prop == LANGUAGE) {
+    this->Makefile->IssueMessage(
+      MessageType::FATAL_ERROR,
+      "LANGUAGE file set property does not support appending values.");
   } else {
     this->Properties.AppendProperty(prop, value, asString);
   }

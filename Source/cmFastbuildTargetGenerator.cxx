@@ -21,6 +21,8 @@
 #include "cmGeneratorTarget.h"
 #include "cmGlobalCommonGenerator.h"
 #include "cmGlobalFastbuildGenerator.h"
+#include "cmInstrumentation.h"
+#include "cmInstrumentationQuery.h"
 #include "cmList.h"
 #include "cmListFileCache.h"
 #include "cmLocalCommonGenerator.h"
@@ -38,6 +40,7 @@
 #include "cmTarget.h"
 #include "cmTargetTypes.h"
 #include "cmValue.h"
+#include "cmake.h"
 
 #define FASTBUILD_DOLLAR_TAG "FASTBUILD_DOLLAR_TAG"
 
@@ -157,7 +160,8 @@ std::string cmFastbuildTargetGenerator::GetCustomCommandTargetName(
   extras += std::to_string(static_cast<int>(step));
 
   cmCryptoHash hash(cmCryptoHash::AlgoSHA256);
-  targetName += "-" + hash.HashString(extras).substr(0, 14);
+  targetName = cmStrCat(std::move(targetName), '-',
+                        hash.HashString(extras).substr(0, 14));
 
   return targetName;
 }
@@ -180,6 +184,15 @@ void cmFastbuildTargetGenerator::WriteScriptEpilog(cmsys::ofstream& file) const
           "echo Batch file failed at line %FAIL_LINE% "
           "with errorcode %ERRORLEVEL%\n"
           "exit /b %ERROR_CODE%";
+#elif !defined(CMAKE_BOOTSTRAP)
+  cmInstrumentation* instrumentation =
+    this->GetLocalGenerator()->GetCMakeInstance()->GetInstrumentation();
+  if (instrumentation->HasOption(
+        cmInstrumentationQuery::Option::ProcessMetrics)) {
+    // Prevent shell exec optimization from passing accumulated child resource
+    // usage to the final instrumentation wrapper.
+    file << ":\n";
+  }
 #endif
 }
 
@@ -674,8 +687,8 @@ FastbuildExecNodes cmFastbuildTargetGenerator::GenerateCommands(
                execNode.PreBuildDependencies);
     for (auto const& util : ccg.GetUtilities()) {
       auto const& utilTargetName = util.Value.first;
-      LogMessage("Util: " + utilTargetName +
-                 ", cross: " + std::to_string(util.Value.second));
+      LogMessage(cmStrCat("Util: ", utilTargetName,
+                          ", cross: ", std::to_string(util.Value.second)));
       auto* const target = this->Makefile->FindTargetToUse(utilTargetName);
 
       if (target && target->IsImported()) {
@@ -788,14 +801,14 @@ std::string cmFastbuildTargetGenerator::MakeCustomLauncher(
   std::vector<std::string> const& outputs = ccg.GetOutputs();
   for (size_t i = 0; i < outputs.size(); ++i) {
     output =
-      cmStrCat(output,
+      cmStrCat(std::move(output),
                this->LocalGenerator->ConvertToOutputFormat(
                  ccg.GetWorkingDirectory().empty()
                    ? this->LocalGenerator->MaybeRelativeToCurBinDir(outputs[i])
                    : outputs[i],
                  cmOutputConverter::SHELL));
     if (i != outputs.size() - 1) {
-      output = cmStrCat(output, ',');
+      output = cmStrCat(std::move(output), ',');
     }
   }
   vars.Output = output.c_str();

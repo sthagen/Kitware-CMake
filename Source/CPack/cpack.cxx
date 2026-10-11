@@ -8,7 +8,6 @@
 #include <iterator>
 #include <map>
 #include <memory>
-#include <sstream>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -268,7 +267,8 @@ int main(int argc, char const* const* argv)
       std::string const suggestion =
         cmFindClosestCommandLineArgument(arg, arguments);
       if (!suggestion.empty()) {
-        error = cmStrCat(error, ". Did you mean: ", suggestion, '?');
+        error =
+          cmStrCat(std::move(error), ". Did you mean: ", suggestion, '?');
       }
       cmCPack_Log(&log, cmCPackLog::LOG_ERROR, error << '\n');
       parsed = false;
@@ -603,10 +603,10 @@ int main(int argc, char const* const* argv)
                 mf->GetDefinition("CPACK_PACKAGE_VERSION_MINOR");
               cmValue projVersionPatch =
                 mf->GetDefinition("CPACK_PACKAGE_VERSION_PATCH");
-              std::ostringstream ostr;
-              ostr << *projVersionMajor << '.' << *projVersionMinor << '.'
-                   << *projVersionPatch;
-              mf->AddDefinition("CPACK_PACKAGE_VERSION", ostr.str());
+              mf->AddDefinition("CPACK_PACKAGE_VERSION",
+                                cmStrCat(*projVersionMajor, '.',
+                                         *projVersionMinor, '.',
+                                         *projVersionPatch));
             }
 
             int res = cpackGenerator->DoPackage();

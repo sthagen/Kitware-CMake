@@ -163,7 +163,7 @@ void cmNinjaNormalTargetGenerator::WriteLanguagesRules(
     std::set<std::string> languages;
     std::vector<cmSourceFile const*> sourceFiles;
     this->GetGeneratorTarget()->GetObjectSources(sourceFiles, config);
-    if (this->HaveRequiredLanguages(sourceFiles, languages)) {
+    if (this->HaveRequiredLanguages(sourceFiles, config, languages)) {
       for (std::string const& language : languages) {
         this->WriteLanguageRules(language, config);
       }
@@ -175,7 +175,7 @@ void cmNinjaNormalTargetGenerator::WriteLanguagesRules(
     std::set<std::string> languages;
     std::vector<cmSourceFile const*> sourceFiles;
     this->GetGeneratorTarget()->GetCxxModuleSources(sourceFiles, config);
-    if (this->HaveRequiredLanguages(sourceFiles, languages)) {
+    if (this->HaveRequiredLanguages(sourceFiles, config, languages)) {
       for (std::string const& language : languages) {
         this->WriteLanguageRules(language, config);
       }
@@ -219,7 +219,7 @@ std::string cmNinjaNormalTargetGenerator::LanguageLinkerDeviceRule(
   std::string const& config) const
 {
   return cmStrCat(
-    this->TargetLinkLanguage(config), '_',
+    this->DeviceLinkLanguage, '_',
     cmState::GetTargetTypeName(this->GetGeneratorTarget()->GetType()),
     "_DEVICE_LINKER__",
     cmGlobalNinjaGenerator::EncodeRuleName(
@@ -268,7 +268,7 @@ bool cmNinjaNormalTargetGenerator::CheckUseResponseFileForLibraries(
 {
   // Check for an explicit setting one way or the other.
   std::string const responseVar =
-    "CMAKE_" + l + "_USE_RESPONSE_FILE_FOR_LIBRARIES";
+    cmStrCat("CMAKE_", l, "_USE_RESPONSE_FILE_FOR_LIBRARIES");
 
   // If the option is defined, read it's value
   if (cmValue val = this->Makefile->GetDefinition(responseVar)) {
@@ -287,7 +287,7 @@ struct cmNinjaRemoveNoOpCommands
   }
 };
 
-void cmNinjaNormalTargetGenerator::WriteNvidiaDeviceLinkRule(
+void cmNinjaNormalTargetGenerator::WriteDriverDeviceLinkRule(
   bool useResponseFile, std::string const& config)
 {
   cmNinjaRule rule(this->LanguageLinkerDeviceRule(config));
@@ -297,14 +297,14 @@ void cmNinjaNormalTargetGenerator::WriteNvidiaDeviceLinkRule(
     vars.CMTargetType =
       cmState::GetTargetTypeName(this->GetGeneratorTarget()->GetType())
         .c_str();
-    vars.Language = "CUDA";
-    std::string linker =
-      this->GetGeneratorTarget()->GetLinkerTool("CUDA", config);
+    vars.Language = this->DeviceLinkLanguage.c_str();
+    std::string linker = this->GetGeneratorTarget()->GetLinkerTool(
+      this->DeviceLinkLanguage, config);
     vars.Linker = linker.c_str();
 
     // build response file name
-    std::string responseFlag = this->GetMakefile()->GetSafeDefinition(
-      "CMAKE_CUDA_RESPONSE_FILE_DEVICE_LINK_FLAG");
+    std::string responseFlag = this->GetMakefile()->GetSafeDefinition(cmStrCat(
+      "CMAKE_", this->DeviceLinkLanguage, "_RESPONSE_FILE_DEVICE_LINK_FLAG"));
 
     if (!useResponseFile || responseFlag.empty()) {
       vars.Objects = "$in";
@@ -321,7 +321,7 @@ void cmNinjaNormalTargetGenerator::WriteNvidiaDeviceLinkRule(
       }
 
       // add the link command in the file if necessary
-      if (this->CheckUseResponseFileForLibraries("CUDA")) {
+      if (this->CheckUseResponseFileForLibraries(this->DeviceLinkLanguage)) {
         rule.RspContent += " $LINK_LIBRARIES";
         vars.LinkLibraries = "";
       } else {
@@ -362,7 +362,7 @@ void cmNinjaNormalTargetGenerator::WriteNvidiaDeviceLinkRule(
     // Rule for linking library/executable.
     std::vector<std::string> linkCmds = this->ComputeDeviceLinkCmd();
     for (std::string& linkCmd : linkCmds) {
-      linkCmd = cmStrCat(launcher, linkCmd);
+      linkCmd = cmStrCat(launcher, std::move(linkCmd));
       rulePlaceholderExpander->ExpandRuleVariables(this->GetLocalGenerator(),
                                                    linkCmd, vars);
     }
@@ -560,15 +560,11 @@ void cmNinjaNormalTargetGenerator::WriteLinkRule(
     std::string targetVersionMajor;
     std::string targetVersionMinor;
     {
-      std::ostringstream majorStream;
-      std::ostringstream minorStream;
       int major;
       int minor;
       this->GetGeneratorTarget()->GetTargetVersion(major, minor);
-      majorStream << major;
-      minorStream << minor;
-      targetVersionMajor = majorStream.str();
-      targetVersionMinor = minorStream.str();
+      targetVersionMajor = std::to_string(major);
+      targetVersionMinor = std::to_string(minor);
     }
     vars.TargetVersionMajor = targetVersionMajor.c_str();
     vars.TargetVersionMinor = targetVersionMinor.c_str();
@@ -604,7 +600,7 @@ void cmNinjaNormalTargetGenerator::WriteLinkRule(
     // Rule for linking library/executable.
     std::vector<std::string> linkCmds = this->ComputeLinkCmd(config);
     for (std::string& linkCmd : linkCmds) {
-      linkCmd = cmStrCat(launcher, linkCmd);
+      linkCmd = cmStrCat(launcher, std::move(linkCmd));
       rulePlaceholderExpander->ExpandRuleVariables(this->GetLocalGenerator(),
                                                    linkCmd, vars);
     }
@@ -725,12 +721,12 @@ std::vector<std::string> cmNinjaNormalTargetGenerator::ComputeDeviceLinkCmd()
     case cm::TargetType::STATIC_LIBRARY:
     case cm::TargetType::SHARED_LIBRARY:
     case cm::TargetType::MODULE_LIBRARY: {
-      linkCmds.assign(
-        this->GetMakefile()->GetDefinition("CMAKE_CUDA_DEVICE_LINK_LIBRARY"));
+      linkCmds.assign(this->GetMakefile()->GetDefinition(
+        cmStrCat("CMAKE_", this->DeviceLinkLanguage, "_DEVICE_LINK_LIBRARY")));
     } break;
     case cm::TargetType::EXECUTABLE: {
-      linkCmds.assign(this->GetMakefile()->GetDefinition(
-        "CMAKE_CUDA_DEVICE_LINK_EXECUTABLE"));
+      linkCmds.assign(this->GetMakefile()->GetDefinition(cmStrCat(
+        "CMAKE_", this->DeviceLinkLanguage, "_DEVICE_LINK_EXECUTABLE")));
     } break;
     default:
       break;
@@ -775,7 +771,8 @@ std::vector<std::string> cmNinjaNormalTargetGenerator::ComputeLinkCmd(
             this->ConvertToNinjaPath(this->GetGeneratorTarget()->GetFullPath(
               config, cmStateEnums::RuntimeBinaryArtifact,
               /*realname=*/true));
-          cmakeCommand += cmStrCat(" --source=", targetOutputReal);
+          cmakeCommand =
+            cmStrCat(std::move(cmakeCommand), " --source=", targetOutputReal);
           linkCmds.push_back(std::move(cmakeCommand));
         }
       }
@@ -842,22 +839,19 @@ void cmNinjaNormalTargetGenerator::WriteDeviceLinkStatement(
   bool firstForConfig)
 {
   cmGlobalNinjaGenerator* globalGen = this->GetGlobalGenerator();
-  if (!globalGen->GetLanguageEnabled("CUDA")) {
-    return;
-  }
-
   cmGeneratorTarget* genTarget = this->GetGeneratorTarget();
-
-  bool requiresDeviceLinking = requireDeviceLinking(
-    *this->GeneratorTarget, *this->GetLocalGenerator(), config);
-  if (!requiresDeviceLinking) {
+  this->DeviceLinkLanguage =
+    deviceLinkLanguage(*genTarget, *this->GetLocalGenerator(), config);
+  if (this->DeviceLinkLanguage.empty()) {
     return;
   }
+  genTarget->GetLinkInformation(config);
+  cmGeneratorTarget::DeviceLinkSetter deviceLink(*genTarget);
 
   // First and very important step is to make sure while inside this
   // step our link language is set to CUDA
-  std::string const& objExt =
-    this->Makefile->GetSafeDefinition("CMAKE_CUDA_OUTPUT_EXTENSION");
+  std::string const& objExt = this->Makefile->GetSafeDefinition(
+    cmStrCat("CMAKE_", this->DeviceLinkLanguage, "_OUTPUT_EXTENSION"));
 
   std::string targetOutputDir =
     this->GetLocalGenerator()->MaybeRelativeToTopBinDir(
@@ -865,8 +859,8 @@ void cmNinjaNormalTargetGenerator::WriteDeviceLinkStatement(
                globalGen->ConfigDirectory(config), '/'));
   targetOutputDir = globalGen->ExpandCFGIntDir(targetOutputDir, config);
 
-  std::string targetOutputReal =
-    this->ConvertToNinjaPath(targetOutputDir + "cmake_device_link" + objExt);
+  std::string targetOutputReal = this->ConvertToNinjaPath(
+    cmStrCat(targetOutputDir, "cmake_device_link", objExt));
 
   if (firstForConfig) {
     globalGen->GetByproductsForCleanTarget(config).push_back(targetOutputReal);
@@ -880,7 +874,8 @@ void cmNinjaNormalTargetGenerator::WriteDeviceLinkStatement(
     << cmState::GetTargetTypeName(genTarget->GetType()) << " target "
     << this->GetTargetName() << "\n\n";
 
-  if (this->Makefile->GetSafeDefinition("CMAKE_CUDA_COMPILER_ID") == "Clang") {
+  if (this->DeviceLinkLanguage == "CUDA" &&
+      this->Makefile->GetSafeDefinition("CMAKE_CUDA_COMPILER_ID") == "Clang") {
     std::string architecturesStr =
       this->GeneratorTarget->GetSafeProperty("CUDA_ARCHITECTURES");
 
@@ -895,7 +890,7 @@ void cmNinjaNormalTargetGenerator::WriteDeviceLinkStatement(
     this->WriteDeviceLinkStatements(config, cmList{ architecturesStr },
                                     targetOutputReal);
   } else {
-    this->WriteNvidiaDeviceLinkStatement(config, fileConfig, targetOutputDir,
+    this->WriteDriverDeviceLinkStatement(config, fileConfig, targetOutputDir,
                                          targetOutputReal);
   }
 }
@@ -948,8 +943,9 @@ void cmNinjaNormalTargetGenerator::WriteDeviceLinkStatements(
         "--register-link-binaries=", ninjaOutputDir, "/cmake_cuda_register.h");
     }
 
-    fatbinary.Variables["PROFILES"] +=
-      cmStrCat(" -im=profile=sm_", architecture, ",file=", cubin);
+    fatbinary.Variables["PROFILES"] =
+      cmStrCat(std::move(fatbinary.Variables["PROFILES"]), " -im=profile=sm_",
+               architecture, ",file=", cubin);
     fatbinary.ExplicitDeps.emplace_back(cubin);
 
     globalGen->WriteBuild(this->GetCommonFileStream(), dlink);
@@ -985,7 +981,7 @@ void cmNinjaNormalTargetGenerator::WriteDeviceLinkStatements(
   globalGen->WriteBuild(this->GetCommonFileStream(), dcompile);
 }
 
-void cmNinjaNormalTargetGenerator::WriteNvidiaDeviceLinkStatement(
+void cmNinjaNormalTargetGenerator::WriteDriverDeviceLinkStatement(
   std::string const& config, std::string const& fileConfig,
   std::string const& outputDir, std::string const& output)
 {
@@ -1044,7 +1040,8 @@ void cmNinjaNormalTargetGenerator::WriteNvidiaDeviceLinkStatement(
 
   cmNinjaLinkLineDeviceComputer linkLineComputer(
     this->GetLocalGenerator(),
-    this->GetLocalGenerator()->GetStateSnapshot().GetDirectory(), globalGen);
+    this->GetLocalGenerator()->GetStateSnapshot().GetDirectory(), globalGen,
+    this->DeviceLinkLanguage);
   linkLineComputer.SetUseNinjaMulti(globalGen->IsMultiConfig());
 
   localGen.GetDeviceLinkFlags(linkLineComputer, config, vars["LINK_LIBRARIES"],
@@ -1060,7 +1057,8 @@ void cmNinjaNormalTargetGenerator::WriteNvidiaDeviceLinkStatement(
 
   // Compute language specific link flags.
   std::string langFlags;
-  localGen.AddLanguageFlagsForLinking(langFlags, genTarget, "CUDA", config);
+  localGen.AddLanguageFlagsForLinking(langFlags, genTarget,
+                                      this->DeviceLinkLanguage, config);
   vars["LANGUAGE_COMPILE_FLAGS"] = langFlags;
 
   auto const tgtNames = this->TargetNames(config);
@@ -1074,8 +1072,9 @@ void cmNinjaNormalTargetGenerator::WriteNvidiaDeviceLinkStatement(
       std::string install_dir =
         this->GetGeneratorTarget()->GetInstallNameDirForBuildTree(config);
       if (!install_dir.empty()) {
-        vars["INSTALLNAME_DIR"] = localGen.ConvertToOutputFormat(
-          install_dir, cmOutputConverter::SHELL);
+        // The install name is target data embedded in the binary,
+        // not a host path: escape it without converting separators.
+        vars["INSTALLNAME_DIR"] = localGen.EscapeForShell(install_dir, true);
       }
     }
   }
@@ -1132,7 +1131,7 @@ void cmNinjaNormalTargetGenerator::WriteNvidiaDeviceLinkStatement(
   bool usedResponseFile = false;
   globalGen->WriteBuild(this->GetCommonFileStream(), build,
                         commandLineLengthLimit, &usedResponseFile);
-  this->WriteNvidiaDeviceLinkRule(usedResponseFile, config);
+  this->WriteDriverDeviceLinkRule(usedResponseFile, config);
 }
 
 void cmNinjaNormalTargetGenerator::WriteLinkStatement(
@@ -1253,19 +1252,21 @@ void cmNinjaNormalTargetGenerator::WriteLinkStatement(
 
     vars["SWIFT_SOURCES"] = [this, config]() -> std::string {
       std::vector<cmSourceFile const*> sourceFiles;
-      std::stringstream oss;
+      std::string result;
 
       this->GetGeneratorTarget()->GetObjectSources(sourceFiles, config);
       cmLocalGenerator const* LocalGen = this->GetLocalGenerator();
       for (auto const& source : sourceFiles) {
-        std::string const sourcePath = source->GetLanguage() == "Swift"
+        std::string const sourcePath =
+          this->GetGeneratorTarget()->GetSourceFileLanguage(source, config) ==
+            "Swift"
           ? this->GetCompiledSourceNinjaPath(source)
           : this->GetObjectFilePath(source, config);
-        oss << " "
-            << LocalGen->ConvertToOutputFormat(sourcePath,
-                                               cmOutputConverter::SHELL);
+        result = cmStrCat(std::move(result), ' ',
+                          LocalGen->ConvertToOutputFormat(
+                            sourcePath, cmOutputConverter::SHELL));
       }
-      return oss.str();
+      return result;
     }();
 
     // Since we do not perform object builds, compute the
@@ -1280,7 +1281,7 @@ void cmNinjaNormalTargetGenerator::WriteLinkStatement(
     std::vector<cmSourceFile const*> sources;
     gt->GetObjectSources(sources, config);
     for (auto const& source : sources) {
-      if (source->GetLanguage() == "Swift") {
+      if (gt->GetSourceFileLanguage(source, config) == "Swift") {
         linkBuild.Outputs.push_back(
           this->ConvertToNinjaPath(this->GetObjectFilePath(source, config)));
         linkBuild.ExplicitDeps.emplace_back(
@@ -1310,9 +1311,9 @@ void cmNinjaNormalTargetGenerator::WriteLinkStatement(
     // step.
     cmSourceFile const* mainCrateRoot = gt->GetRustMainCrateRoot(config);
     if (!mainCrateRoot) {
-      this->Makefile->IssueMessage(MessageType::FATAL_ERROR,
-                                   "Target " + gt->GetName() +
-                                     " has no main crate root.");
+      this->Makefile->IssueMessage(
+        MessageType::FATAL_ERROR,
+        cmStrCat("Target ", gt->GetName(), " has no main crate root."));
       return;
     }
     std::string mainCrateRootPath =
@@ -1404,8 +1405,8 @@ void cmNinjaNormalTargetGenerator::WriteLinkStatement(
       std::string rspPath =
         cmStrCat(this->GeneratorTarget->GetSupportDirectory(), configDir,
                  "/CXXInterfaceObjects.rsp");
-      vars["LINK_FLAGS"] += cmStrCat(
-        " @",
+      vars["LINK_FLAGS"] = cmStrCat(
+        std::move(vars["LINK_FLAGS"]), " @",
         this->GetLocalGenerator()->ConvertToOutputFormat(
           this->ConvertToNinjaPath(rspPath), cmOutputConverter::SHELL));
       linkBuild.ImplicitDeps.emplace_back(this->ConvertToNinjaPath(rspPath));
@@ -1437,8 +1438,9 @@ void cmNinjaNormalTargetGenerator::WriteLinkStatement(
     if (targetType == cm::TargetType::SHARED_LIBRARY) {
       std::string install_dir = gt->GetInstallNameDirForBuildTree(config);
       if (!install_dir.empty()) {
-        vars["INSTALLNAME_DIR"] = localGen.ConvertToOutputFormat(
-          install_dir, cmOutputConverter::SHELL);
+        // The install name is target data embedded in the binary,
+        // not a host path: escape it without converting separators.
+        vars["INSTALLNAME_DIR"] = localGen.EscapeForShell(install_dir, true);
       }
     }
   }
@@ -1470,7 +1472,8 @@ void cmNinjaNormalTargetGenerator::WriteLinkStatement(
     if (cmValue d = mf->GetDefinition("CMAKE_DEBUG_SYMBOL_SUFFIX")) {
       dbg_suffix = *d;
     }
-    vars["TARGET_PDB"] = components.base + components.suffix + dbg_suffix;
+    vars["TARGET_PDB"] =
+      cmStrCat(components.base, components.suffix, dbg_suffix);
   }
 
   std::string const objPath =

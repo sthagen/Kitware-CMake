@@ -3,7 +3,6 @@
 #include "cmComputeLinkInformation.h"
 
 #include <algorithm>
-#include <sstream>
 #include <utility>
 
 #include <cm/memory>
@@ -1053,11 +1052,9 @@ void cmComputeLinkInformation::AddImplicitLinkInfo()
     this->Target->GetLinkClosure(this->Config);
   for (std::string const& li : lc->Languages) {
 
-    if (li == "CUDA" || li == "HIP") {
+    if (li == "CUDA" || li == "HIP" || li == "SYCL") {
       // These need to go before the other implicit link information
       // as they could require symbols from those other library
-      // Currently restricted as CUDA and HIP are the only languages
-      // we have documented runtime behavior controls for
       this->AddRuntimeLinkLibrary(li);
     }
 
@@ -1093,6 +1090,10 @@ std::string const gcc_s_asneeded = "gcc_s_asneeded";
 
 void cmComputeLinkInformation::AddImplicitLinkInfo(std::string const& lang)
 {
+  std::string const& libraries = this->Makefile->GetSafeDefinition(
+    cmStrCat("CMAKE_", lang, "_IMPLICIT_LINK_LIBRARIES"));
+  std::string const& directories = this->Makefile->GetSafeDefinition(
+    cmStrCat("CMAKE_", lang, "_IMPLICIT_LINK_DIRECTORIES"));
   auto const impliedByLinkerLanguage = [this](std::string const& lib) -> bool {
     if (cm::contains(this->ImplicitLinkLibs, lib)) {
       return true;
@@ -1110,9 +1111,8 @@ void cmComputeLinkInformation::AddImplicitLinkInfo(std::string const& lang)
 
   // Add libraries for this language that are not implied by the
   // linker language.
-  std::string libVar = cmStrCat("CMAKE_", lang, "_IMPLICIT_LINK_LIBRARIES");
-  if (cmValue libs = this->Makefile->GetDefinition(libVar)) {
-    cmList libsList{ *libs };
+  if (!libraries.empty()) {
+    cmList libsList{ libraries };
     for (std::string const& i : libsList) {
       if (!impliedByLinkerLanguage(i)) {
         this->AddItem({ i });
@@ -1122,9 +1122,8 @@ void cmComputeLinkInformation::AddImplicitLinkInfo(std::string const& lang)
 
   // Add linker search paths for this language that are not
   // implied by the linker language.
-  std::string dirVar = cmStrCat("CMAKE_", lang, "_IMPLICIT_LINK_DIRECTORIES");
-  if (cmValue dirs = this->Makefile->GetDefinition(dirVar)) {
-    cmList dirsList{ *dirs };
+  if (!directories.empty()) {
+    cmList dirsList{ directories };
     this->OrderLinkerSearchPath->AddLanguageDirectories(dirsList);
   }
 }
@@ -1897,10 +1896,9 @@ void cmComputeLinkInformation::AddFrameworkItem(LinkEntry const& entry)
     entry.Feature == DEFAULT ? cmGlobalGenerator::FrameworkFormat::Relaxed
                              : cmGlobalGenerator::FrameworkFormat::Extended);
   if (!fwDescriptor) {
-    std::ostringstream e;
-    e << "Could not parse framework path \"" << item << "\" linked by target "
-      << this->Target->GetName() << '.';
-    cmSystemTools::Error(e.str());
+    cmSystemTools::Error(cmStrCat("Could not parse framework path \"", item,
+                                  "\" linked by target ",
+                                  this->Target->GetName(), '.'));
     return;
   }
 
@@ -2272,7 +2270,7 @@ void cmComputeLinkInformation::GetRPath(std::vector<std::string>& runtimeDirs,
           d.erase(0, rootPath.size());
         } else if (cmNonempty(stagePath) && cmHasPrefix(d, *stagePath)) {
           d.erase(0, (*stagePath).size());
-          d = cmStrCat(installPrefix, '/', d);
+          d = cmStrCat(installPrefix, '/', std::move(d));
           cmSystemTools::ConvertToUnixSlashes(d);
         } else if (use_relative_build_rpath) {
           // If expansion of the $ORIGIN token is supported and permitted per
@@ -2281,7 +2279,7 @@ void cmComputeLinkInformation::GetRPath(std::vector<std::string>& runtimeDirs,
               cmSystemTools::IsSubDirectory(d, topBinaryDir)) {
             d = cmSystemTools::RelativePath(targetOutputDir, d);
             if (!d.empty()) {
-              d = cmStrCat(originToken, '/', d);
+              d = cmStrCat(originToken, '/', std::move(d));
             } else {
               d = originToken;
             }
@@ -2304,7 +2302,7 @@ void cmComputeLinkInformation::GetRPath(std::vector<std::string>& runtimeDirs,
             d.erase(0, rootPath.size());
           } else if (cmNonempty(stagePath) && cmHasPrefix(d, *stagePath)) {
             d.erase(0, (*stagePath).size());
-            d = cmStrCat(installPrefix, '/', d);
+            d = cmStrCat(installPrefix, '/', std::move(d));
             cmSystemTools::ConvertToUnixSlashes(d);
           }
           if (emitted.insert(d).second) {

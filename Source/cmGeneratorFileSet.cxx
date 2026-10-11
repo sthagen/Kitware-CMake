@@ -4,7 +4,6 @@
 
 #include <algorithm>
 #include <map>
-#include <sstream>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -158,7 +157,7 @@ std::vector<BT<std::string>> ProcessIncludes(
           MessageType::FATAL_ERROR,
           cmStrCat("File set \"", fileSetName, "\" from the target \"",
                    target->GetName(), "\" contains relative path in its ",
-                   property, ":\n  \"", include, "\""));
+                   property, ":\n  \"", include, '"'));
         return includes;
       }
 
@@ -458,7 +457,8 @@ std::vector<std::string> cmGeneratorFileSet::EvaluateDirectoryEntries(
     cmList dirs{ entry };
     for (std::string dir : dirs) {
       if (!cmSystemTools::FileIsFullPath(dir)) {
-        dir = cmStrCat(context.LG->GetCurrentSourceDirectory(), '/', dir);
+        dir = cmStrCat(context.LG->GetCurrentSourceDirectory(), '/',
+                       std::move(dir));
       }
 
       auto dirCacheResult = dirCache.emplace(dir, DirCacheEntry());
@@ -508,7 +508,8 @@ void cmGeneratorFileSet::EvaluateFileEntry(
   auto files = cge->Evaluate(context, dagChecker, target);
   for (std::string file : cmList{ files }) {
     if (!cmSystemTools::FileIsFullPath(file)) {
-      file = cmStrCat(context.LG->GetCurrentSourceDirectory(), '/', file);
+      file = cmStrCat(context.LG->GetCurrentSourceDirectory(), '/',
+                      std::move(file));
     }
     auto collapsedFile = cmSystemTools::CollapseFullPath(file);
     std::string baseDir;
@@ -522,14 +523,12 @@ void cmGeneratorFileSet::EvaluateFileEntry(
       }
     }
     if (baseDir.empty()) {
-      std::ostringstream e;
-      e << "File:\n  " << file
-        << "\nmust be in one of the file set's base directories:";
-      for (auto const& dir : dirs) {
-        e << "\n  " << dir;
-      }
       context.LG->GetCMakeInstance()->IssueMessage(
-        MessageType::FATAL_ERROR, e.str(), cge->GetBacktrace());
+        MessageType::FATAL_ERROR,
+        cmStrCat("File:\n  ", file,
+                 "\nmust be in one of the file set's base directories:",
+                 cmWrap("\n  ", dirs, "", "")),
+        cge->GetBacktrace());
       return;
     }
 
