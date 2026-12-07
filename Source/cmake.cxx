@@ -12,11 +12,11 @@
 #include <initializer_list>
 #include <iostream>
 #include <iterator>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
 
-#include <cm/memory>
 #include <cm/optional>
 #include <cm/string_view>
 #if defined(_WIN32) && !defined(__CYGWIN__) && !defined(CMAKE_BOOT_MINGW)
@@ -45,6 +45,7 @@
 #include "cmDuration.h"
 #include "cmExternalMakefileProjectGenerator.h"
 #include "cmFileTimeCache.h"
+#include "cmGeneratorExpression.h"
 #include "cmGeneratorTarget.h"
 #include "cmGlobCacheEntry.h" // IWYU pragma: keep
 #include "cmGlobalGenerator.h"
@@ -89,6 +90,7 @@
 #  include "cmInstrumentation.h"
 #  include "cmInstrumentationInterrupt.h"
 #  include "cmInstrumentationQuery.h"
+#  include "cmListFileCoverage.h"
 #  include "cmMakefileProfilingData.h"
 #  include "cmVariableWatch.h"
 #endif
@@ -212,7 +214,7 @@ bool cmakeCheckStampFile(std::string const& stampName)
   // conjunction with cmLocalVisualStudio7Generator to avoid
   // repeatedly re-running CMake when the user rebuilds the entire
   // solution.
-  std::string stampDepends = cmStrCat(stampName, ".depend");
+  std::string stampDepends = cmStrCat(stampName, ".depend"_s);
 #if defined(_WIN32) || defined(__CYGWIN__)
   cmsys::ifstream fin(stampDepends.c_str(), std::ios::in | std::ios::binary);
 #else
@@ -251,7 +253,7 @@ bool cmakeCheckStampFile(std::string const& stampName)
   // The build system is up to date.  The stamp file has been removed
   // by the VS IDE due to a "rebuild" request.  Restore it atomically.
   std::string stampTemp =
-    cmStrCat(stampName, ".tmp", cmSystemTools::RandomNumber());
+    cmStrCat(stampName, ".tmp"_s, cmSystemTools::RandomNumber());
   {
     // TODO: Teach cmGeneratedFileStream to use a random temp file (with
     // multiple tries in unlikely case of conflict) and use that here.
@@ -267,7 +269,7 @@ bool cmakeCheckStampFile(std::string const& stampName)
   }
   cmSystemTools::RemoveFile(stampTemp);
   cmSystemTools::Error(
-    cmStrCat("Cannot restore timestamp \"", stampName, "\": ", err));
+    cmStrCat("Cannot restore timestamp \""_s, stampName, "\": "_s, err));
   return false;
 }
 
@@ -321,12 +323,14 @@ cmDocumentationEntry cmake::CMAKE_STANDARD_OPTIONS_TABLE[15] = {
 
 cmake::cmake(cmState::Role role, cmState::TryCompile isTryCompile)
   : CMakeWorkingDirectory(cmSystemTools::GetLogicalWorkingDirectory())
-  , FileTimeCache(cm::make_unique<cmFileTimeCache>())
+  , FileTimeCache(std::make_unique<cmFileTimeCache>())
+  , GeneratorExpressionParseCache(
+      std::make_unique<cmGeneratorExpressionParseCache>())
 #ifndef CMAKE_BOOTSTRAP
-  , VariableWatch(cm::make_unique<cmVariableWatch>())
+  , VariableWatch(std::make_unique<cmVariableWatch>())
 #endif
-  , State(cm::make_unique<cmState>(role, isTryCompile))
-  , Messenger(cm::make_unique<cmMessenger>())
+  , State(std::make_unique<cmState>(role, isTryCompile))
+  , Messenger(std::make_unique<cmMessenger>())
 {
   this->TraceFile.close();
   this->CurrentSnapshot = this->State->CreateBaseSnapshot();
@@ -633,8 +637,9 @@ bool cmake::SetCacheArgs(std::vector<std::string> const& args)
 #endif
       state->ProcessCacheArg(var, value, type);
     } else {
-      cmSystemTools::Error(cmStrCat("Parse error in command line argument: ",
-                                    entry, "\n Should be: VAR:type=value\n"));
+      cmSystemTools::Error(cmStrCat("Parse error in command line argument: "_s,
+                                    entry,
+                                    "\n Should be: VAR:type=value\n"_s));
       return false;
     }
     return true;
@@ -671,7 +676,7 @@ bool cmake::SetCacheArgs(std::vector<std::string> const& args)
         cmDiagnostics::GetDiagnosticCategory(normalizeCliWarningName(cname));
       if (!category) {
         cmSystemTools::Error(
-          cmStrCat("The warning category \""_s, cname, "\" is not known."));
+          cmStrCat("The warning category \""_s, cname, "\" is not known."_s));
         return false;
       }
     }
@@ -779,7 +784,7 @@ bool cmake::SetCacheArgs(std::vector<std::string> const& args)
         }
         state->SetInInitialCache(true);
         cmSystemTools::Stdout(
-          cmStrCat("loading initial cache file ", value, '\n'));
+          cmStrCat("loading initial cache file "_s, value, '\n'));
         // Resolve script path specified on command line
         // relative to $PWD.
         auto path = cmSystemTools::ToNormalizedPathOnDisk(value);
@@ -876,7 +881,7 @@ void cmake::ReadListFile(std::vector<std::string> const& args,
   // if a generator was not specified use a generic one
   std::unique_ptr<cmGlobalGenerator> gen;
   if (!gg) {
-    gen = cm::make_unique<cmGlobalGenerator>(this);
+    gen = std::make_unique<cmGlobalGenerator>(this);
     gg = gen.get();
   }
 
@@ -894,9 +899,10 @@ void cmake::ReadListFile(std::vector<std::string> const& args,
     }
     if (!cmSystemTools::FileExists(path, true)) {
       cmSystemTools::Error("Not a file: " + path);
+      return;
     }
     if (!mf.ReadListFile(path)) {
-      cmSystemTools::Error("Error processing file: " + path);
+      cmSystemTools::Error("Failed to read file: " + path);
     }
   }
 }
@@ -906,7 +912,7 @@ bool cmake::FindPackage(std::vector<std::string> const& args)
   this->SetHomeDirectory(cmSystemTools::GetLogicalWorkingDirectory());
   this->SetHomeOutputDirectory(cmSystemTools::GetLogicalWorkingDirectory());
 
-  this->SetGlobalGenerator(cm::make_unique<cmGlobalGenerator>(this));
+  this->SetGlobalGenerator(std::make_unique<cmGlobalGenerator>(this));
 
   cmStateSnapshot snapshot = this->GetCurrentSnapshot();
   snapshot.GetDirectory().SetCurrentBinary(
@@ -915,7 +921,8 @@ bool cmake::FindPackage(std::vector<std::string> const& args)
     cmSystemTools::GetLogicalWorkingDirectory());
   // read in the list file to fill the cache
   snapshot.SetDefaultDefinitions();
-  auto mfu = cm::make_unique<cmMakefile>(this->GetGlobalGenerator(), snapshot);
+  auto mfu =
+    std::make_unique<cmMakefile>(this->GetGlobalGenerator(), snapshot);
   cmMakefile* mf = mfu.get();
   this->GlobalGenerator->AddMakefile(std::move(mfu));
 
@@ -1010,8 +1017,8 @@ void cmake::LoadEnvironmentPresets()
         key = varValue;
       } else if (!this->GetIsInTryCompile()) {
         std::string message =
-          cmStrCat("Warning: Environment variable ", name,
-                   " will be ignored, because CMAKE_GENERATOR is not set.");
+          cmStrCat("Warning: Environment variable "_s, name,
+                   " will be ignored, because CMAKE_GENERATOR is not set."_s);
         cmSystemTools::Message(message, "Warning");
       }
     }
@@ -1543,11 +1550,11 @@ void cmake::SetArgs(std::vector<std::string> const& args)
     if (!parsedCorrectly) {
       cmSystemTools::Error("Run 'cmake --help' for all supported options.");
       exit(1);
-    } else if (!matched && cmHasPrefix(arg, '-')) {
-      possibleUnknownArg = arg;
-    } else if (!matched) {
-      bool parsedDirectory = this->SetDirectoriesFromFile(arg);
-      if (!parsedDirectory) {
+    }
+    if (!matched) {
+      if (cmHasPrefix(arg, '-')) {
+        possibleUnknownArg = arg;
+      } else if (!this->SetDirectoriesFromFile(arg)) {
         extraProvidedPath = arg;
       }
     }
@@ -1555,17 +1562,19 @@ void cmake::SetArgs(std::vector<std::string> const& args)
 
   if (!extraProvidedPath.empty() &&
       this->State->GetRole() == cmState::Role::Project) {
-    this->IssueMessage(MessageType::WARNING,
-                       cmStrCat("Ignoring extra path from command line:\n \"",
-                                extraProvidedPath, '"'));
+    this->IssueMessage(
+      MessageType::WARNING,
+      cmStrCat("Ignoring extra path from command line:\n \""_s,
+               extraProvidedPath, '"'));
   }
   if (!possibleUnknownArg.empty() &&
       this->State->GetRole() != cmState::Role::Script) {
-    std::string error = cmStrCat("Unknown argument ", possibleUnknownArg);
+    std::string error = cmStrCat("Unknown argument "_s, possibleUnknownArg);
     std::string const suggestion =
       findClosestOption(possibleUnknownArg, arguments);
     if (!suggestion.empty()) {
-      error = cmStrCat(std::move(error), ". Did you mean: ", suggestion, '?');
+      error =
+        cmStrCat(std::move(error), ". Did you mean: "_s, suggestion, '?');
     }
     cmSystemTools::Error(error);
     cmSystemTools::Error("Run 'cmake --help' for all supported options.");
@@ -1593,10 +1602,10 @@ void cmake::SetArgs(std::vector<std::string> const& args)
     if (profilingFormat == "google-trace"_s) {
       try {
         this->ProfilingOutput =
-          cm::make_unique<cmMakefileProfilingData>(profilingOutput);
+          std::make_unique<cmMakefileProfilingData>(profilingOutput);
       } catch (std::runtime_error& e) {
         cmSystemTools::Error(
-          cmStrCat("Could not start profiling: ", e.what()));
+          cmStrCat("Could not start profiling: "_s, e.what()));
         return;
       }
     } else {
@@ -1723,7 +1732,7 @@ void cmake::SetTraceFile(std::string const& file)
   this->TraceFile.close();
   this->TraceFile.open(file.c_str());
   if (!this->TraceFile) {
-    cmSystemTools::Error(cmStrCat("Error opening trace file ", file, ": ",
+    cmSystemTools::Error(cmStrCat("Error opening trace file "_s, file, ": "_s,
                                   cmSystemTools::GetLastSystemError()));
     return;
   }
@@ -1793,7 +1802,7 @@ bool cmake::SetDirectoriesFromFile(std::string const& arg)
   bool is_empty_directory = false;
   if (cmSystemTools::FileIsDirectory(arg)) {
     std::string path = cmSystemTools::ToNormalizedPathOnDisk(arg);
-    std::string cacheFile = cmStrCat(path, "/CMakeCache.txt");
+    std::string cacheFile = cmStrCat(path, "/CMakeCache.txt"_s);
     std::string listFile = this->GetCMakeListFile(path);
 
     is_empty_directory = true;
@@ -1910,7 +1919,7 @@ int cmake::AddCMakePaths()
     cmSystemTools::Error(
       cmStrCat("Could not find CMAKE_ROOT !!!\n"
                "CMake has most likely not been installed correctly.\n"
-               "Modules directory not found in\n",
+               "Modules directory not found in\n"_s,
                cmSystemTools::GetCMakeRoot()));
     return 0;
   }
@@ -2042,8 +2051,8 @@ bool cmake::CreateAndSetGlobalGenerator(std::string const& name)
                 "supported in CMakePresets.json.";
     }
 
-    cmSystemTools::Error(
-      cmStrCat("Could not create named generator ", name, kdevError, vsError));
+    cmSystemTools::Error(cmStrCat("Could not create named generator "_s, name,
+                                  kdevError, vsError));
     this->PrintGeneratorList();
     return false;
   }
@@ -2063,8 +2072,8 @@ bool cmake::SetArgsFromPreset(cmCMakePresetsConfigureArgs const& args,
                                                 args.PresetsFile);
   if (result != true) {
     std::string errorMsg =
-      cmStrCat("Could not read presets from ", this->GetHomeDirectory(), ":\n",
-               presetsGraph.parseState.GetErrorMessage());
+      cmStrCat("Could not read presets from "_s, this->GetHomeDirectory(),
+               ":\n"_s, presetsGraph.parseState.GetErrorMessage());
     cmSystemTools::Error(errorMsg);
     return false;
   }
@@ -2118,7 +2127,7 @@ bool cmake::SetArgsFromPreset(cmCMakePresetsConfigureArgs const& args,
   using S = cmCMakePresetsGraph::PresetResolveStatus;
   auto resolveError = cmCMakePresetsGraph::FormatPresetError<ConfigurePreset>(
     resolveResult.StatusCode, resolveResult.ErrorPresetName,
-    this->GetHomeDirectory());
+    resolveResult.Suggestion, this->GetHomeDirectory());
   if (resolveError) {
     cmSystemTools::Error(*resolveError);
     if (resolveResult.StatusCode == S::NotFound ||
@@ -2234,10 +2243,11 @@ cmake::CreateConfigurePresetUsabilityCheck() const
   return [generatorNames](cmCMakePresetsGraph::ConfigurePreset const& preset)
            -> cm::optional<std::string> {
     if (preset.Generator.empty() ||
-        generatorNames.count(preset.Generator) != 0) {
+        cm::contains(generatorNames, preset.Generator)) {
       return cm::nullopt;
     }
-    return cmStrCat("generator \"", preset.Generator, "\" is not available");
+    return cmStrCat("generator \""_s, preset.Generator,
+                    "\" is not available"_s);
   };
 }
 
@@ -2260,7 +2270,8 @@ void cmake::SetHomeDirectoryViaCommandLine(std::string const& path)
       this->State->GetRole() == cmState::Role::Project) {
     this->IssueMessage(
       MessageType::WARNING,
-      cmStrCat("Ignoring extra path from command line:\n \"", prev_path, '"'));
+      cmStrCat("Ignoring extra path from command line:\n \""_s, prev_path,
+               '"'));
   }
   this->SetHomeDirectory(path);
 }
@@ -2303,10 +2314,10 @@ std::string cmake::FindCacheFile(std::string const& binaryDir)
 {
   std::string cachePath = binaryDir;
   cmSystemTools::ConvertToUnixSlashes(cachePath);
-  std::string cacheFile = cmStrCat(cachePath, "/CMakeCache.txt");
+  std::string cacheFile = cmStrCat(cachePath, "/CMakeCache.txt"_s);
   if (!cmSystemTools::FileExists(cacheFile)) {
     // search in parent directories for cache
-    std::string cmakeFiles = cmStrCat(cachePath, "/CMakeFiles");
+    std::string cmakeFiles = cmStrCat(cachePath, "/CMakeFiles"_s);
     if (cmSystemTools::FileExists(cmakeFiles)) {
       std::string cachePathFound =
         cmSystemTools::FileExistsInParentDirectories("CMakeCache.txt",
@@ -2367,15 +2378,15 @@ int cmake::DoPreConfigureChecks()
   if (!cmSystemTools::FileExists(srcList)) {
     std::string err;
     if (cmSystemTools::FileIsDirectory(this->GetHomeDirectory())) {
-      err =
-        cmStrCat("The source directory \"", this->GetHomeDirectory(),
-                 "\" does not appear to contain ", this->CMakeListName, ".\n");
+      err = cmStrCat("The source directory \""_s, this->GetHomeDirectory(),
+                     "\" does not appear to contain "_s, this->CMakeListName,
+                     ".\n"_s);
     } else if (cmSystemTools::FileExists(this->GetHomeDirectory())) {
-      err = cmStrCat("The source directory \"", this->GetHomeDirectory(),
-                     "\" is a file, not a directory.\n");
+      err = cmStrCat("The source directory \""_s, this->GetHomeDirectory(),
+                     "\" is a file, not a directory.\n"_s);
     } else {
-      err = cmStrCat("The source directory \"", this->GetHomeDirectory(),
-                     "\" does not exist.\n");
+      err = cmStrCat("The source directory \""_s, this->GetHomeDirectory(),
+                     "\" does not exist.\n"_s);
     }
     err += "Specify --help for usage, or press the help button on the CMake "
            "GUI.";
@@ -2389,10 +2400,10 @@ int cmake::DoPreConfigureChecks()
     std::string cacheStart = cmStrCat(*dir, '/', this->CMakeListName);
     if (!cmSystemTools::SameFile(cacheStart, srcList)) {
       std::string message =
-        cmStrCat("The source \"", srcList, "\" does not match the source \"",
-                 cacheStart,
+        cmStrCat("The source \""_s, srcList,
+                 "\" does not match the source \""_s, cacheStart,
                  "\" used to generate cache.  Re-run cmake with a different "
-                 "source directory.");
+                 "source directory."_s);
       cmSystemTools::Error(message);
       return -2;
     }
@@ -2426,7 +2437,7 @@ int cmake::HandleDeleteCacheVariables(
     SaveCacheEntry save;
     save.key = var.first;
     save.value = var.second;
-    warning = cmStrCat(std::move(warning), save.key, "= ", save.value, '\n');
+    warning = cmStrCat(std::move(warning), save.key, "= "_s, save.value, '\n');
     cmValue existingValue = this->State->GetCacheEntryValue(save.key);
     if (existingValue) {
       save.type = this->State->GetCacheEntryType(save.key);
@@ -2467,7 +2478,8 @@ int cmake::HandleDeleteCacheVariables(
 
   // Toolchain changes trigger a fatal error, but reconfiguring with the new
   // toolchain should fix them.
-  if (vars.count("CMAKE_TOOLCHAIN_FILE") && !this->State->IsReconfiguring()) {
+  if (cm::contains(vars, "CMAKE_TOOLCHAIN_FILE") &&
+      !this->State->IsReconfiguring()) {
     cmSystemTools::ResetErrorOccurredFlag();
     this->State->SetReconfiguring(true);
     return this->Configure();
@@ -2572,10 +2584,27 @@ int cmake::Configure()
   return ret;
 }
 
+void cmake::InvalidateFileSystemCaches()
+{
+  this->ActualCaseCache.clear();
+  if (this->GlobalGenerator) {
+    this->GlobalGenerator->ClearSourceFileExistsCache();
+  }
+}
+
 int cmake::ActualConfigure()
 {
   // Construct right now our path conversion table before it's too late:
   this->CleanupCommandsAndMacros();
+
+  // The file system may have changed since a previous configure in the
+  // same process.
+  this->InvalidateFileSystemCaches();
+
+  // Do not keep the parse trees of a previous configure in the same
+  // process alive.  Compiled expressions still referring to them share
+  // their ownership.
+  this->GeneratorExpressionParseCache->Clear();
 
   cmSystemTools::RemoveADirectory(this->GetHomeOutputDirectory() +
                                   "/CMakeFiles/CMakeScratch");
@@ -2585,10 +2614,10 @@ int cmake::ActualConfigure()
   if (!cmlNameCache.empty() && !this->CMakeListName.empty() &&
       cmlNameCache != this->CMakeListName) {
     std::string message =
-      cmStrCat("CMakeLists filename : \"", this->CMakeListName,
-               "\"\nDoes not match the previous: \"", cmlNameCache,
+      cmStrCat("CMakeLists filename : \""_s, this->CMakeListName,
+               "\"\nDoes not match the previous: \""_s, cmlNameCache,
                "\"\nEither remove the CMakeCache.txt file and CMakeFiles "
-               "directory or choose a different binary directory.");
+               "directory or choose a different binary directory."_s);
     cmSystemTools::Error(message);
     return -2;
   }
@@ -2623,19 +2652,19 @@ int cmake::ActualConfigure()
   // but not before pre-configure checks have passed. This ensures we get
   // errors about inappropriate source/binary directories first.
   auto const redirectsDir =
-    cmStrCat(this->GetHomeOutputDirectory(), "/CMakeFiles/pkgRedirects");
+    cmStrCat(this->GetHomeOutputDirectory(), "/CMakeFiles/pkgRedirects"_s);
   cmSystemTools::RemoveADirectory(redirectsDir);
   if (!cmSystemTools::MakeDirectory(redirectsDir)) {
-    cmSystemTools::Error(
-      cmStrCat("Unable to (re)create the private pkgRedirects directory:\n  ",
-               redirectsDir,
-               "\n"
-               "This may be caused by not having read/write access to "
-               "the build directory.\n"
-               "Try specifying a location with read/write access like:\n"
-               "  cmake -B build\n"
-               "If using a CMake presets file, ensure that preset parameter\n"
-               "'binaryDir' expands to a writable directory.\n"));
+    cmSystemTools::Error(cmStrCat(
+      "Unable to (re)create the private pkgRedirects directory:\n  "_s,
+      redirectsDir,
+      "\n"
+      "This may be caused by not having read/write access to "
+      "the build directory.\n"
+      "Try specifying a location with read/write access like:\n"
+      "  cmake -B build\n"
+      "If using a CMake presets file, ensure that preset parameter\n"
+      "'binaryDir' expands to a writable directory.\n"_s));
     return -1;
   }
   this->AddCacheEntry("CMAKE_FIND_PACKAGE_REDIRECTS_DIR", redirectsDir,
@@ -2671,13 +2700,13 @@ int cmake::ActualConfigure()
   if (genName) {
     if (!this->GlobalGenerator->MatchesGeneratorName(*genName)) {
       std::string message =
-        cmStrCat("Error: generator : ", this->GlobalGenerator->GetName(),
+        cmStrCat("Error: generator : "_s, this->GlobalGenerator->GetName(),
                  "\n"
-                 "Does not match the generator used previously: ",
+                 "Does not match the generator used previously: "_s,
                  *genName,
                  "\n"
                  "Either remove the CMakeCache.txt file and CMakeFiles "
-                 "directory or choose a different binary directory.");
+                 "directory or choose a different binary directory."_s);
       cmSystemTools::Error(message);
       return -2;
     }
@@ -2704,13 +2733,13 @@ int cmake::ActualConfigure()
         this->State->GetInitializedCacheValue("CMAKE_GENERATOR_INSTANCE")) {
     if (this->GeneratorInstanceSet && this->GeneratorInstance != *instance) {
       std::string message =
-        cmStrCat("Error: generator instance: ", this->GeneratorInstance,
+        cmStrCat("Error: generator instance: "_s, this->GeneratorInstance,
                  "\n"
-                 "Does not match the instance used previously: ",
+                 "Does not match the instance used previously: "_s,
                  *instance,
                  "\n"
                  "Either remove the CMakeCache.txt file and CMakeFiles "
-                 "directory or choose a different binary directory.");
+                 "directory or choose a different binary directory."_s);
       cmSystemTools::Error(message);
       return -2;
     }
@@ -2725,13 +2754,13 @@ int cmake::ActualConfigure()
     if (this->GeneratorPlatformSet &&
         this->GeneratorPlatform != *platformName) {
       std::string message =
-        cmStrCat("Error: generator platform: ", this->GeneratorPlatform,
+        cmStrCat("Error: generator platform: "_s, this->GeneratorPlatform,
                  "\n"
-                 "Does not match the platform used previously: ",
+                 "Does not match the platform used previously: "_s,
                  *platformName,
                  "\n"
                  "Either remove the CMakeCache.txt file and CMakeFiles "
-                 "directory or choose a different binary directory.");
+                 "directory or choose a different binary directory."_s);
       cmSystemTools::Error(message);
       return -2;
     }
@@ -2744,13 +2773,13 @@ int cmake::ActualConfigure()
         this->State->GetInitializedCacheValue("CMAKE_GENERATOR_TOOLSET")) {
     if (this->GeneratorToolsetSet && this->GeneratorToolset != *tsName) {
       std::string message =
-        cmStrCat("Error: generator toolset: ", this->GeneratorToolset,
+        cmStrCat("Error: generator toolset: "_s, this->GeneratorToolset,
                  "\n"
-                 "Does not match the toolset used previously: ",
+                 "Does not match the toolset used previously: "_s,
                  *tsName,
                  "\n"
                  "Either remove the CMakeCache.txt file and CMakeFiles "
-                 "directory or choose a different binary directory.");
+                 "directory or choose a different binary directory."_s);
       cmSystemTools::Error(message);
       return -2;
     }
@@ -2825,7 +2854,7 @@ int cmake::ActualConfigure()
 
   if (!this->GetIsInTryCompile()) {
     this->TruncateOutputLog("CMakeConfigureLog.yaml");
-    this->ConfigureLog = cm::make_unique<cmConfigureLog>(
+    this->ConfigureLog = std::make_unique<cmConfigureLog>(
       cmStrCat(this->GetHomeOutputDirectory(), "/CMakeFiles"_s),
       this->FileAPI->GetConfigureLogVersions());
     this->Instrumentation->ClearGeneratedQueries();
@@ -2844,7 +2873,7 @@ int cmake::ActualConfigure()
     return 0;
   };
   int ret = this->Instrumentation->InstrumentCommand(
-    "configure", this->cmdArgs,
+    cmInstrumentation::SnippetType::Configure, this->cmdArgs,
     [doConfigure]() -> cmInstrumentation::CommandResult {
       return { doConfigure(), cm::nullopt, cm::nullopt, cm::nullopt };
     },
@@ -2901,29 +2930,38 @@ int cmake::ActualConfigure()
       launcher = cmStrCat('"', cmSystemTools::GetCTestCommand(),
                           "\" --launch "
                           "--current-build-dir <CMAKE_CURRENT_BINARY_DIR> "
-                          "--object-dir <TARGET_SUPPORT_DIR> ");
+                          "--object-dir <TARGET_SUPPORT_DIR> "_s);
     } else {
       launcher =
-        cmStrCat('"', cmSystemTools::GetCTestCommand(), "\" --instrument ");
+        cmStrCat('"', cmSystemTools::GetCTestCommand(), "\" --instrument "_s);
     }
-    std::string common_args =
-      cmStrCat(" --target-name <TARGET_NAME> --config <CONFIG> --build-dir \"",
-               this->State->GetBinaryDirectory(), "\" ");
+    std::string common_args = cmStrCat(
+      " --target-name <TARGET_NAME> --config <CONFIG> --build-dir \""_s,
+      this->State->GetBinaryDirectory(), "\" "_s);
     this->State->SetGlobalProperty(
       "RULE_LAUNCH_COMPILE",
       cmStrCat(
-        launcher, "--command-type compile", common_args,
-        "--output <OBJECT> --source <SOURCE> --language <LANGUAGE> -- "));
+        launcher, "--command-type "_s,
+        cmInstrumentation::SnippetTypeToString(
+          cmInstrumentation::SnippetType::Compile),
+        common_args,
+        "--output <OBJECT> --source <SOURCE> --language <LANGUAGE> -- "_s));
     this->State->SetGlobalProperty(
       "RULE_LAUNCH_LINK",
       cmStrCat(
-        launcher, "--command-type link", common_args,
-        "--output <TARGET> --config <CONFIG> --language <LANGUAGE> -- "));
+        launcher, "--command-type "_s,
+        cmInstrumentation::SnippetTypeToString(
+          cmInstrumentation::SnippetType::Link),
+        common_args,
+        "--output <TARGET> --config <CONFIG> --language <LANGUAGE> -- "_s));
     this->State->SetGlobalProperty(
       "RULE_LAUNCH_CUSTOM",
       cmStrCat(
-        launcher, "--command-type custom", common_args,
-        "--output-as-file-name \"<OUTPUT_STORE_TO_FILE>\" --role <ROLE> -- "));
+        launcher, "--command-type "_s,
+        cmInstrumentation::SnippetTypeToString(
+          cmInstrumentation::SnippetType::Custom),
+        common_args,
+        "--output-as-file-name \"<OUTPUT_STORE_TO_FILE>\" --role <ROLE> -- "_s));
   }
 #endif
 
@@ -2965,15 +3003,15 @@ std::unique_ptr<cmGlobalGenerator> cmake::EvaluateDefaultGlobalGenerator()
   }
   auto gen = this->CreateGlobalGenerator(found);
   if (!gen) {
-    gen = cm::make_unique<cmGlobalNMakeMakefileGenerator>(this);
+    gen = std::make_unique<cmGlobalNMakeMakefileGenerator>(this);
   }
   return std::unique_ptr<cmGlobalGenerator>(std::move(gen));
 #elif defined(CMAKE_BOOTSTRAP_NINJA)
   return std::unique_ptr<cmGlobalGenerator>(
-    cm::make_unique<cmGlobalNinjaGenerator>(this));
+    std::make_unique<cmGlobalNinjaGenerator>(this));
 #else
   return std::unique_ptr<cmGlobalGenerator>(
-    cm::make_unique<cmGlobalUnixMakefileGenerator3>(this));
+    std::make_unique<cmGlobalUnixMakefileGenerator3>(this));
 #endif
 }
 
@@ -3056,7 +3094,7 @@ void cmake::InitializeFileAPI()
 {
 #ifndef CMAKE_BOOTSTRAP
   if (!this->FileAPI) {
-    this->FileAPI = cm::make_unique<cmFileAPI>(this);
+    this->FileAPI = std::make_unique<cmFileAPI>(this);
   }
 #endif
 }
@@ -3065,7 +3103,7 @@ void cmake::InitializeInstrumentation()
 {
 #ifndef CMAKE_BOOTSTRAP
   if (!this->Instrumentation) {
-    this->Instrumentation = cm::make_unique<cmInstrumentation>(
+    this->Instrumentation = std::make_unique<cmInstrumentation>(
       this->State->GetBinaryDirectory(),
       cmInstrumentation::LoadQueriesAfter::No);
   }
@@ -3094,7 +3132,7 @@ int cmake::HandleDifferentSystemEnvironmentId(std::string envId,
     } else {
       this->IssueMessage(
         MessageType::FATAL_ERROR,
-        cmStrCat("Unsupported ", actionEnvName, " '", actionEnv, '\''));
+        cmStrCat("Unsupported "_s, actionEnvName, " '"_s, actionEnv, '\''));
       return -1;
     }
   }
@@ -3103,20 +3141,20 @@ int cmake::HandleDifferentSystemEnvironmentId(std::string envId,
       break;
     case Action::Warn: {
       std::string msg = cmStrCat(
-        "CMAKE_SYSTEM_ENVIRONMENT_ID: ", envId,
-        "\nDoes not match the previous value: ", cachedId,
+        "CMAKE_SYSTEM_ENVIRONMENT_ID: "_s, envId,
+        "\nDoes not match the previous value: "_s, cachedId,
         "\nThe configure results are probably outdated. Consider running"
         " cmake with --fresh, removing the CMakeCache.txt file and"
         " CMakeFiles directory, or choosing a different binary"
-        " directory.");
+        " directory."_s);
       this->IssueMessage(MessageType::WARNING, msg);
       break;
     }
     case Action::Refresh: {
       std::string msg =
-        cmStrCat("CMAKE_SYSTEM_ENVIRONMENT_ID: ", envId,
-                 "\nDoes not match the previous value: ", cachedId,
-                 "\nThe cache will be refreshed automatically.");
+        cmStrCat("CMAKE_SYSTEM_ENVIRONMENT_ID: "_s, envId,
+                 "\nDoes not match the previous value: "_s, cachedId,
+                 "\nThe cache will be refreshed automatically."_s);
       this->IssueMessage(MessageType::MESSAGE, msg);
       this->DeleteCache(this->GetHomeOutputDirectory());
       if (this->LoadCache() < 0) {
@@ -3242,6 +3280,25 @@ int cmake::Run(std::vector<std::string> const& args, bool noconfigure)
     cmSystemTools::PutEnv("MAKEFLAGS=");
   }
 
+  // After generating fbuild.bff, FastBuild sees rebuild-bff as outdated since
+  // it hasn’t built the target yet. To make it a no-op for future runs, we
+  // trigger a dummy fbuild invocation that creates this marker file and runs
+  // CMake, marking rebuild-bff as up-to-date.  That run only touches a file,
+  // so check for it before PreLoad.cmake, and run no CMake code.
+  std::string const FBuildRestatFile =
+    cmStrCat(this->GetHomeOutputDirectory(), '/', FASTBUILD_RESTAT_FILE);
+  if (!noconfigure && cmSystemTools::FileExists(FBuildRestatFile)) {
+    cmsys::ifstream restat(FBuildRestatFile.c_str(),
+                           std::ios::in | std::ios::binary);
+    std::string const file((std::istreambuf_iterator<char>(restat)),
+                           std::istreambuf_iterator<char>());
+    // On Windows can not delete file if it's still opened.
+    restat.close();
+    cmSystemTools::Touch(file, true);
+    cmSystemTools::RemoveFile(FBuildRestatFile);
+    return 0;
+  }
+
   this->PreLoadCMakeFiles();
 
   if (noconfigure) {
@@ -3253,23 +3310,17 @@ int cmake::Run(std::vector<std::string> const& args, bool noconfigure)
   if (!this->CheckBuildSystem()) {
     return 0;
   }
-  // After generating fbuild.bff, FastBuild sees rebuild-bff as outdated since
-  // it hasn’t built the target yet. To make it a no-op for future runs, we
-  // trigger a dummy fbuild invocation that creates this marker file and runs
-  // CMake, marking rebuild-bff as up-to-date.
-  std::string const FBuildRestatFile =
-    cmStrCat(this->GetHomeOutputDirectory(), '/', FASTBUILD_RESTAT_FILE);
-  if (cmSystemTools::FileExists(FBuildRestatFile)) {
-    cmsys::ifstream restat(FBuildRestatFile.c_str(),
-                           std::ios::in | std::ios::binary);
-    std::string const file((std::istreambuf_iterator<char>(restat)),
-                           std::istreambuf_iterator<char>());
-    // On Windows can not delete file if it's still opened.
-    restat.close();
-    cmSystemTools::Touch(file, true);
-    cmSystemTools::RemoveFile(FBuildRestatFile);
-    return 0;
+
+#if !defined(CMAKE_BOOTSTRAP)
+  // A --check-build-system run records coverage only if it re-runs.
+  if (!this->CheckBuildSystemArgument.empty()) {
+    std::string error;
+    if (!cmListFileCoverage::Start(error)) {
+      cmSystemTools::Error(error);
+      return -1;
+    }
   }
+#endif
 
 #ifdef CMake_ENABLE_DEBUGGER
   if (!this->StartDebuggerIfEnabled()) {
@@ -3302,7 +3353,7 @@ int cmake::Run(std::vector<std::string> const& args, bool noconfigure)
                            "Build files cannot be regenerated correctly.");
     return ret;
   }
-  std::string message = cmStrCat("Build files have been written to: ",
+  std::string message = cmStrCat("Build files have been written to: "_s,
                                  this->GetHomeOutputDirectory());
   this->UpdateProgress(message, -1);
   return ret;
@@ -3330,7 +3381,7 @@ int cmake::Generate()
   };
 
   int ret = this->Instrumentation->InstrumentCommand(
-    "generate", this->cmdArgs,
+    cmInstrumentation::SnippetType::Generate, this->cmdArgs,
     [doGenerate]() -> cmInstrumentation::CommandResult {
       return { doGenerate(), cm::nullopt, cm::nullopt, cm::nullopt };
     });
@@ -3343,6 +3394,9 @@ int cmake::Generate()
   }
   this->GlobalGenerator->Generate();
 #endif
+  // Do not keep the parse trees alive after generation, e.g. while
+  // cmake-gui waits for the next configure.
+  this->GeneratorExpressionParseCache->Clear();
   auto endTime = std::chrono::steady_clock::now();
   {
     auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(endTime -
@@ -3515,7 +3569,7 @@ int cmake::LoadCache()
   if (!this->LoadCache(this->GetHomeOutputDirectory())) {
     // if it does exist, but isn't readable then warn the user
     std::string cacheFile =
-      cmStrCat(this->GetHomeOutputDirectory(), "/CMakeCache.txt");
+      cmStrCat(this->GetHomeOutputDirectory(), "/CMakeCache.txt"_s);
     if (cmSystemTools::FileExists(cacheFile)) {
       cmSystemTools::Error(
         "There is a CMakeCache.txt file for the current binary tree but "
@@ -3662,8 +3716,8 @@ int cmake::CheckBuildSystem()
   // If the file provided does not exist, we have to rerun.
   if (!cmSystemTools::FileExists(this->CheckBuildSystemArgument)) {
     if (verbose) {
-      std::string msg = cmStrCat(
-        "Re-run cmake missing file: ", this->CheckBuildSystemArgument, '\n');
+      std::string msg = cmStrCat("Re-run cmake missing file: "_s,
+                                 this->CheckBuildSystemArgument, '\n');
       cmSystemTools::Stdout(msg);
     }
     return 1;
@@ -3679,8 +3733,8 @@ int cmake::CheckBuildSystem()
   if (!mf.ReadListFile(this->CheckBuildSystemArgument) ||
       cmSystemTools::GetErrorOccurredFlag()) {
     if (verbose) {
-      std::string msg = cmStrCat(
-        "Re-run cmake error reading : ", this->CheckBuildSystemArgument, '\n');
+      std::string msg = cmStrCat("Re-run cmake error reading : "_s,
+                                 this->CheckBuildSystemArgument, '\n');
       cmSystemTools::Stdout(msg);
     }
     // There was an error reading the file.  Just rerun.
@@ -3711,7 +3765,7 @@ int cmake::CheckBuildSystem()
     if (!cmSystemTools::PathExists(p)) {
       if (verbose) {
         cmSystemTools::Stdout(
-          cmStrCat("Re-run cmake, missing byproduct: ", p, '\n'));
+          cmStrCat("Re-run cmake, missing byproduct: "_s, p, '\n'));
       }
       return 1;
     }
@@ -3774,8 +3828,8 @@ int cmake::CheckBuildSystem()
     if (!this->FileTimeCache->Compare(out_oldest, dep_newest, &result) ||
         result < 0) {
       if (verbose) {
-        std::string msg = cmStrCat("Re-run cmake file: ", out_oldest,
-                                   " older than: ", dep_newest, '\n');
+        std::string msg = cmStrCat("Re-run cmake file: "_s, out_oldest,
+                                   " older than: "_s, dep_newest, '\n');
         cmSystemTools::Stdout(msg);
       }
       return 1;
@@ -3816,9 +3870,9 @@ void cmake::GenerateGraphViz(std::string const& fileName) const
   cmGraphVizWriter gvWriter(fileName, this->GetGlobalGenerator());
 
   std::string settingsFile =
-    cmStrCat(this->GetHomeOutputDirectory(), "/CMakeGraphVizOptions.cmake");
+    cmStrCat(this->GetHomeOutputDirectory(), "/CMakeGraphVizOptions.cmake"_s);
   std::string fallbackSettingsFile =
-    cmStrCat(this->GetHomeDirectory(), "/CMakeGraphVizOptions.cmake");
+    cmStrCat(this->GetHomeDirectory(), "/CMakeGraphVizOptions.cmake"_s);
 
   gvWriter.ReadSettings(settingsFile, fallbackSettingsFile);
 
@@ -3922,9 +3976,9 @@ int cmake::GetSystemInformation(std::vector<std::string>& args)
   // we have to find the module directory, so we can copy the files
   this->AddCMakePaths();
   std::string modulesPath =
-    cmStrCat(cmSystemTools::GetCMakeRoot(), "/Modules");
-  std::string inFile = cmStrCat(modulesPath, "/SystemInformation.cmake");
-  std::string outFile = cmStrCat(destPath, "/CMakeLists.txt");
+    cmStrCat(cmSystemTools::GetCMakeRoot(), "/Modules"_s);
+  std::string inFile = cmStrCat(modulesPath, "/SystemInformation.cmake"_s);
+  std::string outFile = cmStrCat(destPath, "/CMakeLists.txt"_s);
 
   // Copy file
   if (!cmsys::SystemTools::CopyFileAlways(inFile, outFile)) {
@@ -3935,7 +3989,7 @@ int cmake::GetSystemInformation(std::vector<std::string>& args)
 
   // do we write to a file or to stdout?
   if (resultFile.empty()) {
-    resultFile = cmStrCat(cwd, "/__cmake_systeminformation/results.txt");
+    resultFile = cmStrCat(cwd, "/__cmake_systeminformation/results.txt"_s);
   }
 
   {
@@ -4040,8 +4094,8 @@ int cmake::Build(cmBuildArgs buildArgs, std::vector<std::string> targets,
                                                   presetsArgs.PresetsFile);
     if (result != true) {
       cmSystemTools::Error(
-        cmStrCat("Could not read presets from ", this->GetHomeDirectory(),
-                 ":\n", settingsFile.parseState.GetErrorMessage()));
+        cmStrCat("Could not read presets from "_s, this->GetHomeDirectory(),
+                 ":\n"_s, settingsFile.parseState.GetErrorMessage()));
       return 1;
     }
 
@@ -4058,7 +4112,7 @@ int cmake::Build(cmBuildArgs buildArgs, std::vector<std::string> targets,
     auto resolveError =
       cmCMakePresetsGraph::FormatPresetError<cmCMakePresetsGraph::BuildPreset>(
         resolveResult.StatusCode, resolveResult.ErrorPresetName,
-        this->GetHomeDirectory());
+        resolveResult.Suggestion, this->GetHomeDirectory());
     if (resolveError) {
       cmSystemTools::Error(*resolveError);
       settingsFile.PrintBuildPresetList();
@@ -4069,16 +4123,16 @@ int cmake::Build(cmBuildArgs buildArgs, std::vector<std::string> targets,
     auto configurePresetPair =
       settingsFile.ConfigurePresets.find(expandedPreset->ConfigurePreset);
     if (configurePresetPair == settingsFile.ConfigurePresets.end()) {
-      cmSystemTools::Error(cmStrCat("No such configure preset in ",
-                                    this->GetHomeDirectory(), ": \"",
+      cmSystemTools::Error(cmStrCat("No such configure preset in "_s,
+                                    this->GetHomeDirectory(), ": \""_s,
                                     expandedPreset->ConfigurePreset, '"'));
       this->PrintPresetList(settingsFile);
       return 1;
     }
 
     if (configurePresetPair->second.Unexpanded.Hidden) {
-      cmSystemTools::Error(cmStrCat("Cannot use hidden configure preset in ",
-                                    this->GetHomeDirectory(), ": \"",
+      cmSystemTools::Error(cmStrCat("Cannot use hidden configure preset in "_s,
+                                    this->GetHomeDirectory(), ": \""_s,
                                     expandedPreset->ConfigurePreset, '"'));
       this->PrintPresetList(settingsFile);
       return 1;
@@ -4086,9 +4140,9 @@ int cmake::Build(cmBuildArgs buildArgs, std::vector<std::string> targets,
 
     auto const& expandedConfigurePreset = configurePresetPair->second.Expanded;
     if (!expandedConfigurePreset) {
-      cmSystemTools::Error(cmStrCat("Could not evaluate configure preset \"",
+      cmSystemTools::Error(cmStrCat("Could not evaluate configure preset \""_s,
                                     expandedPreset->ConfigurePreset,
-                                    "\": Invalid macro expansion"));
+                                    "\": Invalid macro expansion"_s));
       return 1;
     }
 
@@ -4209,7 +4263,7 @@ int cmake::Build(cmBuildArgs buildArgs, std::vector<std::string> targets,
   // itself, there is the risk of building an out-of-date solution file due
   // to limitations of the underlying build system.
   std::string const stampList =
-    cmStrCat(cachePath, "/CMakeFiles/",
+    cmStrCat(cachePath, "/CMakeFiles/"_s,
              cmGlobalVisualStudioVersionedGenerator::GetGenerateStampList());
 
   // Note that the stampList file only exists for VS generators.
@@ -4236,7 +4290,7 @@ int cmake::Build(cmBuildArgs buildArgs, std::vector<std::string> targets,
                              "Build files cannot be regenerated correctly.");
       return ret;
     }
-    std::string message = cmStrCat("Build files have been written to: ",
+    std::string message = cmStrCat("Build files have been written to: "_s,
                                    this->GetHomeOutputDirectory());
     this->UpdateProgress(message, -1);
   }
@@ -4269,9 +4323,6 @@ int cmake::Build(cmBuildArgs buildArgs, std::vector<std::string> targets,
   };
 
 #if !defined(CMAKE_BOOTSTRAP)
-  // Block the instrumentation build daemon from spawning during this build.
-  // This lock will be released when the process exits at the end of the build.
-  instrumentation.LockBuildDaemon();
   // Run the build under an interrupt handler so that a user interrupt (e.g.
   // Ctrl+C) still writes the overall `cmakeBuild` snippet before we exit.
   cmInstrumentationInterrupt::InterruptOutcome buildOutcome =
@@ -4279,7 +4330,7 @@ int cmake::Build(cmBuildArgs buildArgs, std::vector<std::string> targets,
       instrumentation.HasQuery(),
       [&instrumentation, &args, &doBuild]() -> int {
         return instrumentation.InstrumentCommand(
-          "cmakeBuild", args,
+          cmInstrumentation::SnippetType::CMakeBuild, args,
           [&doBuild]() -> cmInstrumentation::CommandResult {
             return { doBuild(), cm::nullopt, cm::nullopt, cm::nullopt };
           });
@@ -4354,7 +4405,7 @@ namespace {
 std::string WorkflowStepLabel(cm::static_string_view type,
                               std::string const& name)
 {
-  return cmStrCat("of type \"", type, "\" named \"", name, '"');
+  return cmStrCat("of type \""_s, type, "\" named \""_s, name, '"');
 }
 }
 
@@ -4367,29 +4418,29 @@ T const* cmake::FindPresetForWorkflow(
   std::string const stepLabel = WorkflowStepLabel(type, step.PresetName);
   auto it = presets.find(step.PresetName);
   if (it == presets.end()) {
-    cmSystemTools::Error(cmStrCat("No such preset for workflow step ",
-                                  stepLabel, " in ",
+    cmSystemTools::Error(cmStrCat("No such preset for workflow step "_s,
+                                  stepLabel, " in "_s,
                                   this->GetHomeDirectory()));
     return nullptr;
   }
 
   if (it->second.Unexpanded.Hidden) {
     cmSystemTools::Error(
-      cmStrCat("Cannot use hidden preset for workflow step ", stepLabel,
-               " in ", this->GetHomeDirectory()));
+      cmStrCat("Cannot use hidden preset for workflow step "_s, stepLabel,
+               " in "_s, this->GetHomeDirectory()));
     return nullptr;
   }
 
   if (!it->second.Expanded) {
-    cmSystemTools::Error(cmStrCat("Could not evaluate workflow step ",
-                                  stepLabel, ": Invalid macro expansion"));
+    cmSystemTools::Error(cmStrCat("Could not evaluate workflow step "_s,
+                                  stepLabel, ": Invalid macro expansion"_s));
     return nullptr;
   }
 
   if (!it->second.Expanded->ConditionResult) {
     cmSystemTools::Error(
-      cmStrCat("Cannot use disabled preset for workflow step ", stepLabel,
-               " in ", this->GetHomeDirectory()));
+      cmStrCat("Cannot use disabled preset for workflow step "_s, stepLabel,
+               " in "_s, this->GetHomeDirectory()));
     return nullptr;
   }
 
@@ -4426,8 +4477,8 @@ int cmake::Workflow(cmCMakePresetsWorkflowArgs const& args)
   auto result = settingsFile.ReadProjectPresets(this->GetHomeDirectory(),
                                                 args.PresetsFile);
   if (result != true) {
-    cmSystemTools::Error(cmStrCat("Could not read presets from ",
-                                  this->GetHomeDirectory(), ":\n",
+    cmSystemTools::Error(cmStrCat("Could not read presets from "_s,
+                                  this->GetHomeDirectory(), ":\n"_s,
                                   settingsFile.parseState.GetErrorMessage()));
     return 1;
   }
@@ -4439,39 +4490,18 @@ int cmake::Workflow(cmCMakePresetsWorkflowArgs const& args)
     return 0;
   }
 
-  auto presetPair = settingsFile.WorkflowPresets.find(args.PresetName);
-  if (presetPair == settingsFile.WorkflowPresets.end()) {
-    cmSystemTools::Error(cmStrCat("No such workflow preset in ",
-                                  this->GetHomeDirectory(), ": \"",
-                                  args.PresetName, '"'));
+  auto resolveResult =
+    settingsFile.ResolvePreset(args.PresetName, settingsFile.WorkflowPresets);
+  auto resolveError = cmCMakePresetsGraph::FormatPresetError<
+    cmCMakePresetsGraph::WorkflowPreset>(
+    resolveResult.StatusCode, resolveResult.ErrorPresetName,
+    resolveResult.Suggestion, this->GetHomeDirectory());
+  if (resolveError) {
+    cmSystemTools::Error(*resolveError);
     settingsFile.PrintWorkflowPresetList();
     return 1;
   }
-
-  if (presetPair->second.Unexpanded.Hidden) {
-    cmSystemTools::Error(cmStrCat("Cannot use hidden workflow preset in ",
-                                  this->GetHomeDirectory(), ": \"",
-                                  args.PresetName, '"'));
-    settingsFile.PrintWorkflowPresetList();
-    return 1;
-  }
-
-  auto const& expandedPreset = presetPair->second.Expanded;
-  if (!expandedPreset) {
-    cmSystemTools::Error(cmStrCat("Could not evaluate workflow preset \"",
-                                  args.PresetName,
-                                  "\": Invalid macro expansion"));
-    settingsFile.PrintWorkflowPresetList();
-    return 1;
-  }
-
-  if (!expandedPreset->ConditionResult) {
-    cmSystemTools::Error(cmStrCat("Cannot use disabled workflow preset in ",
-                                  this->GetHomeDirectory(), ": \"",
-                                  args.PresetName, '"'));
-    settingsFile.PrintWorkflowPresetList();
-    return 1;
-  }
+  auto const* expandedPreset = resolveResult.Preset;
 
   struct CalculatedStep
   {
@@ -4570,16 +4600,16 @@ int cmake::Workflow(cmCMakePresetsWorkflowArgs const& args)
     cmUVProcessChain::Status const status = step.Action();
     if (status.ExitStatus != 0) {
       cmSystemTools::Error(
-        cmStrCat("Workflow step ", WorkflowStepLabel(step.Type, step.Name),
-                 " failed with exit code ", status.ExitStatus));
+        cmStrCat("Workflow step "_s, WorkflowStepLabel(step.Type, step.Name),
+                 " failed with exit code "_s, status.ExitStatus));
       exitStatus = static_cast<int>(status.ExitStatus);
       break;
     }
     auto const codeReasonPair = status.GetException();
     if (codeReasonPair.first != cmUVProcessChain::ExceptionCode::None) {
       cmSystemTools::Error(
-        cmStrCat("Workflow step ", WorkflowStepLabel(step.Type, step.Name),
-                 " command ended abnormally: ", codeReasonPair.second));
+        cmStrCat("Workflow step "_s, WorkflowStepLabel(step.Type, step.Name),
+                 " command ended abnormally: "_s, codeReasonPair.second));
       exitStatus =
         status.SpawnResult != 0 ? status.SpawnResult : status.TermSignal;
       break;
@@ -4626,7 +4656,7 @@ void cmake::RunCheckForUnusedVariables()
     for (auto const& it : this->UsedCliVariables) {
       if (!it.second) {
         haveUnused = true;
-        msg = cmStrCat(std::move(msg), "\n  ", it.first);
+        msg = cmStrCat(std::move(msg), "\n  "_s, it.first);
       }
     }
     if (haveUnused) {
@@ -4663,12 +4693,12 @@ void cmake::SetDebugFindOutputVars(std::string const& args)
 
 bool cmake::GetDebugFindOutput(std::string const& var) const
 {
-  return this->DebugFindVars.count(var);
+  return cm::contains(this->DebugFindVars, var);
 }
 
 bool cmake::GetDebugFindPkgOutput(std::string const& pkg) const
 {
-  return this->DebugFindPkgs.count(pkg);
+  return cm::contains(this->DebugFindPkgs, pkg);
 }
 
 void cmake::SetCMakeListName(std::string const& name)
@@ -4685,7 +4715,7 @@ std::string cmake::GetCMakeListFile(std::string const& dir) const
     listFile = cmStrCat(dir, slash, this->CMakeListName);
   }
   if (listFile.empty() || !cmSystemTools::FileExists(listFile, true)) {
-    listFile = cmStrCat(dir, slash, "CMakeLists.txt");
+    listFile = cmStrCat(dir, slash, "CMakeLists.txt"_s);
   }
   return listFile;
 }

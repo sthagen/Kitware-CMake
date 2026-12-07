@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <locale>
 
+#include <cmext/string_view>
+
 #include "cmStringAlgorithms.h"
 #include "cmSystemTools.h"
 
@@ -52,6 +54,9 @@ cmGeneratedFileStream::cmGeneratedFileStream(std::string const& name,
 
 cmGeneratedFileStream::~cmGeneratedFileStream()
 {
+  // Finish writing to ensure all errors are captured.
+  this->flush();
+
   // This is the first destructor called.  Check the status of the
   // stream and give the information to the private base.  Next the
   // stream will be destroyed which will close the temporary file.
@@ -85,6 +90,9 @@ cmGeneratedFileStream& cmGeneratedFileStream::Open(std::string const& name,
 
 bool cmGeneratedFileStream::Close()
 {
+  // Finish writing to ensure all errors are captured.
+  this->flush();
+
   // Save whether the temporary output file is valid before closing.
   this->Okay = !this->fail();
 
@@ -93,6 +101,31 @@ bool cmGeneratedFileStream::Close()
 
   // Remove the temporary file (possibly by renaming to the real file).
   return this->cmGeneratedFileStreamBase::Close();
+}
+
+bool cmGeneratedFileStream::WriteIfDifferent(std::string const& name,
+                                             cm::string_view content,
+                                             bool quiet, bool* written)
+{
+  if (written) {
+    *written = false;
+  }
+  if (cmSystemTools::FileHasContent(name, content)) {
+    return true;
+  }
+  cmGeneratedFileStream fout;
+  fout.Open(name, quiet, true);
+  if (!fout) {
+    return false;
+  }
+  fout.write(content.data(), static_cast<std::streamsize>(content.size()));
+  if (!fout.Close()) {
+    return false;
+  }
+  if (written) {
+    *written = true;
+  }
+  return true;
 }
 
 void cmGeneratedFileStream::SetCopyIfDifferent(bool copy_if_different)
@@ -167,7 +200,7 @@ bool cmGeneratedFileStreamBase::Close()
     // The destination is to be replaced.  Rename the temporary to the
     // destination atomically.
     if (this->Compress) {
-      std::string gzname = cmStrCat(this->TempName, ".temp.gz");
+      std::string gzname = cmStrCat(this->TempName, ".temp.gz"_s);
       if (this->CompressFile(this->TempName, gzname)) {
         this->RenameFile(gzname, resname);
       }

@@ -6,6 +6,7 @@
 
 #include <cm/optional>
 #include <cm/string_view>
+#include <cmext/algorithm>
 #include <cmext/string_view>
 
 #include "cmGenExContext.h"
@@ -45,7 +46,7 @@ cmGeneratorExpressionDAGChecker::cmGeneratorExpressionDAGChecker(
     auto it = top->Seen.find(this->Target);
     if (it != top->Seen.end()) {
       std::set<std::string> const& propSet = it->second;
-      if (propSet.find(this->Property) != propSet.end()) {
+      if (cm::contains(propSet, this->Property)) {
         this->CheckResult = ALREADY_SEEN;
         return;
       }
@@ -78,11 +79,11 @@ void cmGeneratorExpressionDAGChecker::ReportError(cm::GenEx::Evaluation* eval,
     eval->Context.LG->GetCMakeInstance()->IssueMessage(
       MessageType::FATAL_ERROR,
       cmStrCat("Error evaluating generator expression:\n"
-               "  ",
+               "  "_s,
                expr,
                "\n"
-               "Self reference on target \"",
-               eval->HeadTarget->GetName(), "\".\n"),
+               "Self reference on target \""_s,
+               eval->HeadTarget->GetName(), "\".\n"_s),
       parent->Backtrace);
     return;
   }
@@ -91,10 +92,10 @@ void cmGeneratorExpressionDAGChecker::ReportError(cm::GenEx::Evaluation* eval,
     eval->Context.LG->GetCMakeInstance()->IssueMessage(
       MessageType::FATAL_ERROR,
       cmStrCat("Error evaluating generator expression:\n"
-               "  ",
+               "  "_s,
                expr,
                "\n"
-               "Dependency loop found."),
+               "Dependency loop found."_s),
       eval->Backtrace);
   }
 
@@ -102,7 +103,7 @@ void cmGeneratorExpressionDAGChecker::ReportError(cm::GenEx::Evaluation* eval,
   while (parent) {
     eval->Context.LG->GetCMakeInstance()->IssueMessage(
       MessageType::FATAL_ERROR,
-      cmStrCat("Loop step ", loopStep, "\n  ",
+      cmStrCat("Loop step "_s, loopStep, "\n  "_s,
                parent->Content ? parent->Content->GetOriginalExpression()
                                : expr,
                '\n'),

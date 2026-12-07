@@ -2,10 +2,11 @@
    file LICENSE.rst or https://cmake.org/licensing for details.  */
 #include "cmQTWrapUICommand.h"
 
+#include <memory>
 #include <utility>
 
-#include <cm/memory>
 #include <cm/string_view>
+#include <cmext/string_view>
 
 #include "cmCustomCommand.h"
 #include "cmCustomCommandLines.h"
@@ -45,11 +46,11 @@ bool cmQTWrapUICommand(std::vector<std::string> const& args,
       std::string srcName =
         cmSystemTools::GetFilenameWithoutLastExtension(arg);
       std::string hName =
-        cmStrCat(mf.GetCurrentBinaryDirectory(), '/', srcName, ".h");
+        cmStrCat(mf.GetCurrentBinaryDirectory(), '/', srcName, ".h"_s);
       std::string cxxName =
-        cmStrCat(mf.GetCurrentBinaryDirectory(), '/', srcName, ".cxx");
+        cmStrCat(mf.GetCurrentBinaryDirectory(), '/', srcName, ".cxx"_s);
       std::string mocName =
-        cmStrCat(mf.GetCurrentBinaryDirectory(), "/moc_", srcName, ".cxx");
+        cmStrCat(mf.GetCurrentBinaryDirectory(), "/moc_"_s, srcName, ".cxx"_s);
 
       // Compute the name of the ui file from which to generate others.
       std::string uiName;
@@ -89,14 +90,14 @@ bool cmQTWrapUICommand(std::vector<std::string> const& args,
 
       std::vector<std::string> depends;
       depends.push_back(uiName);
-      auto cc = cm::make_unique<cmCustomCommand>();
+      auto cc = std::make_unique<cmCustomCommand>();
       cc->SetOutputs(hName);
       cc->SetDepends(depends);
       cc->SetCommandLines(hCommandLines);
       mf.AddCustomCommandToOutput(std::move(cc));
 
       depends.push_back(hName);
-      cc = cm::make_unique<cmCustomCommand>();
+      cc = std::make_unique<cmCustomCommand>();
       cc->SetOutputs(cxxName);
       cc->SetDepends(depends);
       cc->SetCommandLines(cxxCommandLines);
@@ -104,7 +105,7 @@ bool cmQTWrapUICommand(std::vector<std::string> const& args,
 
       depends.clear();
       depends.push_back(hName);
-      cc = cm::make_unique<cmCustomCommand>();
+      cc = std::make_unique<cmCustomCommand>();
       cc->SetOutputs(mocName);
       cc->SetDepends(depends);
       cc->SetCommandLines(mocCommandLines);

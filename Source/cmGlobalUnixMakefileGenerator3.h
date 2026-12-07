@@ -201,8 +201,13 @@ public:
 
   bool IsIPOSupported() const override { return true; }
 
+  bool IsInstallPrepComponentRepresentable(
+    std::string const& component) const override;
+
   bool SupportsShortObjectNames() const override;
   void ComputeTargetObjectDirectory(cmGeneratorTarget* gt) const override;
+
+  std::string const& GetMakefileShell() const { return this->MakefileShell; }
 
   std::string IncludeDirective;
   std::string LineContinueDirective;
@@ -230,12 +235,14 @@ protected:
   void AppendGlobalTargetDepends(std::vector<std::string>& depends,
                                  cmGeneratorTarget* target);
 
+  void AppendGlobalTargetCompileDepends(std::vector<std::string>& depends,
+                                        cmGeneratorTarget* target);
+
   void AppendCodegenTargetDepends(std::vector<std::string>& depends,
                                   cmGeneratorTarget* target);
 
-  // Compute the "test_prep/<name>" build targets requested via the
-  // CMAKE_TEST_BUILD_DEPENDS variable.  Each test's dependencies are
-  // resolved to the build-system targets that produce them so that the
+  // Compute the "test_prep/<name>" build targets.  Each test's dependencies
+  // are resolved to the build-system targets that produce them so that the
   // recursive Makefile graph can build them.
   void ComputeTestPrepTargets();
 
@@ -247,6 +254,20 @@ protected:
   // Write the top-level "test_prep/<name>" convenience rules that forward
   // into CMakeFiles/Makefile2.
   void WriteTestPrepConvenienceRules(std::ostream& ruleFileStream);
+
+  // Compute the "install_prep/<component>" build targets. Each installation
+  // component's dependencies are resolved to the build-system targets that
+  // produce them so that the recursive Makefile graph can build them.
+  void ComputeInstallPrepTargets();
+
+  // Write the internal "install_prep/<component>" and "install_prep/all" rules
+  // into CMakeFiles/Makefile2.
+  void WriteInstallPrepRules(std::ostream& makefileStream,
+                             cmLocalUnixMakefileGenerator3& rootLG);
+
+  // Write the top-level "install_prep/<component>" convenience rules that
+  // forward into CMakeFiles/Makefile2.
+  void WriteInstallPrepConvenienceRules(std::ostream& ruleFileStream);
 
   // Target name hooks for superclass.
   char const* GetAllTargetName() const override { return "all"; }
@@ -316,17 +337,8 @@ protected:
 private:
   char const* GetBuildIgnoreErrorsFlag() const override { return "-i"; }
 
-  // Probe the make tool (once, memoized) for whether it is GNU Make 4.0 or
-  // newer and thus supports grouped output via --output-sync.
-  bool MakeSupportsOutputSync(std::string const& makeProgram);
-
-  enum class OutputSyncSupport
-  {
-    Unknown,
-    Yes,
-    No
-  };
-  OutputSyncSupport OutputSyncSupportState = OutputSyncSupport::Unknown;
+  // CMAKE_MAKEFILE_SHELL, for generators using a POSIX shell.
+  std::string MakefileShell;
 
   std::map<cmStateSnapshot, std::set<cmGeneratorTarget const*>,
            cmStateSnapshot::StrictWeakOrder>
@@ -342,9 +354,32 @@ private:
   };
 
   // Ordered map of "test_prep/" target name -> its rules.  Populated by
-  // ComputeTestPrepTargets when CMAKE_TEST_BUILD_DEPENDS is enabled.
+  // ComputeTestPrepTargets when test preparation targets are enabled.
   std::map<std::string, TestPrepTarget> TestPrepTargets;
   TestPrepTarget& GetTestPrepTarget(std::string const& name);
   void AddDirectoryTestPrepTargets(cmLocalGenerator* lg);
   bool TestPrepEnabled = false;
+
+  // An "install_prep/<component>" target and the "<target>.dir/all"
+  // recursive rules that must be built to prepare the named installation
+  // component.
+  struct InstallPrepTarget
+  {
+    std::string Name;
+    std::vector<std::string> Rules;
+  };
+
+  // Ordered map of "install_prep/" target name -> its rules.  Populated by
+  // ComputeInstallPrepTargets.
+  std::map<std::string, InstallPrepTarget> InstallPrepComponentTargets;
+  std::vector<std::string> InstallPrepAllTargets;
+
+  struct InstallPrepOrderedTarget
+  {
+    std::string NormalRule;
+    std::string PreinstallRule;
+  };
+  std::map<std::string, InstallPrepOrderedTarget> InstallPrepOrderedTargets;
+
+  bool InstallPrepEnabled = false;
 };

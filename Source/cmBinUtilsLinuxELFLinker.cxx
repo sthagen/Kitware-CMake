@@ -3,12 +3,14 @@
 
 #include "cmBinUtilsLinuxELFLinker.h"
 
+#include <memory>
 #include <queue>
 #include <unordered_set>
 #include <utility>
 
-#include <cm/memory>
 #include <cm/string_view>
+#include <cmext/algorithm>
+#include <cmext/string_view>
 
 #include <cmsys/RegularExpression.hxx>
 
@@ -58,11 +60,11 @@ bool cmBinUtilsLinuxELFLinker::Prepare()
   }
   if (tool == "objdump") {
     this->Tool =
-      cm::make_unique<cmBinUtilsLinuxELFObjdumpGetRuntimeDependenciesTool>(
+      std::make_unique<cmBinUtilsLinuxELFObjdumpGetRuntimeDependenciesTool>(
         this->Archive);
   } else {
     this->SetError(cmStrCat(
-      "Invalid value for CMAKE_GET_RUNTIME_DEPENDENCIES_TOOL: ", tool));
+      "Invalid value for CMAKE_GET_RUNTIME_DEPENDENCIES_TOOL: "_s, tool));
     return false;
   }
 
@@ -73,13 +75,13 @@ bool cmBinUtilsLinuxELFLinker::Prepare()
   }
   if (ldConfigTool == "ldconfig") {
     this->LDConfigTool =
-      cm::make_unique<cmLDConfigLDConfigTool>(this->Archive);
+      std::make_unique<cmLDConfigLDConfigTool>(this->Archive);
     if (!this->LDConfigTool->GetLDConfigPaths(this->LDConfigPaths)) {
       return false;
     }
   } else {
     this->SetError(
-      cmStrCat("Invalid value for CMAKE_LDCONFIG_TOOL: ", ldConfigTool));
+      cmStrCat("Invalid value for CMAKE_LDCONFIG_TOOL: "_s, ldConfigTool));
     return false;
   }
 
@@ -146,7 +148,7 @@ bool cmBinUtilsLinuxELFLinker::ScanDependencies(std::string const& mainFile)
                        this->LDConfigPaths.end());
 
     for (auto const& dep : needed) {
-      if (resolvedDependencies.count(dep) != 0 ||
+      if (cm::contains(resolvedDependencies, dep) ||
           this->Archive->IsPreExcluded(dep)) {
         continue;
       }
@@ -213,10 +215,10 @@ bool cmBinUtilsLinuxELFLinker::ResolveDependency(
         FileHasArchitecture(path.c_str(), this->Machine)) {
       this->Archive->GetMakefile()->IssueMessage(
         MessageType::WARNING,
-        cmStrCat("Dependency ", name, " found in search directory:\n  ",
+        cmStrCat("Dependency "_s, name, " found in search directory:\n  "_s,
                  searchPath,
                  "\nSee file(GET_RUNTIME_DEPENDENCIES) documentation for more "
-                 "information."));
+                 "information."_s));
       resolved = true;
       return true;
     }

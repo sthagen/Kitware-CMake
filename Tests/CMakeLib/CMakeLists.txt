@@ -20,9 +20,12 @@ set(CMakeLib_TESTS
   testGenExListPredicate.cxx
   testGenExListSortComparator.cxx
   testJSONHelpers.cxx
+  testLcovTracefile.cxx
+  testListFileCoverage.cxx
   testRST.cxx
   testRange.cxx
   testOptional.cxx
+  testOutputConverter.cxx
   testPathResolver.cxx
   testScriptGenerator.cxx
   testSpdxSerializer.cxx
@@ -99,6 +102,10 @@ foreach(testfile ${CMakeLib_TESTS})
   get_filename_component(test "${testfile}" NAME_WE)
   add_test(NAME CMakeLib.${test} COMMAND CMakeLibTests ${test} ${${test}_ARGS})
 endforeach()
+
+if(CMake_ENABLE_DEBUGGER AND NOT WIN32)
+  set_property(TEST CMakeLib.testDebuggerAdapterPipe PROPERTY TIMEOUT 180)
+endif()
 
 if(TEST_CompileCommandOutput)
   add_executable(runcompilecommands run_compile_commands.cxx)

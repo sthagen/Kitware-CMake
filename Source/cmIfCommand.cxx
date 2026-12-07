@@ -2,10 +2,10 @@
    file LICENSE.rst or https://cmake.org/licensing for details.  */
 #include "cmIfCommand.h"
 
+#include <memory>
 #include <string>
 #include <utility>
 
-#include <cm/memory>
 #include <cm/string_view>
 #include <cmext/string_view>
 
@@ -21,6 +21,10 @@
 #include "cmStringAlgorithms.h"
 #include "cmSystemTools.h"
 #include "cmake.h"
+
+#ifndef CMAKE_BOOTSTRAP
+#  include "cmListFileCoverage.h"
+#endif
 
 static std::string cmIfCommandError(
   std::vector<cmExpandedCommandArgument> const& args)
@@ -122,6 +126,12 @@ bool cmIfFunctionBlocker::Replay(std::vector<cmListFileFunction> functions,
           mf.PrintCommandTrace(func, elseifBT,
                                cmMakefile::CommandMissingFromStack::Yes);
         }
+#ifndef CMAKE_BOOTSTRAP
+        if (cmListFileCoverage* coverage = cmListFileCoverage::Get()) {
+          coverage->CommandRan(func, this->GetStartingContext().FilePath,
+                               func.Line());
+        }
+#endif
 
         std::string errorString;
 
@@ -144,6 +154,13 @@ bool cmIfFunctionBlocker::Replay(std::vector<cmListFileFunction> functions,
             return true;
           }
         }
+
+#ifndef CMAKE_BOOTSTRAP
+        if (cmListFileCoverage* coverage = cmListFileCoverage::Get()) {
+          coverage->BranchTaken(this->GetStartingContext().FilePath,
+                                func.Line(), isTrue ? 0 : 1);
+        }
+#endif
 
         if (isTrue) {
           this->IsBlocking = false;
@@ -196,7 +213,7 @@ bool cmIfCommand(std::vector<cmListFileArgument> const& args,
 
   if (!errorString.empty()) {
     std::string err =
-      cmStrCat("if ", cmIfCommandError(expandedArguments), errorString);
+      cmStrCat("if "_s, cmIfCommandError(expandedArguments), errorString);
     if (status == MessageType::FATAL_ERROR) {
       makefile.IssueMessage(MessageType::FATAL_ERROR, err);
       cmSystemTools::SetFatalErrorOccurred();
@@ -205,8 +222,15 @@ bool cmIfCommand(std::vector<cmListFileArgument> const& args,
     makefile.IssueMessage(status, err);
   }
 
+#ifndef CMAKE_BOOTSTRAP
+  if (cmListFileCoverage* coverage = cmListFileCoverage::Get()) {
+    cmListFileContext const context = makefile.GetBacktrace().Top();
+    coverage->BranchTaken(context.FilePath, context.Line, isTrue ? 0 : 1);
+  }
+#endif
+
   {
-    auto fb = cm::make_unique<cmIfFunctionBlocker>();
+    auto fb = std::make_unique<cmIfFunctionBlocker>();
     // if is isn't true block the commands
     fb->IsBlocking = !isTrue;
     if (isTrue) {

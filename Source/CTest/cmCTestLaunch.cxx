@@ -12,6 +12,7 @@
 #include <utility>
 
 #include <cm/optional>
+#include <cmext/string_view>
 
 #include <cm3p/json/value.h>
 #include <cm3p/json/writer.h>
@@ -39,6 +40,8 @@
 #ifdef _WIN32
 #  include <cstdio> // for std{out,err} and fileno
 
+#  include <windows.h>
+
 #  include <fcntl.h> // for _O_BINARY
 #  include <io.h>    // for _setmode
 #endif
@@ -58,7 +61,40 @@ cmCTestLaunch::cmCTestLaunch(int argc, char const* const* argv, Op operation)
   this->Operation = operation;
 }
 
+#ifdef _WIN32
+cmCTestLaunch::~cmCTestLaunch()
+{
+  if (this->ProcessTreeJob) {
+    CloseHandle(static_cast<HANDLE>(this->ProcessTreeJob));
+  }
+}
+#else
 cmCTestLaunch::~cmCTestLaunch() = default;
+#endif
+
+void cmCTestLaunch::TrackProcessTree()
+{
+#ifdef _WIN32
+  // Call before the first uv_spawn so libuv's kill-on-close job nests in ours,
+  // tracking descendants without killing them when this process exits.
+  if (this->ProcessTreeJob) {
+    return;
+  }
+  HANDLE job = CreateJobObjectW(nullptr, nullptr);
+  if (!job) {
+    return;
+  }
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION info{};
+  info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+  if (SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info,
+                              sizeof(info)) &&
+      AssignProcessToJobObject(job, GetCurrentProcess())) {
+    this->ProcessTreeJob = job;
+  } else {
+    CloseHandle(job);
+  }
+#endif
+}
 
 bool cmCTestLaunch::ParseArguments(int argc, char const* const* argv)
 {
@@ -81,6 +117,7 @@ bool cmCTestLaunch::ParseArguments(int argc, char const* const* argv)
     DoingCount,
     DoingFilterPrefix,
     DoingConfig,
+    DoingInstallID,
     DoingObjectDir,
     DoingMetricsFile,
   };
@@ -116,6 +153,8 @@ bool cmCTestLaunch::ParseArguments(int argc, char const* const* argv)
       doing = DoingFilterPrefix;
     } else if (strcmp(arg, "--config") == 0) {
       doing = DoingConfig;
+    } else if (strcmp(arg, "--install-id") == 0) {
+      doing = DoingInstallID;
     } else if (strcmp(arg, "--object-dir") == 0) {
       doing = DoingObjectDir;
     } else if (strcmp(arg, "--metrics-file") == 0) {
@@ -172,6 +211,9 @@ bool cmCTestLaunch::ParseArguments(int argc, char const* const* argv)
     } else if (doing == DoingConfig) {
       this->Reporter.OptionConfig = arg;
       doing = DoingNone;
+    } else if (doing == DoingInstallID) {
+      this->Reporter.OptionInstallID = arg;
+      doing = DoingNone;
     } else if (doing == DoingObjectDir) {
       this->Reporter.OptionObjectDir = arg;
       doing = DoingNone;
@@ -187,8 +229,8 @@ bool cmCTestLaunch::ParseArguments(int argc, char const* const* argv)
       !this->Reporter.OptionCurrentBuildDir.empty() &&
       !this->Reporter.OptionTargetName.empty()) {
     this->Reporter.OptionObjectDir =
-      cmStrCat(this->Reporter.OptionCurrentBuildDir, "/CMakeFiles/",
-               this->Reporter.OptionTargetName, ".dir");
+      cmStrCat(this->Reporter.OptionCurrentBuildDir, "/CMakeFiles/"_s,
+               this->Reporter.OptionTargetName, ".dir"_s);
   }
   if (!this->Reporter.OptionObjectDir.empty() &&
       !cmCMakePath(this->Reporter.OptionObjectDir).IsAbsolute() &&
@@ -331,20 +373,25 @@ void cmCTestLaunch::RunChild()
 
   cmsys::SystemInformation::ProcessResourceUsage processUsage{};
   if (cmsys::SystemInformation::GetProcessResourceUsage(
-        processUsage, chain.GetNativeProcessHandle(0))) {
+        processUsage, chain.GetNativeProcessHandle(0), this->ProcessTreeJob)) {
     this->ChildResourceUsage = processUsage;
   }
 }
 
 int cmCTestLaunch::Run()
 {
+  auto instrumentation = cmInstrumentation(this->Reporter.OptionBuildDir);
   if (this->Operation == Op::InstrumentTest) {
+    if (!instrumentation.IsDisabled() && !this->MetricsFile.empty()) {
+      this->TrackProcessTree();
+    }
     this->RunChild();
-    this->WriteMetricsFile();
+    if (!instrumentation.IsDisabled()) {
+      this->WriteMetricsFile();
+    }
     return this->Reporter.ExitCode;
   }
 
-  auto instrumentation = cmInstrumentation(this->Reporter.OptionBuildDir);
   bool const captureOutput =
     instrumentation.HasOption(cmInstrumentationQuery::Option::CaptureOutput);
   bool const processMetrics =
@@ -356,29 +403,40 @@ int cmCTestLaunch::Run()
   options["source"] = this->Reporter.OptionSource;
   options["language"] = this->Reporter.OptionLanguage;
   options["targetType"] = this->Reporter.OptionTargetType;
-  options["role"] = this->Reporter.OptionRole;
   options["config"] = this->Reporter.OptionConfig;
+  options["installID"] = this->Reporter.OptionInstallID;
   std::map<std::string, std::string> arrayOptions;
   arrayOptions["outputs"] = this->Reporter.OptionOutput;
   arrayOptions["targetLabels"] = this->Reporter.OptionTargetLabels;
-  instrumentation.InstrumentCommand(
-    this->Reporter.OptionCommandType, this->RealArgV,
-    [this, captureOutput,
-     processMetrics]() -> cmInstrumentation::CommandResult {
-      this->RunChild();
-      cmInstrumentation::CommandResult result;
-      result.ExitCode = this->Reporter.ExitCode;
-      if (captureOutput) {
-        result.StdOut = this->CapturedStdOut;
-        result.StdErr = this->CapturedStdErr;
-      }
-      if (processMetrics && this->ChildResourceUsage) {
-        result.ChildResourceUsage =
-          cmInstrumentation::ProcessMetrics(*this->ChildResourceUsage);
-      }
-      return result;
-    },
-    options, arrayOptions);
+  cm::optional<cmInstrumentation::SnippetType> commandType =
+    cmInstrumentation::SnippetTypeFromString(
+      this->Reporter.OptionRole.empty() ? this->Reporter.OptionCommandType
+                                        : this->Reporter.OptionRole);
+  if (!commandType) {
+    this->RunChild();
+  } else {
+    if (processMetrics) {
+      this->TrackProcessTree();
+    }
+    instrumentation.InstrumentCommand(
+      *commandType, this->RealArgV,
+      [this, captureOutput,
+       processMetrics]() -> cmInstrumentation::CommandResult {
+        this->RunChild();
+        cmInstrumentation::CommandResult result;
+        result.ExitCode = this->Reporter.ExitCode;
+        if (captureOutput) {
+          result.StdOut = this->CapturedStdOut;
+          result.StdErr = this->CapturedStdErr;
+        }
+        if (processMetrics && this->ChildResourceUsage) {
+          result.ChildResourceUsage =
+            cmInstrumentation::ProcessMetrics(*this->ChildResourceUsage);
+        }
+        return result;
+      },
+      options, arrayOptions);
+  }
 
   if (this->Operation == Op::Normal) {
 
@@ -454,7 +512,7 @@ void cmCTestLaunch::LoadScrapeRules(
   char const* purpose, std::vector<cmsys::RegularExpression>& regexps) const
 {
   std::string fname =
-    cmStrCat(this->Reporter.LogDir, "Custom", purpose, ".txt");
+    cmStrCat(this->Reporter.LogDir, "Custom"_s, purpose, ".txt"_s);
   cmsys::ifstream fin(fname.c_str(), std::ios::in | std::ios::binary);
   std::string line;
   cmsys::RegularExpression rex;
@@ -504,7 +562,7 @@ void cmCTestLaunch::LoadConfig()
   cmGlobalGenerator gg(&cm);
   cmMakefile mf(&gg, cm.GetCurrentSnapshot());
   std::string fname =
-    cmStrCat(this->Reporter.LogDir, "CTestLaunchConfig.cmake");
+    cmStrCat(this->Reporter.LogDir, "CTestLaunchConfig.cmake"_s);
   if (cmSystemTools::FileExists(fname) && mf.ReadListFile(fname)) {
     this->Reporter.SourceDir = mf.GetSafeDefinition("CTEST_SOURCE_DIRECTORY");
     cmSystemTools::ConvertToUnixSlashes(this->Reporter.SourceDir);

@@ -10,6 +10,9 @@
 #include <utility>
 #include <vector>
 
+#include <cmext/algorithm>
+#include <cmext/string_view>
+
 #include "cmGeneratorExpression.h"
 #include "cmGeneratorTarget.h"
 #include "cmGlobalGenerator.h"
@@ -40,10 +43,10 @@ bool needToQuoteTestName(cmMakefile const& mf, std::string const& name)
         mf.IssuePolicyWarning(
           cmPolicies::CMP0110, {},
           cmStrCat("The following name given to add_test() is invalid if "
-                   "CMP0110 is not set or set to OLD:\n  `",
-                   name, "´\n"));
+                   "CMP0110 is not set or set to OLD:\n  `"_s,
+                   name, "´\n"_s));
       }
-      CM_FALLTHROUGH;
+      [[fallthrough]];
     case cmPolicies::OLD:
       // OLD behavior is to not quote the test's name.
       return false;
@@ -61,27 +64,6 @@ std::string TestName(cmTest* test)
     name = cmScriptGenerator::Quote(name);
   }
   return name;
-}
-
-// Whether a path is produced by the build (a custom-command output or
-// byproduct) rather than a pre-existing file.  The output-to-source map
-// records every generated path regardless of which target, if any, builds it.
-bool fileIsGenerated(cmGlobalGenerator* gg, std::string const& file)
-{
-  std::string const collapsed = cmSystemTools::CollapseFullPath(file);
-  for (auto const& lg : gg->GetLocalGenerators()) {
-    cmSourcesWithOutput so = lg->GetSourcesWithOutput(collapsed);
-    if (so.Source || so.Target) {
-      return true;
-    }
-    if (file != collapsed) {
-      so = lg->GetSourcesWithOutput(file);
-      if (so.Source || so.Target) {
-        return true;
-      }
-    }
-  }
-  return false;
 }
 
 } // End: anonymous namespace
@@ -153,21 +135,51 @@ bool cmTestGenerator::EvaluateBuildDependencies(
   }
 
   // Add dependencies from BUILD_DEPENDS keyword
+  cmGlobalGenerator* gg = lg->GetGlobalGenerator();
+  auto addBuildDependency = [lg, gg, &dependencies,
+                             &info](std::string const& depName) {
+    cmGeneratorTarget* depTarget = lg->FindGeneratorTargetToUse(depName);
+    if (!depTarget) {
+      BuildDependencies::FileDependency file;
+      file.Path = lg->GetRealFileDependency(depName);
+      file.Owner = gg->FindOutputOwningTarget(file.Path);
+      file.Generated = gg->IsGeneratedByBuild(file.Path);
+      info.Files.push_back(std::move(file));
+      return;
+    }
+    dependencies.insert(depTarget);
+  };
   for (std::string const& depName : buildDepends) {
     if (depName.empty()) {
       continue;
     }
-    cmGeneratorTarget* depTarget = lg->FindGeneratorTargetToUse(depName);
-    if (!depTarget) {
-      cmGlobalGenerator* gg = lg->GetGlobalGenerator();
-      BuildDependencies::FileDependency file;
-      file.Path = depName;
-      file.Owner = gg->FindOutputOwningTarget(depName);
-      file.Generated = fileIsGenerated(gg, depName);
-      info.Files.push_back(std::move(file));
+    if (cmGeneratorExpression::Find(depName) == std::string::npos) {
+      addBuildDependency(depName);
       continue;
     }
-    dependencies.insert(depTarget);
+    // An entry containing generator expressions is evaluated for the
+    // configuration.  Targets it references are dependencies, as are those
+    // referenced by the test command.  An evaluated value naming an artifact
+    // of such a target is built by that target dependency, and any other
+    // value is a target or file, like an entry without generator expressions.
+    auto parsed = ge.Parse(depName);
+    cmList const evaluated{ parsed->Evaluate(lg, config) };
+    std::set<cmGeneratorTarget*> referenced;
+    for (cmGeneratorTarget* dep : parsed->GetTargets()) {
+      if (dep && !dep->IsImported()) {
+        dependencies.insert(dep);
+        referenced.insert(dep);
+      }
+    }
+    for (std::string const& value : evaluated) {
+      if (value.empty() ||
+          (cmSystemTools::FileIsFullPath(value) &&
+           cm::contains(referenced,
+                        gg->FindArtifactOwningTarget(value, config)))) {
+        continue;
+      }
+      addBuildDependency(value);
+    }
   }
 
   for (cmGeneratorTarget* gt : dependencies) {
@@ -249,11 +261,11 @@ void cmTestGenerator::GenerateCommand(std::ostream& os,
           if (launcherWithArgs != argsWithEmptyValuesPreserved) {
             this->LG->GetMakefile()->IssuePolicyWarning(
               cmPolicies::CMP0178,
-              cmStrCat("The ", propertyName, " property of target '",
+              cmStrCat("The "_s, propertyName, " property of target '"_s,
                        target->GetName(),
                        "' contains empty list items. Those empty items are "
                        "being silently discarded to preserve backward "
-                       "compatibility."));
+                       "compatibility."_s));
           }
         }
         std::string launcherExe(launcherWithArgs[0]);
@@ -407,7 +419,7 @@ void cmTestGenerator::GenerateDefaultFixtureRepeatMode(std::ostream& os)
         this->LG->GetGlobalGenerator()->AddCMP0224WarnTest(
           this->Test->GetName());
       }
-      CM_FALLTHROUGH;
+      [[fallthrough]];
     case cmPolicies::OLD:
       break;
     case cmPolicies::NEW:

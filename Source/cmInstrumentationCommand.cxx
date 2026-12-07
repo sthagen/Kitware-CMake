@@ -31,25 +31,25 @@ namespace {
 
 using Version = cmInstrumentationQuery::Version;
 
-bool validateVersion(std::string const& key, std::string const& versionString,
+bool ValidateVersion(std::string const& key, std::string const& versionString,
                      int& version, cmExecutionStatus& status)
 {
   if (!std::all_of(versionString.begin(), versionString.end(),
                    cmsysString_isdigit)) {
-    status.SetError(cmStrCat("given a non-integer ", key, '.'));
+    status.SetError(cmStrCat("given a non-integer "_s, key, '.'));
     return false;
   }
   version = std::atoi(versionString.c_str());
   if (version != 1) {
     status.SetError(
-      cmStrCat("given an unsupported ", key, " \"", versionString,
-               "\" (the only currently supported version is 1)."));
+      cmStrCat("given an unsupported "_s, key, " \""_s, versionString,
+               "\" (the only currently supported version is 1)."_s));
     return false;
   }
   return true;
 }
 
-bool validateDataVersion(std::string const& versionString, Version& version,
+bool ValidateDataVersion(std::string const& versionString, Version& version,
                          cmExecutionStatus& status)
 {
   char const* vStart = versionString.c_str();
@@ -57,8 +57,8 @@ bool validateDataVersion(std::string const& versionString, Version& version,
         return cmsysString_isdigit(c) || c == '.';
       })) {
     status.SetError(
-      cmStrCat("given a malformed DATA_VERSION \"", versionString,
-               "\". A numeric major or major.minor version is required."));
+      cmStrCat("given a malformed DATA_VERSION \""_s, versionString,
+               "\". A numeric major or major.minor version is required."_s));
 
     return false;
   }
@@ -73,15 +73,15 @@ bool validateDataVersion(std::string const& versionString, Version& version,
 
   if (version.Major < 1 || version.Minor < 0) {
     status.SetError(
-      cmStrCat("given a malformed DATA_VERSION \"", versionString,
-               "\". A numeric major or major.minor version is required."));
+      cmStrCat("given a malformed DATA_VERSION \""_s, versionString,
+               "\". A numeric major or major.minor version is required."_s));
     return false;
   }
 
   if (!cmInstrumentationQuery::ValidDataVersion(version)) {
     status.SetError(
-      cmStrCat("given an unsupported DATA_VERSION \"", versionString,
-               "\" (the maximum currently supported version is 1.2)."));
+      cmStrCat("given an unsupported DATA_VERSION \""_s, versionString,
+               "\" (the maximum currently supported version is 1.2)."_s));
     return false;
   }
 
@@ -95,7 +95,7 @@ std::function<bool(std::string const&, E&)> EnumParser(
   return [toString](std::string const& value, E& out) -> bool {
     for (size_t i = 0; i < toString.size(); ++i) {
       if (value == toString[i]) {
-        out = (E)i;
+        out = static_cast<E>(i);
         return true;
       }
     }
@@ -130,7 +130,7 @@ bool cmInstrumentationCommand(std::vector<std::string> const& args,
       CustomContent;
   };
 
-  static auto const parser =
+  static cmArgumentParser<Arguments> const parser =
     cmArgumentParser<Arguments>{}
       .Bind("API_VERSION"_s, &Arguments::ApiVersion)
       .Bind("DATA_VERSION"_s, &Arguments::DataVersion)
@@ -146,39 +146,41 @@ bool cmInstrumentationCommand(std::vector<std::string> const& args,
     return true;
   }
   if (!unparsedArguments.empty()) {
-    status.SetError(
-      cmStrCat("given unknown argument \"", unparsedArguments.front(), "\"."));
+    status.SetError(cmStrCat("given unknown argument \""_s,
+                             unparsedArguments.front(), "\"."_s));
     return false;
   }
   int apiVersion;
   Version dataVersion;
-  if (!validateVersion("API_VERSION", arguments.ApiVersion, apiVersion,
+  if (!ValidateVersion("API_VERSION", arguments.ApiVersion, apiVersion,
                        status) ||
-      !validateDataVersion(arguments.DataVersion, dataVersion, status)) {
+      !ValidateDataVersion(arguments.DataVersion, dataVersion, status)) {
     return false;
   }
 
   std::set<cmInstrumentationQuery::Option> options;
-  auto optionParser = EnumParser<cmInstrumentationQuery::Option>(
-    cmInstrumentationQuery::OptionString);
-  for (auto const& arg : arguments.Options) {
+  std::function<bool(std::string const&, cmInstrumentationQuery::Option&)>
+    optionParser = EnumParser<cmInstrumentationQuery::Option>(
+      cmInstrumentationQuery::OptionString);
+  for (std::string const& arg : arguments.Options) {
     cmInstrumentationQuery::Option option;
     if (!optionParser(arg, option)) {
       status.SetError(
-        cmStrCat("given invalid argument to OPTIONS \"", arg, '"'));
+        cmStrCat("given invalid argument to OPTIONS \""_s, arg, '"'));
       return false;
     }
     options.insert(option);
   }
 
   std::set<cmInstrumentationQuery::Hook> hooks;
-  auto hookParser = EnumParser<cmInstrumentationQuery::Hook>(
-    cmInstrumentationQuery::HookString);
-  for (auto const& arg : arguments.Hooks) {
+  std::function<bool(std::string const&, cmInstrumentationQuery::Hook&)>
+    hookParser = EnumParser<cmInstrumentationQuery::Hook>(
+      cmInstrumentationQuery::HookString);
+  for (std::string const& arg : arguments.Hooks) {
     cmInstrumentationQuery::Hook hook;
     if (!hookParser(arg, hook)) {
       status.SetError(
-        cmStrCat("given invalid argument to HOOKS \"", arg, '"'));
+        cmStrCat("given invalid argument to HOOKS \""_s, arg, '"'));
       return false;
     }
     hooks.insert(hook);
@@ -187,12 +189,11 @@ bool cmInstrumentationCommand(std::vector<std::string> const& args,
   // Generate custom content
   cmInstrumentation* instrumentation =
     status.GetMakefile().GetCMakeInstance()->GetInstrumentation();
-  for (auto const& content : arguments.CustomContent) {
+  for (std::vector<std::string> const& content : arguments.CustomContent) {
     if (content.size() != 3) {
       status.SetError("CUSTOM_CONTENT expected 3 arguments");
       return false;
     }
-    std::string const label = content[0];
     std::string const type = content[1];
     std::string const contentString = content[2];
     Json::Value value;
@@ -202,20 +203,21 @@ bool cmInstrumentationCommand(std::vector<std::string> const& args,
       value = !cmValue(contentString).IsOff();
     } else if (type == "LIST") {
       value = Json::arrayValue;
-      for (auto const& item : cmList(contentString)) {
+      for (std::string const& item : cmList(contentString)) {
         value.append(item);
       }
     } else if (type == "JSON") {
       std::istringstream iss(contentString);
       cmJSONState parseState(iss, &value, cmJSONState::StrictMode::Relaxed);
       if (!parseState.errors.empty()) {
-        status.SetError(cmStrCat("failed to parse custom content as JSON:\n ",
-                                 parseState.GetErrorMessage()));
+        status.SetError(
+          cmStrCat("failed to parse custom content as JSON:\n "_s,
+                   parseState.GetErrorMessage()));
         return false;
       }
     } else {
       status.SetError(
-        cmStrCat("got an invalid type for CUSTOM_CONTENT: ", type));
+        cmStrCat("got an invalid type for CUSTOM_CONTENT: "_s, type));
       return false;
     }
     instrumentation->AddCustomContent(content.front(), value);

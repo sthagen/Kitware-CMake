@@ -18,14 +18,6 @@
 #  define _DARWIN_C_SOURCE
 #endif
 
-#ifndef __has_feature
-#  define __has_feature(x) 0
-#endif
-
-#if !defined(__clang__) || __has_feature(cxx_thread_local)
-#  define CM_HAVE_THREAD_LOCAL
-#endif
-
 #include "cmSystemTools.h"
 
 #include <iterator>
@@ -88,10 +80,6 @@
 #include <random>
 #include <utility>
 #include <vector>
-
-#ifndef CM_HAVE_THREAD_LOCAL
-#  include <mutex>
-#endif
 
 #include <fcntl.h>
 
@@ -543,25 +531,37 @@ void cmSystemTools::Message(std::string const& m, cmMessageMetadata const& md)
 void cmSystemTools::ReportLastSystemError(char const* msg)
 {
   std::string m =
-    cmStrCat(msg, ": System Error: ", Superclass::GetLastSystemError());
+    cmStrCat(msg, ": System Error: "_s, Superclass::GetLastSystemError());
   cmSystemTools::Error(m);
 }
 
-void cmSystemTools::ParseWindowsCommandLine(char const* command,
-                                            std::vector<std::string>& args)
+namespace {
+struct WindowsCommandLineParser
+{
+  char const* Input = nullptr;
+  cm::optional<std::string> Next();
+};
+cm::optional<std::string> WindowsCommandLineParser::Next()
 {
   // See the MSDN document "Parsing C Command-Line Arguments" at
   // http://msdn2.microsoft.com/en-us/library/a1y7w461.aspx for rules
   // of parsing the windows command line.
-
-  bool in_argument = false;
+  char const* c = this->Input;
+  // Skip leading whitespace.
+  while (cmsysString_isspace(*c)) {
+    ++c;
+  }
+  if (!*c) {
+    this->Input = c;
+    return cm::nullopt;
+  }
+  // Parse one command-line argument until an unquoted space.
   bool in_quotes = false;
   int backslashes = 0;
   std::string arg;
-  for (char const* c = command; *c; ++c) {
+  for (; *c; ++c) {
     if (*c == '\\') {
       ++backslashes;
-      in_argument = true;
     } else if (*c == '"') {
       int backslash_pairs = backslashes >> 1;
       int backslash_escaped = backslashes & 1;
@@ -570,33 +570,38 @@ void cmSystemTools::ParseWindowsCommandLine(char const* command,
       if (backslash_escaped) {
         /* An odd number of backslashes precede this quote.
            It is escaped.  */
-        arg.append(1, '"');
+        arg.push_back('"');
       } else {
         /* An even number of backslashes precede this quote.
            It is not escaped.  */
         in_quotes = !in_quotes;
       }
-      in_argument = true;
     } else {
       arg.append(backslashes, '\\');
       backslashes = 0;
       if (cmsysString_isspace(*c)) {
         if (in_quotes) {
-          arg.append(1, *c);
-        } else if (in_argument) {
-          args.push_back(arg);
-          arg.clear();
-          in_argument = false;
+          arg.push_back(*c);
+        } else {
+          break;
         }
       } else {
-        in_argument = true;
-        arg.append(1, *c);
+        arg.push_back(*c);
       }
     }
   }
   arg.append(backslashes, '\\');
-  if (in_argument) {
-    args.push_back(arg);
+  this->Input = c;
+  return cm::make_optional<std::string>(std::move(arg));
+}
+}
+
+void cmSystemTools::ParseWindowsCommandLine(char const* command,
+                                            std::vector<std::string>& args)
+{
+  WindowsCommandLineParser parser{ command };
+  while (cm::optional<std::string> arg = parser.Next()) {
+    args.emplace_back(std::move(*arg));
   }
 }
 
@@ -643,9 +648,10 @@ std::vector<std::string> cmSystemTools::HandleResponseFile(
     if (cmHasPrefix(arg, '@')) {
       cmsys::ifstream responseFile(arg.substr(1).c_str(), std::ios::in);
       if (!responseFile) {
-        std::string error = cmStrCat("failed to open for reading (",
-                                     cmSystemTools::GetLastSystemError(),
-                                     "):\n  ", cm::string_view(arg).substr(1));
+        std::string error =
+          cmStrCat("failed to open for reading ("_s,
+                   cmSystemTools::GetLastSystemError(), "):\n  "_s,
+                   cm::string_view(arg).substr(1));
         cmSystemTools::Error(error);
       } else {
         std::string line;
@@ -732,38 +738,45 @@ std::vector<std::string> cmSystemTools::ParseArguments(std::string const& cmd)
   return args;
 }
 
-bool cmSystemTools::SplitProgramFromArgs(std::string const& command,
-                                         std::string& program,
-                                         std::string& args)
+namespace {
+struct UnixCommandLineParser
 {
-  char const* c = command.c_str();
-
+  char const* Input = nullptr;
+  cm::optional<std::string> Next();
+};
+cm::optional<std::string> UnixCommandLineParser::Next()
+{
+  char const* c = this->Input;
   // Skip leading whitespace.
   while (cmsysString_isspace(*c)) {
     ++c;
   }
-
-  // Parse one command-line element up to an unquoted space.
+  if (!*c) {
+    this->Input = c;
+    return cm::nullopt;
+  }
+  // Parse one command-line argument until an unquoted space.
   bool in_escape = false;
   bool in_double = false;
   bool in_single = false;
+  std::string arg;
   for (; *c; ++c) {
     if (in_single) {
       if (*c == '\'') {
         in_single = false;
       } else {
-        program += *c;
+        arg.push_back(*c);
       }
     } else if (in_escape) {
       in_escape = false;
-      program += *c;
+      arg.push_back(*c);
     } else if (*c == '\\') {
       in_escape = true;
     } else if (in_double) {
       if (*c == '"') {
         in_double = false;
       } else {
-        program += *c;
+        arg.push_back(*c);
       }
     } else if (*c == '"') {
       in_double = true;
@@ -772,14 +785,54 @@ bool cmSystemTools::SplitProgramFromArgs(std::string const& command,
     } else if (cmsysString_isspace(*c)) {
       break;
     } else {
-      program += *c;
+      arg.push_back(*c);
     }
   }
+  this->Input = c;
+  if (!in_single && !in_escape && !in_double) {
+    return cm::make_optional<std::string>(std::move(arg));
+  }
+  return cm::nullopt;
+}
+}
 
-  // The remainder of the command line holds unparsed arguments.
-  args = c;
+bool cmSystemTools::SplitProgramFromArgs(std::string const& command,
+                                         std::string& program,
+                                         std::string& args)
+{
+#ifdef _WIN32
+  return cmSystemTools::SplitWindowsProgramFromArgs(command, program, args);
+#else
+  return cmSystemTools::SplitUnixProgramFromArgs(command, program, args);
+#endif
+}
 
-  return !in_single && !in_escape && !in_double;
+bool cmSystemTools::SplitUnixProgramFromArgs(std::string const& command,
+                                             std::string& program,
+                                             std::string& args)
+{
+  UnixCommandLineParser parser{ command.c_str() };
+  if (cm::optional<std::string> argv0 = parser.Next()) {
+    program = std::move(*argv0);
+    // The remainder of the command line holds unparsed arguments.
+    args = parser.Input;
+    return true;
+  }
+  return false;
+}
+
+bool cmSystemTools::SplitWindowsProgramFromArgs(std::string const& command,
+                                                std::string& program,
+                                                std::string& args)
+{
+  WindowsCommandLineParser parser{ command.c_str() };
+  if (cm::optional<std::string> argv0 = parser.Next()) {
+    program = std::move(*argv0);
+    // The remainder of the command line holds unparsed arguments.
+    args = parser.Input;
+    return true;
+  }
+  return false;
 }
 
 std::size_t cmSystemTools::CalculateCommandLineLengthLimit()
@@ -1277,7 +1330,7 @@ FileModeGuard::FileModeGuard(std::string const& file_path, std::string* emsg)
   struct stat file_stat;
   if (stat(file_path.c_str(), &file_stat) != 0) {
     if (emsg) {
-      *emsg = cmStrCat("Cannot get file stat: ", strerror(errno));
+      *emsg = cmStrCat("Cannot get file stat: "_s, strerror(errno));
     }
     return;
   }
@@ -1297,7 +1350,7 @@ bool FileModeGuard::Restore(std::string* emsg)
   struct stat file_stat;
   if (stat(filepath_.c_str(), &file_stat) != 0) {
     if (emsg) {
-      *emsg = cmStrCat("Cannot get file stat: ", strerror(errno));
+      *emsg = cmStrCat("Cannot get file stat: "_s, strerror(errno));
     }
     return false;
   }
@@ -1309,7 +1362,7 @@ bool FileModeGuard::Restore(std::string* emsg)
 
   if (chmod(filepath_.c_str(), mode_) != 0) {
     if (emsg) {
-      *emsg = cmStrCat("Cannot restore the file mode: ", strerror(errno));
+      *emsg = cmStrCat("Cannot restore the file mode: "_s, strerror(errno));
     }
     return false;
   }
@@ -1374,7 +1427,7 @@ std::string cmSystemTools::GetRealPath(std::string const& path,
     // FIXME: Add thread_local or mutex if we use threads.
     static std::map<char, std::string> substMap;
     char const drive = static_cast<char>(cmsysString_toupper(path[0]));
-    std::string maybe_subst = cmStrCat(drive, ":/");
+    std::string maybe_subst = cmStrCat(drive, ":/"_s);
     auto smi = substMap.find(drive);
     if (smi == substMap.end()) {
       smi = substMap
@@ -1399,25 +1452,6 @@ std::string cmSystemTools::GetRealPath(std::string const& path,
   return resolved_path;
 #else
   return cmsys::SystemTools::GetRealPath(path, errorMessage);
-#endif
-}
-
-void cmSystemTools::InitializeLibUV()
-{
-#if defined(_WIN32)
-  // Perform libuv one-time initialization now, and then un-do its
-  // global _fmode setting so that using libuv does not change the
-  // default file text/binary mode.  See libuv issue 840.
-  if (uv_loop_t* loop = uv_default_loop()) {
-    uv_loop_close(loop);
-  }
-#  ifdef _MSC_VER
-  _set_fmode(_O_TEXT);
-#  else
-  _fmode = _O_TEXT;
-#  endif
-  // Replace libuv's report handler with our own to suppress popups.
-  cmSystemTools::EnableMSVCDebugHook();
 #endif
 }
 
@@ -1612,10 +1646,10 @@ cmSystemTools::CopyResult cmSystemTools::CopySingleFile(
       *err = status.GetString();
       switch (status.Path) {
         case cmsys::SystemTools::CopyStatus::SourcePath:
-          *err = cmStrCat(*err, " (input)");
+          *err = cmStrCat(*err, " (input)"_s);
           break;
         case cmsys::SystemTools::CopyStatus::DestPath:
-          *err = cmStrCat(*err, " (output)");
+          *err = cmStrCat(*err, " (output)"_s);
           break;
         default:
           break;
@@ -1627,7 +1661,7 @@ cmSystemTools::CopyResult cmSystemTools::CopySingleFile(
     perms = SystemTools::SetPermissions(newname, perm);
     if (!perms) {
       if (err) {
-        *err = cmStrCat(perms.GetString(), " (output)");
+        *err = cmStrCat(perms.GetString(), " (output)"_s);
       }
       return CopyResult::Failure;
     }
@@ -1765,6 +1799,30 @@ cmsys::Status cmSystemTools::MoveFileIfDifferent(
   }
   RemoveFile(source);
   return res;
+}
+
+bool cmSystemTools::FileHasContent(std::string const& path,
+                                   cm::string_view content)
+{
+  // Compare sizes first to avoid opening the file when they differ.
+  // A missing file has length zero and is caught by opening it below.
+  if (FileLength(path) != content.size()) {
+    return false;
+  }
+  cmsys::ifstream fin(path.c_str(), std::ios::in | std::ios::binary);
+  if (!fin) {
+    return false;
+  }
+  char buffer[4096];
+  while (!content.empty()) {
+    std::size_t const n = std::min(content.size(), sizeof(buffer));
+    if (!fin.read(buffer, static_cast<std::streamsize>(n)) ||
+        content.compare(0, n, cm::string_view(buffer, n)) != 0) {
+      return false;
+    }
+    content.remove_prefix(n);
+  }
+  return true;
 }
 
 void cmSystemTools::Glob(std::string const& directory,
@@ -2023,7 +2081,8 @@ std::string cmSystemTools::RelativeIfUnder(std::string const& top,
   return out;
 }
 
-std::string cmSystemTools::GetActualCaseForPath(std::string const& p)
+std::string cmSystemTools::GetActualCaseForPath(
+  std::string const& p, std::unordered_map<std::string, std::string>* cache)
 {
 #ifdef _WIN32
   std::string casePath;
@@ -2077,15 +2136,32 @@ std::string cmSystemTools::GetActualCaseForPath(std::string const& p)
         std::string test_str = casePath;
         test_str += path_components[idx];
 
-        WIN32_FIND_DATAW findData;
-        HANDLE hFind = ::FindFirstFileW(
-          cmsys::Encoding::ToWide(test_str).c_str(), &findData);
-        if (INVALID_HANDLE_VALUE != hFind) {
-          auto case_file_name = cmsys::Encoding::ToNarrow(findData.cFileName);
-          path_components[idx] = std::move(case_file_name);
-          ::FindClose(hFind);
+        // Only components found to exist are cached, so that a path
+        // created later is still converted.
+        std::string const* cached = nullptr;
+        if (cache) {
+          auto it = cache->find(test_str);
+          if (it != cache->end()) {
+            cached = &it->second;
+          }
+        }
+        if (cached) {
+          path_components[idx] = *cached;
         } else {
-          converting = false;
+          WIN32_FIND_DATAW findData;
+          HANDLE hFind = ::FindFirstFileW(
+            cmsys::Encoding::ToWide(test_str).c_str(), &findData);
+          if (INVALID_HANDLE_VALUE != hFind) {
+            auto case_file_name =
+              cmsys::Encoding::ToNarrow(findData.cFileName);
+            ::FindClose(hFind);
+            if (cache) {
+              cache->emplace(std::move(test_str), case_file_name);
+            }
+            path_components[idx] = std::move(case_file_name);
+          } else {
+            converting = false;
+          }
         }
       }
     }
@@ -2094,6 +2170,7 @@ std::string cmSystemTools::GetActualCaseForPath(std::string const& p)
   }
   return casePath;
 #else
+  static_cast<void>(cache);
   return p;
 #endif
 }
@@ -2326,8 +2403,8 @@ bool cmSystemTools::CreateTar(
   std::string const cwd = cmSystemTools::GetLogicalWorkingDirectory();
   cmsys::ofstream fout(arFileName.c_str(), std::ios::out | std::ios::binary);
   if (!fout) {
-    std::string e = cmStrCat("Cannot open output file \"", arFileName,
-                             "\": ", cmSystemTools::GetLastSystemError());
+    std::string e = cmStrCat("Cannot open output file \""_s, arFileName,
+                             "\": "_s, cmSystemTools::GetLastSystemError());
     cmSystemTools::Error(e);
     return false;
   }
@@ -2598,6 +2675,200 @@ struct ArchiveMatchDeleter
   void operator()(struct archive* a) const { archive_match_free(a); }
 };
 
+// Signatures that formats handled by an external filter program are
+// recognized by.  Each is what libarchive's own bidder requires, except
+// that bzip2, lzip and lrzip check a following byte whose value varies and
+// so bid here on the magic alone.  The ""_s suffix carries each literal's
+// own length, so the embedded NUL bytes are part of the signature.
+cm::string_view const kArchiveSignatureBzip2 = "BZh"_s;
+cm::string_view const kArchiveSignatureGzip = "\x1f\x8b\x08"_s;
+cm::string_view const kArchiveSignatureXz = "\xfd"
+                                            "7zXZ\0"_s;
+cm::string_view const kArchiveSignatureLzip = "LZIP"_s;
+cm::string_view const kArchiveSignatureZstd = "\x28\xb5\x2f\xfd"_s;
+cm::string_view const kArchiveSignatureLrzip = "LRZI"_s;
+cm::string_view const kArchiveSignatureLzop = "\x89"
+                                              "LZO\0\r\n\x1a\n"_s;
+cm::string_view const kArchiveSignatureGrzip = "GRZipII\0\x02\x04:)"_s;
+cm::string_view const kArchiveSignatureLz4 = "\x04\x22\x4d\x18"_s;
+cm::string_view const kArchiveSignatureLz4Legacy = "\x02\x21\x4c\x18"_s;
+
+// Collect the entries of PATH that may be used to locate an external filter
+// program.  A relative entry, including an empty one, is resolved against
+// the current working directory, which during extraction is a directory the
+// archive is being unpacked into, so such entries are dropped.  A quoted
+// entry is dropped for the same reason it is not used by the operating
+// system itself.
+std::vector<std::string> GetArchiveFilterSearchPath()
+{
+  std::vector<std::string> envPath;
+  cmSystemTools::GetPath(envPath);
+  std::vector<std::string> searchPath;
+  searchPath.reserve(envPath.size());
+  for (std::string const& dir : envPath) {
+    if (!dir.empty() && cmSystemTools::FileIsFullPath(dir)) {
+      searchPath.push_back(dir);
+    }
+  }
+  return searchPath;
+}
+
+// Build the command libarchive should run for an external filter program, or
+// an empty string if no such program is installed.
+//
+// cmSystemTools::FindProgram() is deliberately not used: it tries the name
+// relative to the current working directory before searching PATH, which
+// would resolve a file left in the directory being extracted into.
+//
+// The resolved path is quoted and its backslashes are doubled, because
+// libarchive's command-line parser treats a backslash as an escape character
+// both inside and outside quotation marks and splits unquoted arguments at
+// spaces.
+std::string GetArchiveFilterProgramCommand(
+  std::vector<std::string> const& searchPath, std::string const& name,
+  char const* arguments)
+{
+  std::string found;
+  for (std::string const& dir : searchPath) {
+    std::string const base = cmStrCat(dir, '/', name);
+#  if defined(_WIN32)
+    // Require the ".exe" extension, which is the only one libarchive's own
+    // lookup appends.  A process can be started from a file without an
+    // extension, but cmSystemTools::FileIsExecutable() accepts any existing
+    // file on Windows, so a bare name could select an unrelated file that
+    // happens to sit in a directory named by PATH.
+    std::string const candidate = cmStrCat(base, ".exe"_s);
+    if (cmSystemTools::FileIsExecutable(candidate)) {
+      found = candidate;
+    }
+#  else
+    if (cmSystemTools::FileIsExecutable(base)) {
+      found = base;
+    }
+#  endif
+    if (!found.empty()) {
+      found = cmSystemTools::CollapseFullPath(found);
+      break;
+    }
+  }
+  if (found.empty()) {
+    return found;
+  }
+
+  std::string command = "\"";
+  for (char c : found) {
+    if (c == '\\' || c == '"') {
+      command += '\\';
+    }
+    command += c;
+  }
+  command += '"';
+  command += arguments;
+  return command;
+}
+
+// Enable decompression filters without letting archive content choose a
+// program to run from the directory being extracted into.
+//
+// libarchive satisfies some filters by spawning an external program rather
+// than decoding in-process, and selects which filter to use by bidding on
+// the archive's content, so the program name comes from the archive rather
+// than from CMake.  libarchive then looks that name up in the process search
+// path, which on Windows includes the current working directory ahead of the
+// system directories unless safe process search mode is enabled; that mode
+// is off by default, and even when it is enabled the working directory is
+// still searched before PATH.  For 'cmake -E tar' the working directory is
+// inherited from the caller, and for file(ARCHIVE_EXTRACT) it is the
+// DESTINATION, so a file left in the directory being unpacked into can
+// satisfy the lookup.  An empty or relative entry in PATH has the same
+// effect on any platform.
+//
+// The archive_read_support_filter_* functions return ARCHIVE_OK when the
+// filter is implemented in the library and ARCHIVE_WARN when only the
+// external-program implementation is available, but they register their
+// bidder either way, so probe a throwaway archive to learn which is which.
+// Filters implemented in the library are enabled as before.  For the rest,
+// resolve the program here and register it by absolute path together with
+// the signature its format is recognized by, so the program that runs is an
+// installed one rather than a file that came out of an archive.  Where no
+// such program is installed the filter is not enabled and the format is
+// reported as unrecognized.
+bool cm_archive_read_support_filters(struct archive* a)
+{
+  std::unique_ptr<struct archive, ArchiveReadDeleter> probe_owner(
+    archive_read_new());
+  struct archive* probe = probe_owner.get();
+  if (!probe) {
+    return false;
+  }
+
+  std::vector<std::string> const searchPath = GetArchiveFilterSearchPath();
+
+  // These are always implemented in the library.
+  archive_read_support_filter_compress(a);
+  archive_read_support_filter_uu(a);
+  archive_read_support_filter_rpm(a);
+
+  using ArchiveFilterSupport = int (*)(struct archive*);
+
+  // Enable one filter in-process if the library implements it, and otherwise
+  // through the installed program it needs, bidding on the signatures the
+  // format is recognized by.
+  auto enableFilter =
+    [a, probe, &searchPath](ArchiveFilterSupport support, char const* program,
+                            char const* arguments, cm::string_view signature,
+                            cm::string_view altSignature = cm::string_view()) {
+      if (support(probe) == ARCHIVE_OK) {
+        support(a);
+        return;
+      }
+      std::string const command =
+        GetArchiveFilterProgramCommand(searchPath, program, arguments);
+      if (command.empty()) {
+        return;
+      }
+      archive_read_support_filter_program_signature(
+        a, command.c_str(), signature.data(), signature.size());
+      if (!altSignature.empty()) {
+        archive_read_support_filter_program_signature(
+          a, command.c_str(), altSignature.data(), altSignature.size());
+      }
+    };
+
+  enableFilter(archive_read_support_filter_bzip2, "bzip2", " -d",
+               kArchiveSignatureBzip2);
+  enableFilter(archive_read_support_filter_gzip, "gzip", " -d",
+               kArchiveSignatureGzip);
+  enableFilter(archive_read_support_filter_xz, "xz", " -d -qq",
+               kArchiveSignatureXz);
+  enableFilter(archive_read_support_filter_lzip, "lzip", " -d -q",
+               kArchiveSignatureLzip);
+  enableFilter(archive_read_support_filter_zstd, "zstd", " -d -qq",
+               kArchiveSignatureZstd);
+  enableFilter(archive_read_support_filter_lrzip, "lrzip", " -d -q",
+               kArchiveSignatureLrzip);
+  enableFilter(archive_read_support_filter_lzop, "lzop", " -d",
+               kArchiveSignatureLzop);
+  enableFilter(archive_read_support_filter_grzip, "grzip", " -d",
+               kArchiveSignatureGrzip);
+
+  // The lz4 format has two frame layouts with different magic numbers, both
+  // handled by the same program.  A stream that begins with a skippable
+  // frame is not recognized through the program-based path, because
+  // libarchive's own bidder walks those frames.
+  enableFilter(archive_read_support_filter_lz4, "lz4", " -d -q",
+               kArchiveSignatureLz4, kArchiveSignatureLz4Legacy);
+
+  // The lzma format has no signature strong enough to bid on; libarchive
+  // uses a heuristic that a fixed signature cannot reproduce.  Enable it
+  // only when the library implements it.
+  if (archive_read_support_filter_lzma(probe) == ARCHIVE_OK) {
+    archive_read_support_filter_lzma(a);
+  }
+
+  return true;
+}
+
 bool extract_tar(std::string const& arFileName,
                  std::vector<std::string> const& files,
                  std::vector<std::string> const& excludeFiles,
@@ -2622,14 +2893,17 @@ bool extract_tar(std::string const& arFileName,
       return false;
     }
   }
-  archive_read_support_filter_all(a);
+  if (!cm_archive_read_support_filters(a)) {
+    cmSystemTools::Error("Out of memory");
+    return false;
+  }
   archive_read_support_format_all(a);
 
   if (encoding != "OEM") {
     if (archive_read_set_options(
-          a, cmStrCat("hdrcharset=", encoding).c_str()) != ARCHIVE_OK) {
+          a, cmStrCat("hdrcharset="_s, encoding).c_str()) != ARCHIVE_OK) {
       cmSystemTools::Error(
-        cmStrCat("Cannot set archive encoding: ", encoding));
+        cmStrCat("Cannot set archive encoding: "_s, encoding));
       return false;
     }
   }
@@ -2681,7 +2955,7 @@ bool extract_tar(std::string const& arFileName,
     if (verbose) {
       if (extract) {
         cmSystemTools::Stdout(
-          cmStrCat("x ", cm_archive_entry_pathname(entry)));
+          cmStrCat("x "_s, cm_archive_entry_pathname(entry)));
       } else {
         list_item_verbose(stdout, entry);
       }
@@ -2712,7 +2986,7 @@ bool extract_tar(std::string const& arFileName,
       else {
         ArchiveError("Problem with archive_write_header(): ", ext);
         cmSystemTools::Error(
-          cmStrCat("Current file:\n  ", cm_archive_entry_pathname(entry)));
+          cmStrCat("Current file:\n  "_s, cm_archive_entry_pathname(entry)));
         break;
       }
     }
@@ -2725,7 +2999,7 @@ bool extract_tar(std::string const& arFileName,
 
     while ((ar = archive_match_path_unmatched_inclusions_next(matching, &p)) ==
            ARCHIVE_OK) {
-      cmSystemTools::Error(cmStrCat("tar: ", p, ": Not found in archive"));
+      cmSystemTools::Error(cmStrCat("tar: "_s, p, ": Not found in archive"_s));
       error_occurred = true;
     }
     if (error_occurred) {
@@ -2965,13 +3239,7 @@ unsigned int cmSystemTools::RandomSeed()
 
 unsigned int cmSystemTools::RandomNumber()
 {
-#ifndef CM_HAVE_THREAD_LOCAL
-  static std::mutex gen_mutex;
-  std::lock_guard<std::mutex> gen_mutex_lock(gen_mutex);
-#else
-  thread_local
-#endif
-  static std::mt19937 gen{ cmSystemTools::RandomSeed() };
+  thread_local static std::mt19937 gen{ cmSystemTools::RandomSeed() };
   return static_cast<unsigned int>(gen());
 }
 
@@ -2994,6 +3262,8 @@ std::string InitLogicalWorkingDirectory()
       cmSystemTools::FileIsFullPath(pwd)) {
     std::string const pwd_real = cmSystemTools::GetRealPath(pwd);
     if (pwd_real == cwd) {
+      // Although cmSystemToolsLogicalWorkingDirectory is not yet initialized,
+      // ToNormalizedPathOnDisk does not use it when given an absolute path.
       cwd = cmSystemTools::ToNormalizedPathOnDisk(std::move(pwd));
     }
   }
@@ -3057,7 +3327,7 @@ std::string FindOwnExecutable(char const* argv0)
     if (!cmSystemTools::PathExists(exe)) {
       dir = cmSystemTools::GetFilenamePath(dir);
       dir = cmSystemTools::GetFilenamePath(dir);
-      exe = cmStrCat(dir, "/cmake-gui");
+      exe = cmStrCat(dir, "/cmake-gui"_s);
     }
   }
 #else
@@ -3104,7 +3374,7 @@ bool FindCMakeResourcesInInstallTree(std::string const& exe_dir)
     // cmake::AddCMakePaths can print the location in its error message.
     cmSystemToolsCMakeRoot = cmStrCat(prefix, CMAKE_DATA_DIR);
     if (cmSystemTools::FileExists(
-          cmStrCat(cmSystemToolsCMakeRoot, "/Modules/CMake.cmake"))) {
+          cmStrCat(cmSystemToolsCMakeRoot, "/Modules/CMake.cmake"_s))) {
       if (cmSystemTools::FileExists(
             cmStrCat(prefix, CMAKE_DOC_DIR "/html/index.html"))) {
         cmSystemToolsHTMLDoc = cmStrCat(prefix, CMAKE_DOC_DIR "/html");
@@ -3120,7 +3390,7 @@ void FindCMakeResourcesInBuildTree(std::string const& exe_dir)
   // Build tree has "<build>/bin[/<config>]/cmake" and
   // "<build>/CMakeFiles/CMakeSourceDir.txt".
   std::string dir = cmSystemTools::GetFilenamePath(exe_dir);
-  std::string src_dir_txt = cmStrCat(dir, "/CMakeFiles/CMakeSourceDir.txt");
+  std::string src_dir_txt = cmStrCat(dir, "/CMakeFiles/CMakeSourceDir.txt"_s);
   cmsys::ifstream fin(src_dir_txt.c_str());
   std::string src_dir;
   if (fin && cmSystemTools::GetLineFromStream(fin, src_dir) &&
@@ -3129,7 +3399,7 @@ void FindCMakeResourcesInBuildTree(std::string const& exe_dir)
     cmSystemToolsCMakeInBuildTree = true;
   } else {
     dir = cmSystemTools::GetFilenamePath(dir);
-    src_dir_txt = cmStrCat(dir, "/CMakeFiles/CMakeSourceDir.txt");
+    src_dir_txt = cmStrCat(dir, "/CMakeFiles/CMakeSourceDir.txt"_s);
     cmsys::ifstream fin2(src_dir_txt.c_str());
     if (fin2 && cmSystemTools::GetLineFromStream(fin2, src_dir) &&
         cmSystemTools::FileIsDirectory(src_dir)) {
@@ -3139,15 +3409,31 @@ void FindCMakeResourcesInBuildTree(std::string const& exe_dir)
   }
   if (!cmSystemToolsCMakeRoot.empty() && cmSystemToolsHTMLDoc.empty() &&
       cmSystemTools::FileExists(
-        cmStrCat(dir, "/Utilities/Sphinx/html/index.html"))) {
-    cmSystemToolsHTMLDoc = cmStrCat(dir, "/Utilities/Sphinx/html");
+        cmStrCat(dir, "/Utilities/Sphinx/html/index.html"_s))) {
+    cmSystemToolsHTMLDoc = cmStrCat(dir, "/Utilities/Sphinx/html"_s);
   }
 }
 #endif
 }
 
-void cmSystemTools::FindCMakeResources(char const* argv0)
+void cmSystemTools::InitializeCMake(char const* argv0)
 {
+#if defined(_WIN32)
+  // Perform libuv one-time initialization now, and then un-do its
+  // global _fmode setting so that using libuv does not change the
+  // default file text/binary mode.  See libuv issue 840.
+  if (uv_loop_t* loop = uv_default_loop()) {
+    uv_loop_close(loop);
+  }
+#  ifdef _MSC_VER
+  _set_fmode(_O_TEXT);
+#  else
+  _fmode = _O_TEXT;
+#  endif
+  // Replace libuv's report handler with our own to suppress popups.
+  cmSystemTools::EnableMSVCDebugHook();
+#endif
+
   std::string exe = FindOwnExecutable(argv0);
 #ifdef CMAKE_BOOTSTRAP
   // The bootstrap cmake knows its resource locations.
@@ -3178,24 +3464,24 @@ void cmSystemTools::FindCMakeResources(char const* argv0)
     FindCMakeResourcesInBuildTree(exe_dir);
   }
   cmSystemToolsCMakeCommand =
-    cmStrCat(exe_dir, "/cmake", cmSystemTools::GetExecutableExtension());
+    cmStrCat(exe_dir, "/cmake"_s, cmSystemTools::GetExecutableExtension());
 #endif
   cmSystemToolsCTestCommand =
-    cmStrCat(exe_dir, "/ctest", cmSystemTools::GetExecutableExtension());
+    cmStrCat(exe_dir, "/ctest"_s, cmSystemTools::GetExecutableExtension());
   cmSystemToolsCPackCommand =
-    cmStrCat(exe_dir, "/cpack", cmSystemTools::GetExecutableExtension());
+    cmStrCat(exe_dir, "/cpack"_s, cmSystemTools::GetExecutableExtension());
   cmSystemToolsCMakeGUICommand =
-    cmStrCat(exe_dir, "/cmake-gui", cmSystemTools::GetExecutableExtension());
+    cmStrCat(exe_dir, "/cmake-gui"_s, cmSystemTools::GetExecutableExtension());
   if (!cmSystemTools::FileExists(cmSystemToolsCMakeGUICommand)) {
     cmSystemToolsCMakeGUICommand.clear();
   }
   cmSystemToolsCMakeCursesCommand =
-    cmStrCat(exe_dir, "/ccmake", cmSystemTools::GetExecutableExtension());
+    cmStrCat(exe_dir, "/ccmake"_s, cmSystemTools::GetExecutableExtension());
   if (!cmSystemTools::FileExists(cmSystemToolsCMakeCursesCommand)) {
     cmSystemToolsCMakeCursesCommand.clear();
   }
   cmSystemToolsCMClDepsCommand =
-    cmStrCat(exe_dir, "/cmcldeps", cmSystemTools::GetExecutableExtension());
+    cmStrCat(exe_dir, "/cmcldeps"_s, cmSystemTools::GetExecutableExtension());
   if (!cmSystemTools::FileExists(cmSystemToolsCMClDepsCommand)) {
     cmSystemToolsCMClDepsCommand.clear();
   }
@@ -3249,6 +3535,16 @@ std::string const& cmSystemTools::GetHTMLDoc()
 cm::optional<std::string> cmSystemTools::GetSystemConfigDirectory()
 {
 #if defined(_WIN32)
+  // Prefer %LOCALAPPDATA%, which Windows sets from the same known folder at
+  // logon.  SHGetKnownFolderPath loads shell32 and its dependencies, which
+  // costs several milliseconds in every process that looks up this directory.
+  if (cm::optional<std::string> env =
+        cmSystemTools::GetEnvVar("LOCALAPPDATA")) {
+    if (cmSystemTools::FileIsFullPath(*env)) {
+      cmSystemTools::ConvertToUnixSlashes(*env);
+      return env;
+    }
+  }
   LPWSTR lpwstr;
   if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, NULL, &lpwstr))) {
     return cm::nullopt;
@@ -3264,9 +3560,9 @@ cm::optional<std::string> cmSystemTools::GetSystemConfigDirectory()
     config = cmSystemTools::GetEnvVar("HOME");
     if (config.has_value()) {
 #  if defined(__APPLE__)
-      config = cmStrCat(config.value(), "/Library/Application Support");
+      config = cmStrCat(config.value(), "/Library/Application Support"_s);
 #  else
-      config = cmStrCat(config.value(), "/.config");
+      config = cmStrCat(config.value(), "/.config"_s);
 #  endif
     }
   }
@@ -3281,9 +3577,9 @@ cm::optional<std::string> cmSystemTools::GetCMakeConfigDirectory()
     config = cmSystemTools::GetSystemConfigDirectory();
     if (config.has_value()) {
 #if defined(_WIN32) || defined(__APPLE__)
-      config = cmStrCat(config.value(), "/CMake");
+      config = cmStrCat(config.value(), "/CMake"_s);
 #else
-      config = cmStrCat(config.value(), "/cmake");
+      config = cmStrCat(config.value(), "/cmake"_s);
 #endif
     }
   }
@@ -3295,11 +3591,15 @@ std::string const& cmSystemTools::GetLogicalWorkingDirectory()
   return cmSystemToolsLogicalWorkingDirectory;
 }
 
-cmsys::Status cmSystemTools::SetLogicalWorkingDirectory(std::string const& lwd)
+cmsys::Status cmSystemTools::SetLogicalWorkingDirectory(std::string lwd)
 {
   cmsys::Status status = cmSystemTools::ChangeDirectory(lwd);
   if (status) {
-    cmSystemToolsLogicalWorkingDirectory = lwd;
+    // Although the process working directory has already changed,
+    // ToNormalizedPathOnDisk uses cmSystemToolsLogicalWorkingDirectory.
+    // Resolve a relative LWD with respect to the previous LWD.
+    cmSystemToolsLogicalWorkingDirectory =
+      cmSystemTools::ToNormalizedPathOnDisk(std::move(lwd));
   }
   return status;
 }
@@ -3462,8 +3762,8 @@ cm::optional<bool> AdjustRPathELF(std::string const& file,
         // least one null terminator.
         if (rp[rp_count].Size < outRPath->length() + 1) {
           if (emsg) {
-            *emsg = cmStrCat("The replacement path is too long for the ",
-                             se_name[i], " entry.");
+            *emsg = cmStrCat("The replacement path is too long for the "_s,
+                             se_name[i], " entry."_s);
           }
           return false;
         }
@@ -3508,7 +3808,7 @@ cm::optional<bool> AdjustRPathELF(std::string const& file,
       // Seek to the RPATH position.
       if (!f.seekp(rp[i].Position)) {
         if (emsg) {
-          *emsg = cmStrCat("Error seeking to ", rp[i].Name, " position.");
+          *emsg = cmStrCat("Error seeking to "_s, rp[i].Name, " position."_s);
         }
         return false;
       }
@@ -3523,8 +3823,8 @@ cm::optional<bool> AdjustRPathELF(std::string const& file,
       // Make sure it wrote correctly.
       if (!f) {
         if (emsg) {
-          *emsg = cmStrCat("Error writing the new ", rp[i].Name,
-                           " string to the file.");
+          *emsg = cmStrCat("Error writing the new "_s, rp[i].Name,
+                           " string to the file."_s);
         }
         return false;
       }
@@ -3553,7 +3853,7 @@ std::function<bool(std::string*, cmELF const&)> MakeEmptyCallback(
     }
     if (emsg) {
       *emsg =
-        cmStrCat("No valid ELF RPATH or RUNPATH entry exists in the file; ",
+        cmStrCat("No valid ELF RPATH or RUNPATH entry exists in the file; "_s,
                  elf.GetErrorMessage());
     }
     return false;
@@ -3579,16 +3879,16 @@ static cm::optional<bool> ChangeRPathELF(std::string const& file,
         return true;
       }
       if (emsg2) {
-        *emsg2 = cmStrCat("The current ", se_name,
+        *emsg2 = cmStrCat("The current "_s, se_name,
                           " is:\n"
-                          "  ",
+                          "  "_s,
                           inRPath,
                           "\n"
                           "which does not contain:\n"
-                          "  ",
+                          "  "_s,
                           oldRPath,
                           "\n"
-                          "as was expected.");
+                          "as was expected."_s);
       }
       return false;
     }
@@ -3668,14 +3968,14 @@ static cm::optional<bool> ChangeRPathXCOFF(std::string const& file,
       }
       if (emsg) {
         *emsg = cmStrCat("The current RPATH is:\n"
-                         "  ",
+                         "  "_s,
                          libPath,
                          "\n"
                          "which does not contain:\n"
-                         "  ",
+                         "  "_s,
                          oldRPath,
                          "\n"
-                         "as was expected.");
+                         "as was expected."_s);
       }
       return false;
     }
@@ -4275,8 +4575,8 @@ cmsys::Status cmSystemTools::CreateSymlink(std::string const& origName,
   cmsys::Status status =
     cmSystemTools::CreateSymlinkQuietly(origName, newName);
   if (!status) {
-    cmSystemTools::Error(cmStrCat("failed to create symbolic link '", newName,
-                                  "': ", status.GetString()));
+    cmSystemTools::Error(cmStrCat("failed to create symbolic link '"_s,
+                                  newName, "': "_s, status.GetString()));
   }
   return status;
 }
@@ -4311,8 +4611,8 @@ cmsys::Status cmSystemTools::CreateLink(std::string const& origName,
 {
   cmsys::Status status = cmSystemTools::CreateLinkQuietly(origName, newName);
   if (!status) {
-    cmSystemTools::Error(
-      cmStrCat("failed to create link '", newName, "': ", status.GetString()));
+    cmSystemTools::Error(cmStrCat("failed to create link '"_s, newName,
+                                  "': "_s, status.GetString()));
   }
   return status;
 }

@@ -22,8 +22,8 @@
 #include "cmListFileCache.h"
 #include "cmMakefile.h"
 #include "cmMessageType.h"
-#include "cmPlaceholderExpander.h"
 #include "cmRange.h"
+#include "cmRuleHelper.h"
 #include "cmSourceFile.h"
 #include "cmStringAlgorithms.h"
 #include "cmTarget.h"
@@ -47,6 +47,8 @@ cm::string_view const INCLUDE_DIRECTORIES = "INCLUDE_DIRECTORIES"_s;
 cm::string_view const JOB_POOL_COMPILE = "JOB_POOL_COMPILE"_s;
 cm::string_view const JOB_SERVER_AWARE = "JOB_SERVER_AWARE"_s;
 cm::string_view const OUTPUT_FILE_SET = "OUTPUT_FILE_SET"_s;
+cm::string_view const OUTPUT_FILE_SET_BASE_DIRS =
+  "OUTPUT_FILE_SET_BASE_DIRS"_s;
 cm::string_view const PARENT_RULE = "PARENT_RULE"_s;
 cm::string_view const FILE_SET_CONFIGURATORS = "FILE_SET_CONFIGURATORS"_s;
 cm::string_view const SOURCE_CONFIGURATORS = "SOURCE_CONFIGURATORS"_s;
@@ -86,7 +88,7 @@ struct ReadOnlyProperty
         msg = " property can't be set during generation for rules (\"";
         break;
     }
-    return cmStrCat('"', prop, "\" ", msg, rule->GetName(), "\")\n");
+    return cmStrCat('"', prop, "\" "_s, msg, rule->GetName(), "\")\n"_s);
   }
 
   bool IsReadOnly(cm::string_view prop, cmRule const* rule) const
@@ -126,6 +128,7 @@ bool IsSettableProperty(cm::string_view prop, cmRule const* rule)
                    { JOB_POOL_COMPILE, { ROC::Generation } },
                    { JOB_SERVER_AWARE, { ROC::Generation } },
                    { OUTPUT_FILE_SET, { ROC::Generation } },
+                   { OUTPUT_FILE_SET_BASE_DIRS, { ROC::Generation } },
                    { PARENT_RULE, { ROC::All } },
                    { FILE_SET_CONFIGURATORS, { ROC::All } },
                    { SOURCE_CONFIGURATORS, { ROC::All } },
@@ -133,8 +136,8 @@ bool IsSettableProperty(cm::string_view prop, cmRule const* rule)
                    { VERBATIM, { ROC::Generation } },
                    { WORKING_DIRECTORY, { ROC::Generation } } };
 
-  auto it =
-    readOnlyProps.find(commandIndex.find(prop.data()) ? COMMAND : prop);
+  auto it = readOnlyProps.find(
+    commandIndex.find(prop.data(), prop.size(), 0, 0) ? COMMAND : prop);
 
   if (it != readOnlyProps.end()) {
     return !(it->second.IsReadOnly(prop, rule));
@@ -143,33 +146,13 @@ bool IsSettableProperty(cm::string_view prop, cmRule const* rule)
   if (rule->InGeneration()) {
     rule->GetMakefile().IssueMessage(
       MessageType::FATAL_ERROR,
-      cmStrCat("rule properties cannot be changed during generation (\"",
-               rule->GetName(), "\")\n"));
+      cmStrCat("rule properties cannot be changed during generation (\""_s,
+               rule->GetName(), "\")\n"_s));
     return false;
   }
 
   return true;
 }
-
-class FileSetNamePlaceholderExpander : public cmPlaceholderExpander
-{
-public:
-  using VariableMap = std::unordered_map<std::string, std::string>;
-  VariableMap Values;
-
-  bool InError = false;
-
-private:
-  std::string ExpandVariable(std::string const& variable) override
-  {
-    if (cm::contains(this->Values, variable)) {
-      return this->Values[variable];
-    }
-    this->InError = true;
-    // If there is no variable defined, mark unresolved variable by '<' and '>'
-    return cmStrCat('<', variable, '>');
-  }
-};
 }
 
 cmRule::cmRule(cmMakefile& makefile, std::string name, cm::RuleScope scope)
@@ -182,6 +165,7 @@ cmRule::cmRule(cmMakefile& makefile, std::string name, cm::RuleScope scope)
   this->SetProperty("COMMAND_EXPAND_LISTS", cmValue::True);
   this->SetProperty("OUTPUT_FILE_SET",
                     "__cmake_rule_<RULE>_<TARGET>_<FILE_SET>_outputs;SOURCES");
+  this->SetProperty("OUTPUT_FILE_SET_BASE_DIRS", "<CURRENT_BINARY_DIR>");
 }
 
 cmRule::cmRule(cmRule const& parent, cmMakefile& makefile, std::string name,
@@ -238,31 +222,64 @@ cmFileSet* cmRule::GetOutputFileSet(cmTarget* target,
                                     cmFileSet const* fileSet) const
 {
   cmList outputFileSet{ this->GetProperty(std::string{ OUTPUT_FILE_SET }) };
-  FileSetNamePlaceholderExpander expander;
-  expander.Values["RULE"] = this->GetName();
-  expander.Values["TARGET"] = target->GetName();
-  expander.Values["FILE_SET"] = fileSet->GetName();
+  cm::RulePatternSet patterns{
+    { "RULE", this->GetName() },
+    { "TARGET", target->GetName() },
+    { "FILE_SET", fileSet->GetName() },
+  };
 
-  std::string fsName{ outputFileSet[0] };
-  expander.ExpandVariables(fsName);
+  cm::RulePatternPlaceholderExpander expander{ this->GetMakefile(),
+                                               this->GetName(), patterns };
+
+  std::string const& fsName = outputFileSet[0];
+  std::string outputName = expander.ExpandPatterns(fsName);
   if (expander.InError) {
     this->GetMakefile().IssueMessage(
       MessageType::FATAL_ERROR,
-      cmStrCat("Output File Set name, for rule \"", this->GetName(),
-               "\", did not expand correctly:\n  \"", fsName, "\"."));
+      cmStrCat("Output File Set name, for the rule \""_s, this->GetName(),
+               "\", did not expand correctly:\n  \""_s, outputName, "\"."_s));
     return nullptr;
   }
 
-  auto result = target->GetOrCreateFileSet(fsName, outputFileSet[1],
+  auto result = target->GetOrCreateFileSet(outputName, outputFileSet[1],
                                            fileSet->GetVisibility());
   if (!result.second && result.first->GetType() != outputFileSet[1]) {
     this->GetMakefile().IssueMessage(
       MessageType::FATAL_ERROR,
-      cmStrCat("The output file set \"", fsName, "\", for the target \"",
-               target->GetName(), "\", has the type \"",
-               result.first->GetType(), "\" instead of \"", outputFileSet[1],
-               "\", as specified by the rule \"", this->GetName(), "\"."));
+      cmStrCat("The output file set \""_s, outputName,
+               "\", for the target \""_s, target->GetName(),
+               "\", has the type \""_s, result.first->GetType(),
+               "\" instead of \""_s, outputFileSet[1],
+               "\", as specified by the rule \""_s, this->GetName(), "\"."_s));
     return nullptr;
+  }
+
+  if (result.first->GetDirectoryEntries().empty()) {
+    if (cmValue baseDirs =
+          this->GetProperty(std::string{ OUTPUT_FILE_SET_BASE_DIRS })) {
+      patterns["CURRENT_SOURCE_DIR"] =
+        fileSet->GetMakefile()->GetCurrentSourceDirectory();
+      patterns["CURRENT_BINARY_DIR"] =
+        fileSet->GetMakefile()->GetCurrentBinaryDirectory();
+      patterns["OUTPUT_CURRENT_SOURCE_DIR"] =
+        result.first->GetMakefile()->GetCurrentSourceDirectory();
+      patterns["OUTPUT_CURRENT_BINARY_DIR"] =
+        result.first->GetMakefile()->GetCurrentBinaryDirectory();
+
+      std::string dirs = expander.ExpandPatterns(*baseDirs);
+      if (expander.InError) {
+        this->GetMakefile().IssueMessage(
+          MessageType::FATAL_ERROR,
+          cmStrCat("Base directories, for the rule \""_s, this->GetName(),
+                   "\", did not expand correctly."_s));
+        return nullptr;
+      }
+      result.first->AddDirectoryEntry(BT<std::string>{ dirs });
+    } else {
+      // Add default base directory if none are specified
+      result.first->AddDirectoryEntry(BT<std::string>{
+        fileSet->GetMakefile()->GetCurrentBinaryDirectory() });
+    }
   }
 
   return result.first;
@@ -293,8 +310,8 @@ void cmRule::SetProperty(std::string const& prop, cmValue value)
     if (!value.IsOn()) {
       this->GetMakefile().IssueMessage(
         MessageType::FATAL_ERROR,
-        cmStrCat("GLOBAL property can't be set to FALSE on rules (\"",
-                 this->GetName(), "\")"));
+        cmStrCat("GLOBAL property can't be set to FALSE on rules (\""_s,
+                 this->GetName(), "\")"_s));
       return;
     }
     /* no need to change anything if value does not change */
@@ -315,7 +332,7 @@ void cmRule::SetProperty(std::string const& prop, cmValue value)
       this->GetMakefile().IssueMessage(
         MessageType::FATAL_ERROR,
         cmStrCat(
-          "specified file set type is erroneous. The supported types are: ",
+          "specified file set type is erroneous. The supported types are: "_s,
           cmJoin(cm::FileSetMetadata::GetKnownTypes(), ", "), '.'));
       return;
     }
@@ -353,8 +370,8 @@ void cmRule::AppendProperty(std::string const& prop, std::string const& value,
   if (prop == GLOBAL) {
     this->GetMakefile().IssueMessage(
       MessageType::FATAL_ERROR,
-      cmStrCat("GLOBAL property can't be appended, only set on rules (\"",
-               this->GetName(), "\")\n"));
+      cmStrCat("GLOBAL property can't be appended, only set on rules (\""_s,
+               this->GetName(), "\")\n"_s));
     return;
   }
 
@@ -487,41 +504,38 @@ void cmRule::CheckProperty(std::string const& prop, cmMakefile& context) const
     if (it == rules.end()) {
       context.IssueMessage(
         MessageType::FATAL_ERROR,
-        cmStrCat("Attempt to promote rule \"", this->GetName(),
+        cmStrCat("Attempt to promote rule \""_s, this->GetName(),
                  "\" to global scope (by setting GLOBAL) "
-                 "which is not created in this directory."));
+                 "which is not created in this directory."_s));
     }
   }
 }
 
 namespace {
-cmsys::RegularExpression PatternRegex{ "(^[A-Z][A-Z0-9_]+)=(.*)$" };
+cmsys::RegularExpression PatternRegex{ "(^[A-Z][A-Z0-9_]*)=(.*)$" };
 
-void UpdatePatterns(cmRule::PatternSet& patterns, cmList const& newPatterns)
+void UpdatePatterns(cm::RulePatternSet& patterns, cmList const& newPatterns)
 {
   for (auto const& pattern : newPatterns) {
     if (PatternRegex.find(pattern)) {
-      auto it = std::find_if(patterns.begin(), patterns.end(),
-                             [](cmRule::Pattern const& item) {
-                               return item.Name == PatternRegex.match(1);
-                             });
-      if (it == patterns.end()) {
-        patterns.emplace_back(PatternRegex.match(1), PatternRegex.match(2));
+      if (cm::contains(patterns, PatternRegex.match(1))) {
+        patterns[PatternRegex.match(1)] = PatternRegex.match(2);
       } else {
-        it->Value = PatternRegex.match(2);
+        patterns.emplace(PatternRegex.match(1), PatternRegex.match(2));
       }
     }
   }
 }
 
 bool ConfigureRule(cmRule::ConfiguratorSet const& configurators,
-                   cmMakefile* mf, cmRule::PatternSet& patterns,
+                   cmMakefile* mf, cm::RulePatternSet& patterns,
                    std::string const& rule, std::string const& target,
                    std::string const& fileSet,
                    std::string const& outputFileSet,
                    std::string const& source = {})
 {
   cm::string_view patternsVariable{ "_CMAKE_RULE_PATTERNS"_s };
+  cm::RulePatternPlaceholderExpander expander{ *mf, rule, patterns };
 
   for (auto const& item : configurators) {
     // The validator command will be executed in an isolated scope.
@@ -545,10 +559,11 @@ bool ConfigureRule(cmRule::ConfiguratorSet const& configurators,
     cmExecutionStatus status(*mf);
     if (!mf->ExecuteCommand(command, status)) {
       mf->IssueMessage(MessageType::FATAL_ERROR,
-                       cmStrCat("Erroneous execution of the CONFIGURATOR \"",
-                                *item.second, "\", from the RULE \"",
-                                *item.first, "\", for the FILE_SET \"",
-                                fileSet, "\" of TARGET \"", target, "\"."));
+                       cmStrCat("Erroneous execution of the CONFIGURATOR \""_s,
+                                *item.second, "\", from the RULE \""_s,
+                                *item.first, "\", for the FILE_SET \""_s,
+                                fileSet, "\" of TARGET \""_s, target,
+                                "\"."_s));
       return false;
     }
     UpdatePatterns(
@@ -561,7 +576,7 @@ bool ConfigureRule(cmRule::ConfiguratorSet const& configurators,
 
 bool cmRule::Instantiate(cmTarget const* target, cmFileSet const* fileSet,
                          cmFileSet const* outputFileSet,
-                         PatternSet& patterns) const
+                         cm::RulePatternSet& patterns) const
 {
   this->SwitchMode();
 
@@ -583,11 +598,11 @@ bool cmRule::Instantiate(cmTarget const* target, cmFileSet const* fileSet,
 
 bool cmRule::Instantiate(cmTarget const* target, cmFileSet const* fileSet,
                          cmFileSet const* outputFileSet, cmSourceFile* source,
-                         PatternSet& patterns) const
+                         cm::RulePatternSet& patterns) const
 {
   // First, take patterns from <RULE>_PATTERNS source file property, if any
   if (cmValue sfPatterns =
-        source->GetProperty(cmStrCat(this->GetName(), "_PATTERNS"))) {
+        source->GetProperty(cmStrCat(this->GetName(), "_PATTERNS"_s))) {
     UpdatePatterns(patterns, cmList{ sfPatterns, cmList::EmptyElements::No });
   }
 

@@ -13,10 +13,17 @@ if (CTEST_CMAKE_GENERATOR MATCHES "Visual Studio")
     "^ExternalProjectUpdateSetup$")
 endif ()
 
-if ("$ENV{CMAKE_CONFIGURATION}" MATCHES "_asan")
+if ("$ENV{CMAKE_CONFIGURATION}" MATCHES "_(asan|ubsan)$")
   list(APPEND test_exclusions
     CTestTest2 # crashes on purpose
-    BootstrapTest # no need to cover this for asan
+    BootstrapTest # no need to cover this for sanitizers
+    )
+endif()
+
+if ("$ENV{CMAKE_CONFIGURATION}" MATCHES "_ubsan$")
+  list(APPEND test_exclusions
+    # The ASan runtime of its example also reads our UBSAN_OPTIONS log_path.
+    "^RunCMake.CTestDashboardGuide$"
     )
 endif()
 
@@ -45,16 +52,27 @@ endif()
 if ("$ENV{CMAKE_CONFIGURATION}" MATCHES "_valgrind")
   list(APPEND test_exclusions
     # Tests that timeout under valgrind.
-    "^RunCMake.Autogen_Qt6_1$"
     "^RunCMake.CommandLine$"
+    "^RunCMake.CTestCommandLine$"
     "^RunCMake.ctest_test$"
-    "^RunCMake.CXXModules$"
+    "^RunCMake.CXXModulesCompileBuildImportExport$"
+    "^RunCMake.CXXModulesCompileInstall$"
     "^RunCMake.GoogleTest$"
     "^RunCMake.Instrumentation$"
     "^RunCMake.NinjaMultiConfig$"
 
-    # Too spurious under Valgrind.
+    # Tests that are spurious under Valgrind.
     "^RunCMake.testUVProcessChain$"
+    )
+endif()
+
+if ("$ENV{CMAKE_CONFIGURATION}" MATCHES "^fedora45_(makefiles|listfile_coverage)")
+  #FIXME(#28215): FindHDF5 module and/or tests need updates for Fedora 45+.
+  list(APPEND test_exclusions
+    "^FindHDF5.Serial-Wrapper$"
+    "^FindHDF5.MPICH-Wrapper$"
+    "^FindHDF5.OpenMPI-Wrapper$"
+    "^FindHDF5.OpenMPI$"
     )
 endif()
 
@@ -83,8 +101,6 @@ if ("$ENV{CMAKE_CONFIGURATION}" MATCHES "windows_clang_fastbuild")
     "^BuildDepends$"
     "^ExportImport$"
     "^Module.CheckIPOSupported-C$"
-    "^RunCMake.PrecompileHeaders$"
-    "^RunCMake.PrecompileHeaders-Reuse$"
     )
 endif()
 

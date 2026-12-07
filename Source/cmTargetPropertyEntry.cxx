@@ -3,12 +3,12 @@
 
 #include "cmTargetPropertyEntry.h"
 
+#include <memory>
 #include <string>
 #include <utility>
 
-#include <cm/memory>
-
 #include "cmGeneratorExpression.h"
+#include "cmGeneratorFileSet.h"
 #include "cmLinkItem.h"
 #include "cmListFileCache.h"
 
@@ -29,7 +29,8 @@ public:
 
   std::string const& Evaluate(cm::GenEx::Context const&,
                               cmGeneratorTarget const*,
-                              cmGeneratorExpressionDAGChecker*) const override
+                              cmGeneratorExpressionDAGChecker*,
+                              cmGeneratorFileSet const*) const override
   {
     return this->PropertyValue.Value;
   }
@@ -57,11 +58,13 @@ public:
   {
   }
 
-  std::string const& Evaluate(
-    cm::GenEx::Context const& context, cmGeneratorTarget const* headTarget,
-    cmGeneratorExpressionDAGChecker* dagChecker) const override
+  std::string const& Evaluate(cm::GenEx::Context const& context,
+                              cmGeneratorTarget const* headTarget,
+                              cmGeneratorExpressionDAGChecker* dagChecker,
+                              cmGeneratorFileSet const* fileSet) const override
   {
-    return this->ge->Evaluate(context, dagChecker, headTarget);
+    return this->ge->Evaluate(context, dagChecker, headTarget,
+                              fileSet ? fileSet->GetTarget() : nullptr);
   }
 
   cmListFileBacktrace GetBacktrace() const override
@@ -90,11 +93,11 @@ std::unique_ptr<TargetPropertyEntry> TargetPropertyEntry::Create(
       ge.Parse(propertyValue.Value);
     cge->SetEvaluateForBuildsystem(evaluateForBuildsystem);
     return std::unique_ptr<TargetPropertyEntry>(
-      cm::make_unique<TargetPropertyEntryGenex>(std::move(cge)));
+      std::make_unique<TargetPropertyEntryGenex>(std::move(cge)));
   }
 
   return std::unique_ptr<TargetPropertyEntry>(
-    cm::make_unique<TargetPropertyEntryString>(propertyValue));
+    std::make_unique<TargetPropertyEntryString>(propertyValue));
 }
 
 TargetPropertyEntry::TargetPropertyEntry(cmLinkItem const& item)

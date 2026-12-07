@@ -7,6 +7,8 @@
 #include <sstream>
 #include <utility>
 
+#include <cmext/string_view>
+
 #include "cmStringAlgorithms.h"
 #include "cmSystemTools.h"
 
@@ -42,7 +44,14 @@ std::ostream& operator<<(std::ostream& os, cmScriptGeneratorQuoted const& self)
     return os << '"' << self.Value << '"';
   }
   auto const sep = std::string(self.BracketLength, '=');
-  return os << '[' << sep << '[' << self.Value << ']' << sep << ']';
+  os << '[' << sep << '[';
+  // The reader drops one newline right after the opening bracket.
+  // It also converts CRLF to LF before that.
+  if (cmHasPrefix(self.Value, '\n') ||
+      cmHasLiteralPrefix(self.Value, "\r\n")) {
+    os << '\n';
+  }
+  return os << self.Value << ']' << sep << ']';
 }
 
 std::string cmScriptGeneratorQuoted::str() const
@@ -103,7 +112,7 @@ static void cmScriptGeneratorEncodeConfig(std::string const& config,
 std::string cmScriptGenerator::CreateConfigTest(std::string const& configVar,
                                                 std::string const& config)
 {
-  std::string result = cmStrCat(configVar, " MATCHES \"^(");
+  std::string result = cmStrCat(configVar, " MATCHES \"^("_s);
   if (!config.empty()) {
     cmScriptGeneratorEncodeConfig(config, result);
   }
@@ -114,7 +123,7 @@ std::string cmScriptGenerator::CreateConfigTest(std::string const& configVar,
 std::string cmScriptGenerator::CreateConfigTest(
   std::string const& configVar, std::vector<std::string> const& configs)
 {
-  std::string result = cmStrCat(configVar, " MATCHES \"^(");
+  std::string result = cmStrCat(configVar, " MATCHES \"^("_s);
   char const* sep = "";
   for (std::string const& config : configs) {
     result += sep;

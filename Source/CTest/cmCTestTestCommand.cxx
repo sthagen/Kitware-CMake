@@ -6,13 +6,14 @@
 #include <chrono>
 #include <cstdlib>
 #include <map>
+#include <memory>
 #include <ratio>
 #include <string>
 #include <utility>
 #include <vector>
 
-#include <cm/memory>
 #include <cm/optional>
+#include <cmext/string_view>
 
 #include "cmArgumentParserTypes.h"
 #include "cmCMakePresetsGraph.h"
@@ -72,8 +73,8 @@ cmCTestTestCommand::ResolveTestPreset(cmMakefile& mf,
       if (presetCheck == PresetCheckResult::Found) {
         resolved.EffectivePreset = *v;
       } else {
-        cmCTestLog(this->CTest, WARNING, "No test preset named \"", *v,
-                   "\" found, ignoring CTEST_PRESET.\n");
+        cmCTestLog(this->CTest, WARNING, "No test preset named \""_s, *v,
+                   "\" found, ignoring CTEST_PRESET.\n"_s);
       }
     }
   }
@@ -82,12 +83,12 @@ cmCTestTestCommand::ResolveTestPreset(cmMakefile& mf,
     return cm::optional<ResolvedTestPreset>(std::move(resolved));
   }
 
-  resolved.PresetsGraph = cm::make_unique<cmCMakePresetsGraph>();
+  resolved.PresetsGraph = std::make_unique<cmCMakePresetsGraph>();
   if (!resolved.PresetsGraph->ReadProjectPresets(resolved.SourceDirectory,
                                                  resolved.PresetsFile)) {
-    status.SetError(
-      cmStrCat("\n Could not read presets from \"", resolved.SourceDirectory,
-               "\":\n ", resolved.PresetsGraph->parseState.GetErrorMessage()));
+    status.SetError(cmStrCat(
+      "\n Could not read presets from \""_s, resolved.SourceDirectory,
+      "\":\n "_s, resolved.PresetsGraph->parseState.GetErrorMessage()));
     return cm::nullopt;
   }
 
@@ -95,7 +96,7 @@ cmCTestTestCommand::ResolveTestPreset(cmMakefile& mf,
     resolved.EffectivePreset, resolved.PresetsGraph->TestPresets);
   auto resolveError = cmCMakePresetsGraph::FormatPresetError<TestPreset>(
     resolveResult.StatusCode, resolveResult.ErrorPresetName,
-    resolved.SourceDirectory);
+    resolveResult.Suggestion, resolved.SourceDirectory);
   if (resolveError) {
     status.SetError(*resolveError);
     return cm::nullopt;
@@ -215,6 +216,13 @@ std::unique_ptr<cmCTestGenericHandler> cmCTestTestCommand::InitializeHandler(
     }
   }
 
+  if (args.CoverageTool.empty()) {
+    cmValue coverageTool = mf.GetDefinition("CTEST_TEST_COVERAGE_TOOL");
+    if (cmNonempty(coverageTool)) {
+      args.CoverageTool = *coverageTool;
+    }
+  }
+
   // Apply explicitly specified ctest_test() options,
   // overriding any conflicting preset values.
   if (!args.Start.empty() || !args.End.empty() || !args.Stride.empty()) {
@@ -282,14 +290,14 @@ std::unique_ptr<cmCTestGenericHandler> cmCTestTestCommand::InitializeHandler(
   if (!args.TestLoad.empty()) {
     if (!cmStrToULong(args.TestLoad, &testLoad)) {
       testLoad = 0;
-      cmCTestLog(this->CTest, WARNING,
-                 "Invalid value for 'TEST_LOAD' : ", args.TestLoad, '\n');
+      cmCTestLog(this->CTest, WARNING, "Invalid value for 'TEST_LOAD' : "_s,
+                 args.TestLoad, '\n');
     }
   } else if (cmNonempty(ctestTestLoad)) {
     if (!cmStrToULong(*ctestTestLoad, &testLoad)) {
       testLoad = 0;
       cmCTestLog(this->CTest, WARNING,
-                 "Invalid value for 'CTEST_TEST_LOAD' : ", *ctestTestLoad,
+                 "Invalid value for 'CTEST_TEST_LOAD' : "_s, *ctestTestLoad,
                  '\n');
     }
   } else {
@@ -315,7 +323,7 @@ std::unique_ptr<cmCTestTestHandler>
 cmCTestTestCommand::InitializeActualHandler(HandlerArguments&,
                                             cmExecutionStatus&) const
 {
-  return cm::make_unique<cmCTestTestHandler>(this->CTest);
+  return std::make_unique<cmCTestTestHandler>(this->CTest);
 }
 
 bool cmCTestTestCommand::InitialPass(std::vector<std::string> const& args,

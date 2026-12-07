@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <functional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <cm/optional>
@@ -230,6 +231,13 @@ public:
                                            std::string const& destination);
 
   /**
+   * Return true if the file exists and contains exactly the given bytes.
+   * Use this to avoid rewriting a file whose content would not change,
+   * without first writing the new content to a temporary file.
+   */
+  static bool FileHasContent(std::string const& path, cm::string_view content);
+
+  /**
    * According to the CreateProcessW documentation:
    *
    *   To run a batch file, you must start the command interpreter; set
@@ -313,6 +321,12 @@ public:
       arguments.  Returns false on unfinished quoting or escaping.  */
   static bool SplitProgramFromArgs(std::string const& command,
                                    std::string& program, std::string& args);
+  static bool SplitUnixProgramFromArgs(std::string const& command,
+                                       std::string& program,
+                                       std::string& args);
+  static bool SplitWindowsProgramFromArgs(std::string const& command,
+                                          std::string& program,
+                                          std::string& args);
 
   /**
    * Handle response file in an argument list and return a new argument list
@@ -426,7 +440,15 @@ public:
   static std::string RelativeIfUnder(std::string const& top,
                                      std::string const& in);
 
-  static std::string GetActualCaseForPath(std::string const& p);
+  /**
+   * Get the path with the actual case of all existing components on disk.
+   * If a cache is given, it is used to remember the actual case of
+   * components found to exist, to avoid querying the disk again for
+   * paths sharing the same directories.
+   */
+  static std::string GetActualCaseForPath(
+    std::string const& p,
+    std::unordered_map<std::string, std::string>* cache = nullptr);
 
   static cm::optional<std::string> GetEnvVar(std::string const& var);
   static std::vector<std::string> GetEnvPathNormalized(std::string const& var);
@@ -554,10 +576,10 @@ public:
     std::string const& name,
     std::vector<std::string> const& path = std::vector<std::string>());
 
-  /** Find the directory containing CMake executables.  */
-  static void FindCMakeResources(char const* argv0);
+  /** Initialize infrastructure common to CMake/CTest/CPack.  */
+  static void InitializeCMake(char const* argv0);
 
-  /** Get the CMake resource paths, after FindCMakeResources.  */
+  /** Get the CMake resource paths, after InitializeCMake.  */
   static std::string const& GetCTestCommand();
   static std::string const& GetCPackCommand();
   static std::string const& GetCMakeCommand();
@@ -574,9 +596,8 @@ public:
 
   static std::string const& GetLogicalWorkingDirectory();
 
-  /** The logical working directory may contain symlinks but must not
-      contain any '../' path components.  */
-  static cmsys::Status SetLogicalWorkingDirectory(std::string const& lwd);
+  /** The logical working directory preserves symlinks.  */
+  static cmsys::Status SetLogicalWorkingDirectory(std::string lwd);
 
   /** Try to guess the soname of a shared library.  */
   static bool GuessLibrarySOName(std::string const& fullPath,
@@ -651,9 +672,6 @@ public:
   /** Get the real path for a given path, removing all symlinks.  */
   static std::string GetRealPath(std::string const& path,
                                  std::string* errorMessage = nullptr);
-
-  /** Perform one-time initialization of libuv.  */
-  static void InitializeLibUV();
 
   /** Create a symbolic link if the platform supports it.  Returns whether
       creation succeeded. */

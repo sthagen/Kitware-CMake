@@ -7,11 +7,11 @@
 #include <chrono>
 #include <functional>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
 
-#include <cm/memory>
 #include <cm/optional>
 
 #include <cm3p/json/value.h>
@@ -36,15 +36,35 @@ class cmInstrumentation
 public:
   using Callback = cmInstrumentationQuery::Callback;
 
+  enum class SnippetType
+  {
+    Configure,
+    Generate,
+    Compile,
+    Link,
+    Custom,
+    Test,
+    Install,
+    Build,
+    CMakeBuild,
+    CTest,
+    CMakeInstall,
+  };
+  static char const* SnippetTypeToString(SnippetType type);
+  static cm::optional<SnippetType> SnippetTypeFromString(
+    std::string const& name);
+
   enum class LoadQueriesAfter
   {
     Yes,
     No
   };
-  cmInstrumentation(std::string const& binary_dir,
+  cmInstrumentation(std::string const& binaryDir,
                     LoadQueriesAfter loadQueries = LoadQueriesAfter::Yes);
   void LoadQueries();
   void CheckCDashVariable();
+  bool IsDisabled() const { return this->Disabled; }
+  std::string const& GetInstallID() const { return this->InstallID; }
   struct TimeValue
   {
     long tv_sec;
@@ -77,14 +97,13 @@ public:
   };
 
   int InstrumentCommand(
-    std::string command_type, std::vector<std::string> const& command,
+    SnippetType commandType, std::vector<std::string> const& command,
     std::function<CommandResult()> const& callback,
-    cm::optional<std::map<std::string, std::string>> options = cm::nullopt,
-    cm::optional<std::map<std::string, std::string>> arrayOptions =
-      cm::nullopt,
+    cm::optional<std::map<std::string, std::string>> data = cm::nullopt,
+    cm::optional<std::map<std::string, std::string>> arrayData = cm::nullopt,
     LoadQueriesAfter reloadQueriesAfterCommand = LoadQueriesAfter::No);
   std::string InstrumentTest(
-    std::string const& name, std::string const& command,
+    std::string const& name, int index, std::string const& command,
     std::vector<std::string> const& args, int64_t result,
     std::chrono::steady_clock::time_point steadyStart,
     std::chrono::system_clock::time_point systemStart, std::string config,
@@ -99,14 +118,13 @@ public:
   void WriteJSONQuery(cmInstrumentationQuery::Version dataVersion,
                       std::set<cmInstrumentationQuery::Option> const& options,
                       std::set<cmInstrumentationQuery::Hook> const& hooks,
-                      std::vector<std::vector<std::string>> const& callback);
+                      std::vector<std::vector<std::string>> const& callbacks);
   void AddCustomContent(std::string const& name, Json::Value const& contents);
   void WriteCMakeContent(std::unique_ptr<cmGlobalGenerator> const& gg);
   Json::Value DumpTargets(std::unique_ptr<cmGlobalGenerator> const& gg);
   void ClearGeneratedQueries();
   int CollectTimingData(cmInstrumentationQuery::Hook hook);
   int SpawnBuildDaemon();
-  bool LockBuildDaemon();
   bool LockIndexing();
   int CollectTimingAfterBuild(int ppid);
   void AddHook(cmInstrumentationQuery::Hook hook);
@@ -119,13 +137,16 @@ public:
     Latest,
     Oldest
   };
-  std::string GetFileByTimestamp(LatestOrOldest latestOrOldest,
+  std::string GetFileByTimestamp(LatestOrOldest order,
                                  std::string const& dataSubdir,
                                  std::string const& exclude = "");
 
 private:
-  Json::Value ReadJsonSnippet(std::string const& file_name);
-  bool AcquireLock(std::string const& lock_file, cmFileLock& lock,
+  bool LockBuildDaemon();
+  std::string WriteBuildID();
+  std::string GetBuildID();
+  Json::Value ReadJsonSnippet(std::string const& fileName);
+  bool AcquireLock(std::string const& lockFile, cmFileLock& lock,
                    unsigned long timeout);
   enum class Atomic
   {
@@ -133,26 +154,24 @@ private:
     Yes,
   };
   void WriteInstrumentationJson(cmInstrumentationQuery::Version version,
-                                Json::Value& index,
-                                std::string const& directory,
-                                std::string const& file_name,
+                                Json::Value& root, std::string const& subdir,
+                                std::string const& fileName,
                                 Atomic atomic = Atomic::No);
-  void InsertStaticSystemInformation(Json::Value& index);
+  void InsertStaticSystemInformation(Json::Value& root);
   void GetDynamicSystemInformation(double& memory, double& load);
-  void InsertDynamicSystemInformation(Json::Value& index,
-                                      std::string const& instant);
+  void InsertDynamicSystemInformation(Json::Value& root,
+                                      std::string const& prefix);
   void InsertTimingData(Json::Value& root,
                         std::chrono::steady_clock::time_point steadyStart,
                         std::chrono::system_clock::time_point systemStart);
-  bool HasQueryFile(std::string const& file);
   static std::string GetCommandStr(std::vector<std::string> const& args);
-  static std::string ComputeSuffixHash(std::string const& command_str);
+  static std::string ComputeSuffixHash(std::string const& commandStr);
   static std::string ComputeSuffixTime(
     cm::optional<std::chrono::system_clock::time_point> time = cm::nullopt);
   static bool IsInstrumentableTargetType(cm::TargetType type);
   static Json::Value ResourceUsageToJSON(ProcessMetrics const& usage);
-  void PrepareDataForCDash(std::string const& data_dir,
-                           std::string const& index_path);
+  void PrepareDataForCDash(std::string const& dataDir,
+                           std::string const& indexPath);
   std::string GetCompileTraceFile(std::vector<std::string> const& command,
                                   Json::Value const& outputs,
                                   std::string const& workingDir);
@@ -160,36 +179,36 @@ private:
                                long int oldTimestamp,
                                std::string const& commandHash,
                                std::string const& suffixTime);
-  void RemoveCompileTraceFile(Json::Value const& snippetData);
   void RemoveOldFiles(std::string const& dataSubdir);
-  void WriteTraceFile(Json::Value const& index, std::string const& trace_name);
+  void WriteTraceFile(Json::Value const& index, std::string const& traceName);
   Json::Value BuildTraceEvent(std::vector<uint64_t>& workers,
                               Json::Value const& snippetData);
   size_t AssignTargetToTraceThread(std::vector<uint64_t>& workers,
                                    uint64_t timeStart, uint64_t duration);
   void ResetQueries();
-  std::string binaryDir;
-  std::string timingDirv1;
-  std::string userTimingDirv1;
-  std::string cdashDir;
-  std::string dataDir;
-  std::set<cmInstrumentationQuery::Option> options;
-  std::set<cmInstrumentationQuery::Hook> hooks;
-  std::vector<Callback> callbacks;
-  std::vector<std::string> queryFiles;
-  static std::map<std::string, std::string> cdashSnippetsMap;
-  Json::Value preTestStats;
-  std::string errorMsg;
-  bool hasQuery = false;
-  bool ranSystemChecks = false;
-  bool ranOSCheck = false;
-  Json::Value customContent = Json::objectValue;
-  std::map<std::string, Json::Value> configureSnippetData;
+  std::string BinaryDir;
+  std::string TimingDirV1;
+  std::string UserTimingDirV1;
+  std::string CDashDir;
+  std::string DataDir;
+  std::set<cmInstrumentationQuery::Option> Options;
+  std::set<cmInstrumentationQuery::Hook> Hooks;
+  std::vector<Callback> Callbacks;
+  Json::Value PreTestStats;
+  std::string ErrorMsg;
+  std::string CTestID;
+  std::string InstallID;
+  bool Disabled = false;
+  bool HasQueryFlag = false;
+  bool RanSystemChecks = false;
+  bool RanOSCheck = false;
+  Json::Value CustomContent = Json::objectValue;
+  std::map<std::string, Json::Value> ConfigureSnippetData;
 #ifndef CMAKE_BOOTSTRAP
-  std::unique_ptr<cmsys::SystemInformation> systemInformation;
+  std::unique_ptr<cmsys::SystemInformation> SystemInformation;
   cmsys::SystemInformation& GetSystemInformation();
 #endif
-  int writtenJsonQueries = 0;
-  cmFileLock buildLock; // non-blocking
-  cmFileLock indexLock; // never held alongside buildLock
+  int WrittenJsonQueries = 0;
+  cmFileLock BuildLock; // non-blocking
+  cmFileLock IndexLock; // never held alongside BuildLock
 };

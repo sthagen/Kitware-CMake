@@ -39,12 +39,18 @@ else()
 
     # prefer the environment variable CXX
     if(NOT $ENV{CXX} STREQUAL "")
-      get_filename_component(CMAKE_CXX_COMPILER_INIT $ENV{CXX} PROGRAM PROGRAM_ARGS CMAKE_CXX_FLAGS_ENV_INIT)
+      block(SCOPE_FOR POLICIES)
+        cmake_policy(SET CMP0236 NEW)
+        get_filename_component(CMAKE_CXX_COMPILER_INIT "$ENV{CXX}" PROGRAM PROGRAM_ARGS CMAKE_CXX_FLAGS_ENV_INIT)
+      endblock()
       if(CMAKE_CXX_FLAGS_ENV_INIT)
         set(CMAKE_CXX_COMPILER_ARG1 "${CMAKE_CXX_FLAGS_ENV_INIT}" CACHE STRING "Arguments to CXX compiler")
       endif()
       if(NOT EXISTS ${CMAKE_CXX_COMPILER_INIT})
-        message(FATAL_ERROR "Could not find the compiler specified in the environment variable CXX:\n$ENV{CXX}.\n${CMAKE_CXX_COMPILER_INIT}")
+        message(FATAL_ERROR
+          "Could not find the compiler specified in the environment variable CXX:\n"
+          "  $ENV{CXX}\n"
+          "  ${CMAKE_CXX_COMPILER_INIT}")
       endif()
     endif()
 
@@ -57,13 +63,13 @@ else()
 
     # finally list compilers to try
     if(NOT CMAKE_CXX_COMPILER_INIT)
-      set(CMAKE_CXX_COMPILER_LIST CC ${_CMAKE_TOOLCHAIN_PREFIX}c++ ${_CMAKE_TOOLCHAIN_PREFIX}g++ aCC cl bcc xlC)
+      set(CMAKE_CXX_COMPILER_LIST CC ${_CMAKE_TOOLCHAIN_PREFIX}c++ ${_CMAKE_TOOLCHAIN_PREFIX}g++ aCC cl bcc64x bcc xlC)
       if(NOT CMAKE_HOST_WIN32)
         # FIXME(#24314): Add support for the GNU-like icpx compiler driver
         # on Windows, first introduced by Intel oneAPI 2023.0.
         list(APPEND CMAKE_CXX_COMPILER_LIST icpx)
       endif()
-      list(APPEND CMAKE_CXX_COMPILER_LIST icx clang++)
+      list(APPEND CMAKE_CXX_COMPILER_LIST icx clang++ dpclang++)
     endif()
 
     _cmake_find_compiler(CXX)
@@ -137,6 +143,7 @@ else()
     # They pre-date our support for the GNU-like variant targeting the
     # MSVC ABI so we do not consider that here.
     if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
+      OR "x${CMAKE_CXX_COMPILER_ID}" STREQUAL "xDPClang"
       OR "x${CMAKE_CXX_COMPILER_ID}" STREQUAL "xIntelLLVM")
       if("x${CMAKE_CXX_SIMULATE_ID}" STREQUAL "xMSVC")
         set(CMAKE_CXX_COMPILER_FRONTEND_VARIANT "MSVC")
@@ -166,7 +173,7 @@ if (NOT _CMAKE_TOOLCHAIN_PREFIX)
 
   if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|QCC|LCC")
     get_filename_component(COMPILER_BASENAME "${CMAKE_CXX_COMPILER}" NAME)
-    if (COMPILER_BASENAME MATCHES "^(.+-)?(clang\\+\\+|[gc]\\+\\+|clang-cl)(-?[0-9]+(\\.[0-9]+)*)?(-[^.]+)?(\\.exe)?$")
+    if (COMPILER_BASENAME MATCHES "^(.+-)?(dpclang\\+\\+|dpclang-cl|clang\\+\\+|[gc]\\+\\+|clang-cl)(-?[0-9]+(\\.[0-9]+)*)?(-[^.]+)?(\\.exe)?$")
       set(_CMAKE_TOOLCHAIN_PREFIX ${CMAKE_MATCH_1})
       set(_CMAKE_TOOLCHAIN_SUFFIX ${CMAKE_MATCH_3})
       set(_CMAKE_COMPILER_SUFFIX ${CMAKE_MATCH_5})

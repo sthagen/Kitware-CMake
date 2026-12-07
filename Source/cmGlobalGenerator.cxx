@@ -10,10 +10,10 @@
 #include <functional>
 #include <initializer_list>
 #include <iterator>
+#include <memory>
 #include <sstream>
 #include <utility>
 
-#include <cm/memory>
 #include <cm/optional>
 #include <cmext/algorithm>
 #include <cmext/string_view>
@@ -37,6 +37,7 @@
 #include "cmCustomCommandTypes.h"
 #include "cmDiagnostics.h"
 #include "cmDuration.h"
+#include "cmExecutionStatus.h"
 #include "cmExperimental.h"
 #include "cmExportBuildFileGenerator.h"
 #include "cmExternalMakefileProjectGenerator.h"
@@ -51,6 +52,7 @@
 #include "cmInstallGenerator.h"
 #include "cmInstallRuntimeDependencySet.h"
 #include "cmInstallSbomGenerator.h"
+#include "cmLinkItem.h"
 #include "cmLinkLineComputer.h"
 #include "cmList.h"
 #include "cmListFileCache.h"
@@ -62,6 +64,7 @@
 #include "cmPolicies.h"
 #include "cmRange.h"
 #include "cmRule.h"
+#include "cmRuleHelper.h"
 #include "cmSbomArguments.h"
 #include "cmSourceFile.h"
 #include "cmState.h"
@@ -191,15 +194,15 @@ bool cmGlobalGenerator::SetGeneratorInstance(std::string const& i,
 
   mf->IssueMessage(MessageType::FATAL_ERROR,
                    cmStrCat("Generator\n"
-                            "  ",
+                            "  "_s,
                             this->GetName(),
                             "\n"
                             "does not support instance specification, but "
                             "instance\n"
-                            "  ",
+                            "  "_s,
                             i,
                             "\n"
-                            "was specified."));
+                            "was specified."_s));
   return false;
 }
 
@@ -213,14 +216,14 @@ bool cmGlobalGenerator::SetGeneratorPlatform(std::string const& p,
   mf->IssueMessage(
     MessageType::FATAL_ERROR,
     cmStrCat("Generator\n"
-             "  ",
+             "  "_s,
              this->GetName(),
              "\n"
              "does not support platform specification, but platform\n"
-             "  ",
+             "  "_s,
              p,
              "\n"
-             "was specified."));
+             "was specified."_s));
   return false;
 }
 
@@ -233,14 +236,14 @@ bool cmGlobalGenerator::SetGeneratorToolset(std::string const& ts, bool,
   mf->IssueMessage(
     MessageType::FATAL_ERROR,
     cmStrCat("Generator\n"
-             "  ",
+             "  "_s,
              this->GetName(),
              "\n"
              "does not support toolset specification, but toolset\n"
-             "  ",
+             "  "_s,
              ts,
              "\n"
-             "was specified."));
+             "was specified."_s));
   return false;
 }
 
@@ -267,12 +270,12 @@ void cmGlobalGenerator::ResolveLanguageCompiler(std::string const& lang,
                                                 cmMakefile* mf,
                                                 bool optional) const
 {
-  std::string langComp = cmStrCat("CMAKE_", lang, "_COMPILER");
+  std::string langComp = cmStrCat("CMAKE_"_s, lang, "_COMPILER"_s);
 
   if (!mf->GetDefinition(langComp)) {
     if (!optional) {
       cmSystemTools::Error(
-        cmStrCat(langComp, " not set, after EnableLanguage"));
+        cmStrCat(langComp, " not set, after EnableLanguage"_s));
     }
     return;
   }
@@ -360,30 +363,30 @@ cmExportFileGenerator::ExportInfo cmGlobalGenerator::FindInstallExportInfo(
 }
 
 #ifndef CMAKE_BOOTSTRAP
-cmSbomBuilder::SbomInfo cmGlobalGenerator::FindBuildSbomInfo(
+std::vector<std::string> cmGlobalGenerator::FindBuildSbomPackages(
   cmGeneratorTarget const* target) const
 {
-  cmSbomBuilder::SbomInfo info;
+  std::vector<std::string> packages;
   for (cmBuildSbomGenerator const* g : this->BuildSbomGenerators) {
     if (g->CoversTarget(target)) {
-      info.Packages.push_back(g->GetPackageName());
+      packages.push_back(g->GetPackageName());
     }
   }
-  std::sort(info.Packages.begin(), info.Packages.end());
-  return info;
+  std::sort(packages.begin(), packages.end());
+  return packages;
 }
 
-cmSbomBuilder::SbomInfo cmGlobalGenerator::FindInstallSbomInfo(
+std::vector<std::string> cmGlobalGenerator::FindInstallSbomPackages(
   cmGeneratorTarget const* target) const
 {
-  cmSbomBuilder::SbomInfo info;
+  std::vector<std::string> packages;
   for (cmInstallSbomGenerator const* g : this->InstallSbomGenerators) {
     if (g->CoversTarget(target)) {
-      info.Packages.push_back(g->GetPackageName());
+      packages.push_back(g->GetPackageName());
     }
   }
-  std::sort(info.Packages.begin(), info.Packages.end());
-  return info;
+  std::sort(packages.begin(), packages.end());
+  return packages;
 }
 #endif
 
@@ -422,7 +425,7 @@ bool cmGlobalGenerator::CheckTargetsForMissingSources() const
       if (target->GetAllConfigSources().empty()) {
         this->GetCMakeInstance()->IssueMessage(
           MessageType::FATAL_ERROR,
-          cmStrCat("No SOURCES given to target: ", target->GetName()),
+          cmStrCat("No SOURCES given to target: "_s, target->GetName()),
           target->GetBacktrace());
         failed = true;
       }
@@ -533,11 +536,11 @@ bool cmGlobalGenerator::FindMakeProgram(cmMakefile* mf)
     }
   }
   if (mf->GetDefinition("CMAKE_MAKE_PROGRAM").IsOff()) {
-    cmSystemTools::Error(
-      cmStrCat("CMake was unable to find a build program corresponding to \"",
-               this->GetName(),
-               "\".  CMAKE_MAKE_PROGRAM is not set.  You "
-               "probably need to select a different build tool."));
+    cmSystemTools::Error(cmStrCat(
+      "CMake was unable to find a build program corresponding to \""_s,
+      this->GetName(),
+      "\".  CMAKE_MAKE_PROGRAM is not set.  You "
+      "probably need to select a different build tool."_s));
     cmSystemTools::SetFatalErrorOccurred();
     return false;
   }
@@ -660,9 +663,9 @@ void cmGlobalGenerator::EnableLanguage(
   for (std::string const& li : cur_languages) {
     if (!this->LanguagesInProgress.insert(li).second) {
       mf->IssueMessage(MessageType::FATAL_ERROR,
-                       cmStrCat("Language '", li,
+                       cmStrCat("Language '"_s, li,
                                 "' is currently being enabled.  "
-                                "Recursive call not allowed."));
+                                "Recursive call not allowed."_s));
       cmSystemTools::SetFatalErrorOccurred();
       return;
     }
@@ -677,8 +680,8 @@ void cmGlobalGenerator::EnableLanguage(
         if (!cm::contains(this->LanguagesReadyForTryCompile, lang)) {
           this->TryCompileOuterMakefile->IssueMessage(
             MessageType::FATAL_ERROR,
-            cmStrCat("The test project needs language ", lang,
-                     " which is not enabled."));
+            cmStrCat("The test project needs language "_s, lang,
+                     " which is not enabled."_s));
           cmSystemTools::SetFatalErrorOccurred();
           return;
         }
@@ -689,7 +692,7 @@ void cmGlobalGenerator::EnableLanguage(
   // Variable scope to capture enable_language variables to be raised to root.
   std::unique_ptr<cmMakefile::VariablePushPop> variableScope;
   if (propagate) {
-    variableScope = cm::make_unique<cmMakefile::VariablePushPop>(mf);
+    variableScope = std::make_unique<cmMakefile::VariablePushPop>(mf);
   }
 
   bool fatalError = false;
@@ -704,7 +707,7 @@ void cmGlobalGenerator::EnableLanguage(
     rootBin = this->ConfiguredFilesPath;
   } else {
     rootBin =
-      cmStrCat(this->CMakeInstance->GetHomeOutputDirectory(), "/CMakeFiles");
+      cmStrCat(this->CMakeInstance->GetHomeOutputDirectory(), "/CMakeFiles"_s);
   }
   rootBin = cmStrCat(std::move(rootBin), '/', cmVersion::GetCMakeVersion());
 
@@ -774,7 +777,7 @@ void cmGlobalGenerator::EnableLanguage(
     mf->ReadListFile(systemFile);
     // load the CMakeSystem.cmake from the binary directory
     // this file is configured by the CMakeDetermineSystem.cmake file
-    fpath = cmStrCat(rootBin, "/CMakeSystem.cmake");
+    fpath = cmStrCat(rootBin, "/CMakeSystem.cmake"_s);
     mf->ReadListFile(fpath);
   }
 
@@ -824,10 +827,11 @@ void cmGlobalGenerator::EnableLanguage(
       // directory
       if (!cmSystemTools::FileIsFullPath(setupFile) &&
           !cmHasLiteralSuffix(setupFile, ".cmake")) {
-        std::string mfile = mf->GetModulesFile(cmStrCat(setupFile, ".cmake"));
+        std::string mfile =
+          mf->GetModulesFile(cmStrCat(setupFile, ".cmake"_s));
         if (mfile.empty()) {
           cmSystemTools::Error(cmStrCat(
-            "CMAKE_PROJECT_TOP_LEVEL_INCLUDES module:\n  ", setupFile));
+            "CMAKE_PROJECT_TOP_LEVEL_INCLUDES module:\n  "_s, setupFile));
           mf->GetState()->SetInTopLevelIncludes(false);
           return;
         }
@@ -837,21 +841,21 @@ void cmGlobalGenerator::EnableLanguage(
         setupFile, mf->GetCurrentSourceDirectory());
       if (!cmSystemTools::FileExists(absSetupFile)) {
         cmSystemTools::Error(
-          cmStrCat("CMAKE_PROJECT_TOP_LEVEL_INCLUDES file does not exist: ",
+          cmStrCat("CMAKE_PROJECT_TOP_LEVEL_INCLUDES file does not exist: "_s,
                    setupFile));
         mf->GetState()->SetInTopLevelIncludes(false);
         return;
       }
       if (cmSystemTools::FileIsDirectory(absSetupFile)) {
         cmSystemTools::Error(
-          cmStrCat("CMAKE_PROJECT_TOP_LEVEL_INCLUDES file is a directory: ",
+          cmStrCat("CMAKE_PROJECT_TOP_LEVEL_INCLUDES file is a directory: "_s,
                    setupFile));
         mf->GetState()->SetInTopLevelIncludes(false);
         return;
       }
       if (!mf->ReadListFile(absSetupFile)) {
         cmSystemTools::Error(
-          cmStrCat("Failed reading CMAKE_PROJECT_TOP_LEVEL_INCLUDES file: ",
+          cmStrCat("Failed reading CMAKE_PROJECT_TOP_LEVEL_INCLUDES file: "_s,
                    setupFile));
         mf->GetState()->SetInTopLevelIncludes(false);
         return;
@@ -910,8 +914,8 @@ void cmGlobalGenerator::EnableLanguage(
     // Load it if we have not enabled the language anywhere yet, or
     // if we have not loaded compiler information in this directory.
     if (!this->GetLanguageEnabled(lang) ||
-        !mf->GetDefinition(cmStrCat("CMAKE_", lang, "_COMPILER_LOADED"))) {
-      fpath = cmStrCat(rootBin, "/CMake", lang, "Compiler.cmake");
+        !mf->GetDefinition(cmStrCat("CMAKE_"_s, lang, "_COMPILER_LOADED"_s))) {
+      fpath = cmStrCat(rootBin, "/CMake"_s, lang, "Compiler.cmake"_s);
 
       // If the existing build tree was already configured with this
       // version of CMake then try to load the configured file first
@@ -919,7 +923,7 @@ void cmGlobalGenerator::EnableLanguage(
       if (cmSystemTools::FileExists(fpath)) {
         if (!mf->ReadListFile(fpath)) {
           cmSystemTools::Error(
-            cmStrCat("Could not find cmake module file: ", fpath));
+            cmStrCat("Could not find cmake module file: "_s, fpath));
         }
         // if this file was found then the language was already determined
         // to be working
@@ -940,11 +944,11 @@ void cmGlobalGenerator::EnableLanguage(
       // if the CMake(LANG)Compiler.cmake file was not found then
       // load CMakeDetermine(LANG)Compiler.cmake
       std::string determineCompiler =
-        cmStrCat("CMakeDetermine", lang, "Compiler.cmake");
+        cmStrCat("CMakeDetermine"_s, lang, "Compiler.cmake"_s);
       std::string determineFile = mf->GetModulesFile(determineCompiler);
       if (!mf->ReadListFile(determineFile)) {
         cmSystemTools::Error(
-          cmStrCat("Could not find cmake module file: ", determineCompiler));
+          cmStrCat("Could not find cmake module file: "_s, determineCompiler));
       }
       if (cmSystemTools::GetFatalErrorOccurred()) {
         return;
@@ -958,9 +962,9 @@ void cmGlobalGenerator::EnableLanguage(
         // put ${CMake_(LANG)_COMPILER_ENV_VAR}=${CMAKE_(LANG)_COMPILER
         // into the environment, in case user scripts want to run
         // configure, or sub cmakes
-        std::string compilerName = cmStrCat("CMAKE_", lang, "_COMPILER");
+        std::string compilerName = cmStrCat("CMAKE_"_s, lang, "_COMPILER"_s);
         std::string compilerEnv =
-          cmStrCat("CMAKE_", lang, "_COMPILER_ENV_VAR");
+          cmStrCat("CMAKE_"_s, lang, "_COMPILER_ENV_VAR"_s);
         std::string const& envVar = mf->GetRequiredDefinition(compilerEnv);
         std::string const& envVarValue =
           mf->GetRequiredDefinition(compilerName);
@@ -970,10 +974,10 @@ void cmGlobalGenerator::EnableLanguage(
 
       // if determineLanguage was called then load the file it
       // configures CMake(LANG)Compiler.cmake
-      fpath = cmStrCat(rootBin, "/CMake", lang, "Compiler.cmake");
+      fpath = cmStrCat(rootBin, "/CMake"_s, lang, "Compiler.cmake"_s);
       if (!mf->ReadListFile(fpath)) {
         cmSystemTools::Error(
-          cmStrCat("Could not find cmake module file: ", fpath));
+          cmStrCat("Could not find cmake module file: "_s, fpath));
       }
       this->SetLanguageEnabledFlag(lang, mf);
       needSetLanguageEnabledMaps[lang] = true;
@@ -1002,8 +1006,9 @@ void cmGlobalGenerator::EnableLanguage(
     }
 
     // Check that the compiler was found.
-    std::string compilerName = cmStrCat("CMAKE_", lang, "_COMPILER");
-    std::string compilerEnv = cmStrCat("CMAKE_", lang, "_COMPILER_ENV_VAR");
+    std::string compilerName = cmStrCat("CMAKE_"_s, lang, "_COMPILER"_s);
+    std::string compilerEnv =
+      cmStrCat("CMAKE_"_s, lang, "_COMPILER_ENV_VAR"_s);
     std::ostringstream noCompiler;
     cmValue compilerFile = mf->GetDefinition(compilerName);
     if (!cmNonempty(compilerFile) || cmIsNOTFOUND(*compilerFile)) {
@@ -1039,7 +1044,7 @@ void cmGlobalGenerator::EnableLanguage(
         // The compiler was not found and it is not optional.  Remove
         // CMake(LANG)Compiler.cmake so we try again next time CMake runs.
         std::string compilerLangFile =
-          cmStrCat(rootBin, "/CMake", lang, "Compiler.cmake");
+          cmStrCat(rootBin, "/CMake"_s, lang, "Compiler.cmake"_s);
         cmSystemTools::RemoveFile(compilerLangFile);
         if (!this->CMakeInstance->GetIsInTryCompile()) {
           this->PrintCompilerAdvice(noCompiler, lang,
@@ -1051,16 +1056,16 @@ void cmGlobalGenerator::EnableLanguage(
     }
 
     std::string langLoadedVar =
-      cmStrCat("CMAKE_", lang, "_INFORMATION_LOADED");
+      cmStrCat("CMAKE_"_s, lang, "_INFORMATION_LOADED"_s);
     if (!mf->GetDefinition(langLoadedVar)) {
-      fpath = cmStrCat("CMake", lang, "Information.cmake");
+      fpath = cmStrCat("CMake"_s, lang, "Information.cmake"_s);
       std::string informationFile = mf->GetModulesFile(fpath);
       if (informationFile.empty()) {
         cmSystemTools::Error(
-          cmStrCat("Could not find cmake module file: ", fpath));
+          cmStrCat("Could not find cmake module file: "_s, fpath));
       } else if (!mf->ReadListFile(informationFile)) {
-        cmSystemTools::Error(
-          cmStrCat("Could not process cmake module file: ", informationFile));
+        cmSystemTools::Error(cmStrCat(
+          "Could not process cmake module file: "_s, informationFile));
       }
     }
     if (needSetLanguageEnabledMaps[lang]) {
@@ -1075,53 +1080,54 @@ void cmGlobalGenerator::EnableLanguage(
     // If the language is untested then test it now with a try compile.
     if (needTestLanguage[lang]) {
       if (!this->CMakeInstance->GetIsInTryCompile()) {
-        std::string testLang = cmStrCat("CMakeTest", lang, "Compiler.cmake");
+        std::string testLang =
+          cmStrCat("CMakeTest"_s, lang, "Compiler.cmake"_s);
         std::string ifpath = mf->GetModulesFile(testLang);
         if (!mf->ReadListFile(ifpath)) {
           cmSystemTools::Error(
-            cmStrCat("Could not find cmake module file: ", testLang));
+            cmStrCat("Could not find cmake module file: "_s, testLang));
         }
         std::string compilerWorks =
-          cmStrCat("CMAKE_", lang, "_COMPILER_WORKS");
+          cmStrCat("CMAKE_"_s, lang, "_COMPILER_WORKS"_s);
         // if the compiler did not work, then remove the
         // CMake(LANG)Compiler.cmake file so that it will get tested the
         // next time cmake is run
         if (!mf->IsOn(compilerWorks)) {
           std::string compilerLangFile =
-            cmStrCat(rootBin, "/CMake", lang, "Compiler.cmake");
+            cmStrCat(rootBin, "/CMake"_s, lang, "Compiler.cmake"_s);
           cmSystemTools::RemoveFile(compilerLangFile);
         }
       } // end if in try compile
     } // end need test language
 
     // load linker configuration, if required
-    if (mf->IsOn(cmStrCat("CMAKE_", lang, "_COMPILER_WORKS")) &&
-        mf->IsOn(cmStrCat("CMAKE_", lang, "_USE_LINKER_INFORMATION"))) {
+    if (mf->IsOn(cmStrCat("CMAKE_"_s, lang, "_COMPILER_WORKS"_s)) &&
+        mf->IsOn(cmStrCat("CMAKE_"_s, lang, "_USE_LINKER_INFORMATION"_s))) {
       std::string langLinkerLoadedVar =
-        cmStrCat("CMAKE_", lang, "_LINKER_INFORMATION_LOADED");
+        cmStrCat("CMAKE_"_s, lang, "_LINKER_INFORMATION_LOADED"_s);
       if (!mf->GetDefinition(langLinkerLoadedVar)) {
-        fpath = cmStrCat("CMake", lang, "LinkerInformation.cmake");
+        fpath = cmStrCat("CMake"_s, lang, "LinkerInformation.cmake"_s);
         std::string informationFile = mf->GetModulesFile(fpath);
         if (informationFile.empty()) {
-          informationFile = mf->GetModulesFile(cmStrCat("Internal/", fpath));
+          informationFile = mf->GetModulesFile(cmStrCat("Internal/"_s, fpath));
         }
         if (informationFile.empty()) {
           cmSystemTools::Error(
-            cmStrCat("Could not find cmake module file: ", fpath));
+            cmStrCat("Could not find cmake module file: "_s, fpath));
         } else if (!mf->ReadListFile(informationFile)) {
           cmSystemTools::Error(cmStrCat(
-            "Could not process cmake module file: ", informationFile));
+            "Could not process cmake module file: "_s, informationFile));
         }
       }
 
       if (needTestLanguage[lang]) {
         if (!this->CMakeInstance->GetIsInTryCompile()) {
           std::string testLang =
-            cmStrCat("Internal/CMakeInspect", lang, "Linker.cmake");
+            cmStrCat("Internal/CMakeInspect"_s, lang, "Linker.cmake"_s);
           std::string ifpath = mf->GetModulesFile(testLang);
           if (!mf->ReadListFile(ifpath)) {
             cmSystemTools::Error(
-              cmStrCat("Could not find cmake module file: ", testLang));
+              cmStrCat("Could not find cmake module file: "_s, testLang));
           }
         }
       }
@@ -1135,8 +1141,8 @@ void cmGlobalGenerator::EnableLanguage(
   // the project First load the project compatibility file if it is in
   // cmake
   std::string projectCompatibility =
-    cmStrCat(cmSystemTools::GetCMakeRoot(), "/Modules/",
-             mf->GetSafeDefinition("PROJECT_NAME"), "Compatibility.cmake");
+    cmStrCat(cmSystemTools::GetCMakeRoot(), "/Modules/"_s,
+             mf->GetSafeDefinition("PROJECT_NAME"), "Compatibility.cmake"_s);
   if (cmSystemTools::FileExists(projectCompatibility)) {
     mf->ReadListFile(projectCompatibility);
   }
@@ -1158,7 +1164,6 @@ void cmGlobalGenerator::EnableLanguage(
     cmStateSnapshot snapshot = mf->GetStateSnapshot();
     bool warnCMP0220 = false;
     for (std::string const& key : snapshot.LocalKeys()) {
-      // Should never need to propagate unsets
       if (!key.empty()) {
         if (mf->RaiseToRoot(key, snapshot.GetDefinition(key).GetCStr()) ==
             cmStateSnapshot::WarnCMP0220::Yes) {
@@ -1196,7 +1201,7 @@ void cmGlobalGenerator::PrintCompilerAdvice(std::ostream& os,
 void cmGlobalGenerator::CheckCompilerIdCompatibility(
   cmMakefile* mf, std::string const& lang) const
 {
-  std::string compilerIdVar = cmStrCat("CMAKE_", lang, "_COMPILER_ID");
+  std::string compilerIdVar = cmStrCat("CMAKE_"_s, lang, "_COMPILER_ID"_s);
   std::string const compilerId = mf->GetSafeDefinition(compilerIdVar);
 
   if (compilerId == "XLClang") {
@@ -1210,7 +1215,7 @@ void cmGlobalGenerator::CheckCompilerIdCompatibility(
               "Converting "_s, lang,
               R"( compiler id "XLClang" to "XL" for compatibility.)"_s));
         }
-        CM_FALLTHROUGH;
+        [[fallthrough]];
       case cmPolicies::OLD:
         // OLD behavior is to convert XLClang to XL.
         mf->AddDefinition(compilerIdVar, "XL");
@@ -1231,7 +1236,7 @@ void cmGlobalGenerator::CheckCompilerIdCompatibility(
             cmStrCat("Converting "_s, lang,
                      R"( compiler id "LCC" to "GNU" for compatibility.)"_s));
         }
-        CM_FALLTHROUGH;
+        [[fallthrough]];
       case cmPolicies::OLD:
         // OLD behavior is to convert LCC to GNU.
         mf->AddDefinition(compilerIdVar, "GNU");
@@ -1244,9 +1249,12 @@ void cmGlobalGenerator::CheckCompilerIdCompatibility(
         }
         {
           // Fix compiler versions.
-          std::string version = cmStrCat("CMAKE_", lang, "_COMPILER_VERSION");
-          std::string emulated = cmStrCat("CMAKE_", lang, "_SIMULATE_VERSION");
-          std::string emulatedId = cmStrCat("CMAKE_", lang, "_SIMULATE_ID");
+          std::string version =
+            cmStrCat("CMAKE_"_s, lang, "_COMPILER_VERSION"_s);
+          std::string emulated =
+            cmStrCat("CMAKE_"_s, lang, "_SIMULATE_VERSION"_s);
+          std::string emulatedId =
+            cmStrCat("CMAKE_"_s, lang, "_SIMULATE_ID"_s);
           std::string const& actual = mf->GetRequiredDefinition(emulated);
           mf->AddDefinition(version, actual);
           mf->RemoveDefinition(emulatedId);
@@ -1279,7 +1287,7 @@ std::string cmGlobalGenerator::GetLanguageOutputExtension(
   // and in this map, so it will not be compiled but will just be used.
   std::string const& ext = source.GetExtension();
   if (!ext.empty()) {
-    if (this->OutputExtensions.count(ext)) {
+    if (cm::contains(this->OutputExtensions, ext)) {
       return ext;
     }
   }
@@ -1317,11 +1325,7 @@ cm::string_view cmGlobalGenerator::GetLanguageFromExtension(
   if (ext.front() == '.') {
     ext = ext.substr(1);
   }
-#if __cplusplus >= 201402L || defined(_MSVC_LANG) && _MSVC_LANG >= 201402L
   auto const it = this->ExtensionToLanguage.find(ext);
-#else
-  auto const it = this->ExtensionToLanguage.find(std::string(ext));
-#endif
   if (it != this->ExtensionToLanguage.end()) {
     return it->second;
   }
@@ -1369,7 +1373,7 @@ void cmGlobalGenerator::SetLanguageEnabledMaps(std::string const& l,
     return;
   }
 
-  std::string linkerPrefVar = cmStrCat("CMAKE_", l, "_LINKER_PREFERENCE");
+  std::string linkerPrefVar = cmStrCat("CMAKE_"_s, l, "_LINKER_PREFERENCE"_s);
   cmValue linkerPref = mf->GetDefinition(linkerPrefVar);
   int preference = 0;
   if (cmNonempty(linkerPref)) {
@@ -1388,14 +1392,15 @@ void cmGlobalGenerator::SetLanguageEnabledMaps(std::string const& l,
 
   if (preference < 0) {
     std::string msg =
-      cmStrCat(linkerPrefVar, " is negative, adjusting it to 0");
+      cmStrCat(linkerPrefVar, " is negative, adjusting it to 0"_s);
     cmSystemTools::Message(msg, "Warning");
     preference = 0;
   }
 
   this->LanguageToLinkerPreference[l] = preference;
 
-  std::string outputExtensionVar = cmStrCat("CMAKE_", l, "_OUTPUT_EXTENSION");
+  std::string outputExtensionVar =
+    cmStrCat("CMAKE_"_s, l, "_OUTPUT_EXTENSION"_s);
   if (cmValue p = mf->GetDefinition(outputExtensionVar)) {
     std::string outputExtension = *p;
     this->LanguageToOutputExtension[l] = outputExtension;
@@ -1412,7 +1417,7 @@ void cmGlobalGenerator::SetLanguageEnabledMaps(std::string const& l,
     cmList emitList{ emitValues };
     for (std::string const& v : emitList) {
       std::string emitOutputExtension =
-        cmStrCat("CMAKE_Rust_EMIT_", v, "_OUTPUT_EXTENSION");
+        cmStrCat("CMAKE_Rust_EMIT_"_s, v, "_OUTPUT_EXTENSION"_s);
       if (cmValue outputExtension = mf->GetDefinition(emitOutputExtension)) {
         this->RustEmitToOutputExtension[v] = outputExtension;
       }
@@ -1425,7 +1430,7 @@ void cmGlobalGenerator::SetLanguageEnabledMaps(std::string const& l,
   this->FillExtensionToLanguageMap(l, mf);
 
   std::string ignoreExtensionsVar =
-    cmStrCat("CMAKE_", l, "_IGNORE_EXTENSIONS");
+    cmStrCat("CMAKE_"_s, l, "_IGNORE_EXTENSIONS"_s);
   std::string ignoreExts = mf->GetSafeDefinition(ignoreExtensionsVar);
   cmList extensionList{ ignoreExts };
   for (std::string const& i : extensionList) {
@@ -1436,7 +1441,8 @@ void cmGlobalGenerator::SetLanguageEnabledMaps(std::string const& l,
 void cmGlobalGenerator::FillExtensionToLanguageMap(std::string const& l,
                                                    cmMakefile* mf)
 {
-  std::string extensionsVar = cmStrCat("CMAKE_", l, "_SOURCE_FILE_EXTENSIONS");
+  std::string extensionsVar =
+    cmStrCat("CMAKE_"_s, l, "_SOURCE_FILE_EXTENSIONS"_s);
   std::string const& exts = mf->GetSafeDefinition(extensionsVar);
   cmList extensionList{ exts };
   for (std::string const& i : extensionList) {
@@ -1468,7 +1474,7 @@ bool cmGlobalGenerator::IgnoreFile(cm::string_view ext) const
   if (!this->GetLanguageFromExtension(ext).empty()) {
     return false;
   }
-  return (this->IgnoreExtensions.count(std::string(ext)) > 0);
+  return (cm::contains(this->IgnoreExtensions, std::string(ext)));
 }
 
 bool cmGlobalGenerator::GetLanguageEnabled(std::string const& l) const
@@ -1506,7 +1512,7 @@ void cmGlobalGenerator::Configure()
   snapshot.GetDirectory().SetCurrentBinary(
     this->CMakeInstance->GetHomeOutputDirectory());
 
-  auto dirMfu = cm::make_unique<cmMakefile>(this, snapshot);
+  auto dirMfu = std::make_unique<cmMakefile>(this, snapshot);
   auto* dirMf = dirMfu.get();
   this->Makefiles.push_back(std::move(dirMfu));
   dirMf->SetRecursionDepth(this->RecursionDepth);
@@ -1518,11 +1524,11 @@ void cmGlobalGenerator::Configure()
   if (this->ExtraGenerator && !this->CMakeInstance->GetIsInTryCompile()) {
     this->CMakeInstance->IssueMessage(
       MessageType::WARNING,
-      cmStrCat("Support for \"Extra Generators\" like\n  ",
+      cmStrCat("Support for \"Extra Generators\" like\n  "_s,
                this->ExtraGenerator->GetName(),
                "\nis deprecated and will be removed from a future version "
                "of CMake.  IDEs may use the cmake-file-api(7) to view "
-               "CMake-generated project build trees."));
+               "CMake-generated project build trees."_s));
   }
 
   // now do it
@@ -1543,6 +1549,8 @@ void cmGlobalGenerator::Configure()
 
   this->ReserveGlobalTargetCodegen();
 
+  this->ConfigureRules();
+
   // update the cache entry for the number of local generators, this is used
   // for progress
   this->GetCMakeInstance()->AddCacheEntry(
@@ -1553,8 +1561,6 @@ void cmGlobalGenerator::Configure()
 void cmGlobalGenerator::CreateGenerationObjects(TargetTypes targetTypes)
 {
   this->CreateLocalGenerators();
-
-  this->CreateCustomCommandsFromRules();
 
   // Commit side effects only if we are actually generating
   if (targetTypes == TargetTypes::AllTargets) {
@@ -1620,12 +1626,12 @@ bool cmGlobalGenerator::CheckALLOW_DUPLICATE_CUSTOM_TARGETS() const
   cmSystemTools::Error(
     cmStrCat("This project has enabled the ALLOW_DUPLICATE_CUSTOM_TARGETS "
              "global property.  "
-             "The \"",
+             "The \""_s,
              this->GetName(),
              "\" generator does not support "
              "duplicate custom targets.  "
              "Consider using a Makefiles generator or fix the project to not "
-             "use duplicate target names."));
+             "use duplicate target names."_s));
   return false;
 }
 
@@ -1651,14 +1657,14 @@ bool cmGlobalGenerator::UnsupportedVariableIsDefined(std::string const& name,
     this->GetCMakeInstance()->IssueMessage(
       MessageType::FATAL_ERROR,
       cmStrCat("Generator\n"
-               "  ",
+               "  "_s,
                this->GetName(),
                "\n"
                "does not support variable\n"
-               "  ",
+               "  "_s,
                name,
                "\n"
-               "but it has been specified."));
+               "but it has been specified."_s));
     return true;
   }
 
@@ -1694,7 +1700,7 @@ bool cmGlobalGenerator::Compute()
     } else {
       this->GetCMakeInstance()->IssueMessage(
         MessageType::FATAL_ERROR,
-        cmStrCat("Unsupported intermediate directory strategy '", *v, '\''));
+        cmStrCat("Unsupported intermediate directory strategy '"_s, *v, '\''));
       return false;
     }
   }
@@ -1709,7 +1715,7 @@ bool cmGlobalGenerator::Compute()
     } else {
       this->GetCMakeInstance()->IssueMessage(
         MessageType::FATAL_ERROR,
-        cmStrCat("Unsupported autogen intermediate directory strategy '", *v,
+        cmStrCat("Unsupported autogen intermediate directory strategy '"_s, *v,
                  '\''));
       return false;
     }
@@ -1750,7 +1756,7 @@ bool cmGlobalGenerator::Compute()
 
 #ifndef CMAKE_BOOTSTRAP
   this->QtAutoGen =
-    cm::make_unique<cmQtAutoGenGlobalInitializer>(this->LocalGenerators);
+    std::make_unique<cmQtAutoGenGlobalInitializer>(this->LocalGenerators);
   if (!this->QtAutoGen->InitializeCustomTargets()) {
     return false;
   }
@@ -1829,12 +1835,12 @@ bool cmGlobalGenerator::Compute()
     if (formatArgs.GetFormat() == cmSbomArguments::SbomFormat::NONE) {
       this->Makefiles[0]->IssueMessage(
         MessageType::FATAL_ERROR,
-        cmStrCat("CMAKE_INSTALL_SBOM_FORMATS given invalid format \"",
-                 *sbomFormat, "\"."));
+        cmStrCat("CMAKE_INSTALL_SBOM_FORMATS given invalid format \""_s,
+                 *sbomFormat, "\"."_s));
       return false;
     }
 
-    std::string projectName = this->LocalGenerators[0]->GetProjectName();
+    std::string const projectName = this->LocalGenerators[0]->GetProjectName();
     for (auto& exportSet : this->ExportSets) {
       bool isCovered =
         std::any_of(this->InstallSbomGenerators.cbegin(),
@@ -1850,14 +1856,20 @@ bool cmGlobalGenerator::Compute()
       args.Format = *sbomFormat;
       args.ProjectName = projectName;
       args.PackageName = exportSet.first;
+      cmExecutionStatus status(*this->Makefiles[0]);
+      if (!args.SetMetadataFromProject(status)) {
+        this->Makefiles[0]->IssueMessage(MessageType::FATAL_ERROR,
+                                         status.GetError());
+        return false;
+      }
       std::string dest = args.GetDefaultDestination(
         cm::InstallDirs::GetLibraryDirectory(this->Makefiles[0].get()));
 
-      auto installGen = cm::make_unique<cmInstallSbomGenerator>(
-        std::vector<cmExportSet*>{ &exportSet.second }, dest, "",
+      auto installGen = std::make_unique<cmInstallSbomGenerator>(
+        std::vector<cmExportSet*>{ &exportSet.second }, std::move(dest), "",
         std::vector<std::string>(), "",
         cmInstallGenerator::SelectMessageLevel(this->Makefiles[0].get()),
-        false, std::move(args),
+        false, args,
         cmInstallGenerator::CaptureContext(this->Makefiles[0].get()));
 
       cmInstallSbomGenerator const* rawPtr = installGen.get();
@@ -2014,7 +2026,7 @@ void cmGlobalGenerator::Generate()
                "For compatibility with older versions of CMake, the "
                "install_name "
                "fields for the following targets are still affected by RPATH "
-               "settings:\n",
+               "settings:\n"_s,
                cmWrap(" ", this->CMP0068WarnTargets, "\n", "")));
   }
 
@@ -2025,7 +2037,7 @@ void cmGlobalGenerator::Generate()
         cmPolicies::GetPolicyWarning(cmPolicies::CMP0224),
         "\n"
         "For compatibility with older versions of CMake, the fixtures of the "
-        "following tests will use EACH_TEST_SEPARATELY mode:\n",
+        "following tests will use EACH_TEST_SEPARATELY mode:\n"_s,
         cmWrap(" ", this->CMP0224WarnTests, "\n", "")));
   }
 }
@@ -2058,7 +2070,7 @@ void cmGlobalGenerator::WriteInstallJson() const
   }
   this->WriteJsonContent(
     cmStrCat(this->CMakeInstance->GetHomeOutputDirectory(),
-             "/CMakeFiles/InstallScripts.json"),
+             "/CMakeFiles/InstallScripts.json"_s),
     index);
 }
 #endif
@@ -2183,7 +2195,7 @@ void cmGlobalGenerator::WriteCxxImportErrorModules()
         importError["modules"] = modulesArray;
         moduleInfo["import-error"] = importError;
 
-        cmGeneratedFileStream mf(cmStrCat(dir, "/CXXModules.json"));
+        cmGeneratedFileStream mf(cmStrCat(dir, "/CXXModules.json"_s));
         mf << moduleInfo;
       }
     }
@@ -2240,15 +2252,15 @@ bool cmGlobalGenerator::AddHeaderSetVerification()
       "all_verify_interface_header_sets", { cm::TargetDomain::NATIVE });
   if (allVerifyInterfaceTarget) {
     this->LocalGenerators.front()->AddGeneratorTarget(
-      cm::make_unique<cmGeneratorTarget>(allVerifyInterfaceTarget,
-                                         this->LocalGenerators.front().get()));
+      std::make_unique<cmGeneratorTarget>(
+        allVerifyInterfaceTarget, this->LocalGenerators.front().get()));
   }
   cmTarget* allVerifyPrivateTarget = this->Makefiles.front()->FindTargetToUse(
     "all_verify_private_header_sets", { cm::TargetDomain::NATIVE });
   if (allVerifyPrivateTarget) {
     this->LocalGenerators.front()->AddGeneratorTarget(
-      cm::make_unique<cmGeneratorTarget>(allVerifyPrivateTarget,
-                                         this->LocalGenerators.front().get()));
+      std::make_unique<cmGeneratorTarget>(
+        allVerifyPrivateTarget, this->LocalGenerators.front().get()));
   }
 
   if (allVerifyInterfaceTarget || allVerifyPrivateTarget) {
@@ -2256,8 +2268,8 @@ bool cmGlobalGenerator::AddHeaderSetVerification()
       this->GetMakefiles().front()->AddNewUtilityTarget(
         "all_verify_header_sets", true);
     this->LocalGenerators.front()->AddGeneratorTarget(
-      cm::make_unique<cmGeneratorTarget>(allVerifyTarget,
-                                         this->LocalGenerators.front().get()));
+      std::make_unique<cmGeneratorTarget>(
+        allVerifyTarget, this->LocalGenerators.front().get()));
     if (allVerifyInterfaceTarget) {
       allVerifyTarget->AddUtility(allVerifyInterfaceTarget->GetName(), false);
     }
@@ -2292,16 +2304,21 @@ bool cmGlobalGenerator::AddAutomaticSources()
       lg->AddXCConfigSources(gt.get());
     }
   }
+  bool pchReuseOk = true;
   for (auto const& lg : this->LocalGenerators) {
     for (auto const& gt : lg->GetGeneratorTargets()) {
       if (!gt->CanCompileSources()) {
         continue;
       }
       // Handle targets that reuse a PCH from an above-handled target.
-      if (gt->GetProperty("PRECOMPILE_HEADERS_REUSE_FROM")) {
-        lg->AddPchDependencies(gt.get());
+      if (gt->GetProperty("PRECOMPILE_HEADERS_REUSE_FROM") &&
+          !lg->AddPchDependencies(gt.get())) {
+        pchReuseOk = false;
       }
     }
+  }
+  if (!pchReuseOk) {
+    return false;
   }
   // The above transformations may have changed the classification of sources,
   // e.g., sources that go into unity builds become SourceKindUnityBatched.
@@ -2323,7 +2340,7 @@ bool cmGlobalGenerator::AddAutomaticSources()
 std::unique_ptr<cmLinkLineComputer> cmGlobalGenerator::CreateLinkLineComputer(
   cmOutputConverter* outputConverter, cmStateDirectory const& stateDir) const
 {
-  return cm::make_unique<cmLinkLineComputer>(outputConverter, stateDir);
+  return std::make_unique<cmLinkLineComputer>(outputConverter, stateDir);
 }
 
 std::unique_ptr<cmLinkLineComputer>
@@ -2331,59 +2348,7 @@ cmGlobalGenerator::CreateMSVC60LinkLineComputer(
   cmOutputConverter* outputConverter, cmStateDirectory const& stateDir) const
 {
   return std::unique_ptr<cmLinkLineComputer>(
-    cm::make_unique<cmMSVC60LinkLineComputer>(outputConverter, stateDir));
-}
-
-void cmGlobalGenerator::CreateCustomCommandsFromRules()
-{
-  for (unsigned int i = 0; i < this->LocalGenerators.size(); ++i) {
-    cmMakefile* mf = this->Makefiles[i].get();
-    cmLocalGenerator* lg = this->LocalGenerators[i].get();
-    for (auto& item : mf->GetTargets()) {
-      cmTarget& target = item.second;
-      for (auto const& fsName : target.GetAllFileSetNames(
-             cm::FileSetMetadata::FileSetDomain::RULE)) {
-        cmFileSet const* fileSet = target.GetFileSet(fsName);
-        cmRule const* rule =
-          fileSet->GetMakefile()->FindRuleToUse(fileSet->GetType());
-        if (!rule) {
-          continue;
-        }
-
-        // generated files by the custom command are stored in a file set
-        cmFileSet* outFileSet = rule->GetOutputFileSet(&target, fileSet);
-        if (!outFileSet) {
-          continue;
-        }
-
-        cmRule::PatternSet fileSetPatterns;
-        if (!rule->Instantiate(&target, fileSet, outFileSet,
-                               fileSetPatterns)) {
-          continue;
-        }
-
-        for (auto const& files : fileSet->GetFileEntries()) {
-          for (auto const& file :
-               cmList{ cm::remove_BT(files), cmList::EmptyElements::No }) {
-            cmSourceFile* source = mf->GetOrCreateSource(file);
-            source->ResolveFullPath();
-
-            cmRule::PatternSet sourcePatterns{ fileSetPatterns };
-            if (!rule->Instantiate(&target, fileSet, outFileSet, source,
-                                   sourcePatterns)) {
-              continue;
-            }
-
-            auto genRule = cm::make_unique<cmGeneratorRule>(
-              rule, &target, fileSet, outFileSet, source, sourcePatterns);
-            auto cc = genRule->Generate(outFileSet);
-            lg->AddGeneratorRule(std::move(genRule));
-            mf->AddCustomCommandToOutput(std::move(cc));
-          }
-        }
-      }
-    }
-  }
+    std::make_unique<cmMSVC60LinkLineComputer>(outputConverter, stateDir));
 }
 
 void cmGlobalGenerator::FinalizeTargetConfiguration()
@@ -2405,7 +2370,7 @@ void cmGlobalGenerator::FinalizeTargetConfiguration()
     std::set<std::string> standardIncludesSet;
     for (std::string const& li : langs) {
       std::string const standardIncludesVar =
-        cmStrCat("CMAKE_", li, "_STANDARD_INCLUDE_DIRECTORIES");
+        cmStrCat("CMAKE_"_s, li, "_STANDARD_INCLUDE_DIRECTORIES"_s);
       std::string const& standardIncludesStr =
         mf->GetSafeDefinition(standardIncludesVar);
       cmList standardIncludesList{ standardIncludesStr };
@@ -2422,7 +2387,7 @@ void cmGlobalGenerator::CreateGeneratorTargets(
 {
   if (targetTypes == AllTargets) {
     for (cmTarget* target : mf->GetOrderedTargets()) {
-      lg->AddGeneratorTarget(cm::make_unique<cmGeneratorTarget>(target, lg));
+      lg->AddGeneratorTarget(std::make_unique<cmGeneratorTarget>(target, lg));
     }
   }
 
@@ -2438,7 +2403,7 @@ void cmGlobalGenerator::CreateGeneratorTargets(TargetTypes targetTypes)
     auto& mf = this->Makefiles[i];
     for (auto const& ownedImpTgt : mf->GetOwnedImportedTargets()) {
       cmLocalGenerator* lg = this->LocalGenerators[i].get();
-      auto gt = cm::make_unique<cmGeneratorTarget>(ownedImpTgt.get(), lg);
+      auto gt = std::make_unique<cmGeneratorTarget>(ownedImpTgt.get(), lg);
       importedMap[ownedImpTgt.get()] = gt.get();
       lg->AddOwnedImportedGeneratorTarget(std::move(gt));
     }
@@ -2489,12 +2454,103 @@ cmGeneratorTarget* cmGlobalGenerator::FindOutputOwningTarget(
   return nullptr;
 }
 
+bool cmGlobalGenerator::IsGeneratedByBuild(std::string const& file)
+{
+  // The output-to-source maps record every generated path regardless of
+  // which target, if any, builds it.  Index the full paths of all
+  // directories once rather than searching each directory per query.
+  if (!this->GeneratedByBuildIndexComputed) {
+    this->GeneratedByBuildIndex.clear();
+    for (auto const& lg : this->LocalGenerators) {
+      lg->AppendOutputsAndByproducts(this->GeneratedByBuildIndex);
+    }
+    this->GeneratedByBuildIndexComputed = true;
+  }
+
+  std::string const collapsed = cmSystemTools::CollapseFullPath(file);
+  if (cm::contains(this->GeneratedByBuildIndex, collapsed)) {
+    return true;
+  }
+  if (file == collapsed) {
+    return false;
+  }
+  if (cmSystemTools::FileIsFullPath(file)) {
+    return cm::contains(this->GeneratedByBuildIndex, file);
+  }
+
+  // A relative path may name an output by suffix, which only the linear
+  // search of each directory supports.
+  for (auto const& lg : this->LocalGenerators) {
+    cmSourcesWithOutput const so = lg->GetSourcesWithOutput(file);
+    if (so.Source || so.Target) {
+      return true;
+    }
+  }
+  return false;
+}
+
+cmGeneratorTarget* cmGlobalGenerator::FindArtifactOwningTarget(
+  std::string const& artifact, std::string const& config)
+{
+  auto indexIt = this->ArtifactOwnerIndex.find(config);
+  if (indexIt == this->ArtifactOwnerIndex.end()) {
+    indexIt =
+      this->ArtifactOwnerIndex
+        .emplace(config,
+                 std::map<std::string, std::vector<cmGeneratorTarget*>>())
+        .first;
+    auto& index = indexIt->second;
+    for (auto const& lg : this->LocalGenerators) {
+      for (auto const& gt : lg->GetGeneratorTargets()) {
+        if (!gt->IsInBuildSystem()) {
+          continue;
+        }
+        switch (gt->GetType()) {
+          case cm::TargetType::EXECUTABLE:
+          case cm::TargetType::STATIC_LIBRARY:
+          case cm::TargetType::SHARED_LIBRARY:
+          case cm::TargetType::MODULE_LIBRARY:
+            break;
+          default:
+            continue;
+        }
+        std::set<std::string> artifacts;
+        artifacts.insert(cmSystemTools::CollapseFullPath(
+          gt->GetFullPath(config, cmStateEnums::RuntimeBinaryArtifact,
+                          cmGeneratorTarget::NameType::Output)));
+        artifacts.insert(cmSystemTools::CollapseFullPath(
+          gt->GetFullPath(config, cmStateEnums::RuntimeBinaryArtifact,
+                          cmGeneratorTarget::NameType::Real)));
+        if (gt->HasImportLibrary(config)) {
+          artifacts.insert(cmSystemTools::CollapseFullPath(
+            gt->GetFullPath(config, cmStateEnums::ImportLibraryArtifact)));
+        }
+        for (std::string const& path : artifacts) {
+          index[path].push_back(gt.get());
+        }
+      }
+    }
+  }
+  auto const& index = indexIt->second;
+  auto it = index.find(cmSystemTools::CollapseFullPath(artifact));
+  if (it != index.end() && it->second.size() == 1) {
+    return it->second.front();
+  }
+  return nullptr;
+}
+
 void cmGlobalGenerator::ClearGeneratorMembers()
 {
   this->BuildExportSets.clear();
 
   this->OutputOwnerIndex.clear();
   this->OutputOwnerIndexComputed = false;
+  this->ArtifactOwnerIndex.clear();
+
+  this->GeneratedByBuildIndex.clear();
+  this->GeneratedByBuildIndexComputed = false;
+
+  this->InstallPrepDependencies.clear();
 
   this->Makefiles.clear();
 
@@ -2513,6 +2569,8 @@ void cmGlobalGenerator::ClearGeneratorMembers()
   this->ProjectMap.clear();
   this->RuleHashes.clear();
   this->DirectoryContentMap.clear();
+  this->ExistingSourceFiles.clear();
+  this->RealPaths.clear();
   this->XcFrameworkPListContentMap.clear();
   this->BinaryDirectories.clear();
   this->GeneratedFiles.clear();
@@ -2574,12 +2632,7 @@ cmGlobalGenerator::RegisterTargetDirectory(cmGeneratorTarget const* tgt,
   }
 
   // Get the registration instance for the target.
-#if __cplusplus >= 201703L
   auto registration = this->TargetDirectoryRegistrations.try_emplace(tgt);
-#else
-  auto registration = this->TargetDirectoryRegistrations.insert(
-    std::make_pair(tgt, TargetDirectoryRegistration()));
-#endif
   // If it was just inserted, search for a `CollidesWith` possibility.
   if (registration.second) {
     auto& otherTargets = this->TargetDirectories[targetDir];
@@ -2616,8 +2669,8 @@ void cmGlobalGenerator::CheckTargetProperties()
             varName += " (ADVANCED)";
           }
           std::string text =
-            cmStrCat(notFoundMap[varName], "\n    linked by target \"",
-                     target.second.GetName(), "\" in directory ",
+            cmStrCat(notFoundMap[varName], "\n    linked by target \""_s,
+                     target.second.GetName(), "\" in directory "_s,
                      this->Makefiles[i]->GetCurrentSourceDirectory());
           notFoundMap[varName] = text;
         }
@@ -2640,7 +2693,7 @@ void cmGlobalGenerator::CheckTargetProperties()
           }
           std::string text =
             cmStrCat(notFoundMap[varName],
-                     "\n   used as include directory in directory ",
+                     "\n   used as include directory in directory "_s,
                      this->Makefiles[i]->GetCurrentSourceDirectory());
           notFoundMap[varName] = text;
         }
@@ -2658,7 +2711,7 @@ void cmGlobalGenerator::CheckTargetProperties()
       cmStrCat("The following variables are used in this project, "
                "but they are set to NOTFOUND.\n"
                "Please set them or make sure they are set and "
-               "tested correctly in the CMake files:\n",
+               "tested correctly in the CMake files:\n"_s,
                notFoundVars));
   }
 }
@@ -2821,7 +2874,7 @@ int cmGlobalGenerator::Build(cmBuildArgs const& buildArgs,
                                          outputMode, timeout)) {
       cmSystemTools::SetRunCommandHideConsole(hideconsole);
       cmSystemTools::Error(
-        cmStrCat("Generator: build tool execution failed, command was: ",
+        cmStrCat("Generator: build tool execution failed, command was: "_s,
                  makeCommandStr));
       ostr << outputBuf
            << "\nGenerator: build tool execution failed, command was: "
@@ -2863,18 +2916,18 @@ std::string cmGlobalGenerator::GenerateCMakeBuildCommand(
 {
   std::string makeCommand = cmSystemTools::GetCMakeCommand();
   makeCommand =
-    cmStrCat(cmSystemTools::ConvertToOutputPath(makeCommand), " --build .");
+    cmStrCat(cmSystemTools::ConvertToOutputPath(makeCommand), " --build ."_s);
   if (!config.empty()) {
     makeCommand =
-      cmStrCat(std::move(makeCommand), " --config \"", config, '"');
+      cmStrCat(std::move(makeCommand), " --config \""_s, config, '"');
   }
   if (!parallel.empty()) {
     makeCommand =
-      cmStrCat(std::move(makeCommand), " --parallel \"", parallel, '"');
+      cmStrCat(std::move(makeCommand), " --parallel \""_s, parallel, '"');
   }
   if (!target.empty()) {
     makeCommand =
-      cmStrCat(std::move(makeCommand), " --target \"", target, '"');
+      cmStrCat(std::move(makeCommand), " --target \""_s, target, '"');
   }
   char const* sep = " -- ";
   if (ignoreErrors) {
@@ -2937,7 +2990,7 @@ void cmGlobalGenerator::MarkAsGeneratedFile(std::string const& filepath)
 
 bool cmGlobalGenerator::IsGeneratedFile(std::string const& filepath)
 {
-  return this->GeneratedFiles.find(filepath) != this->GeneratedFiles.end();
+  return cm::contains(this->GeneratedFiles, filepath);
 }
 
 void cmGlobalGenerator::EnableInstallTarget()
@@ -2948,7 +3001,7 @@ void cmGlobalGenerator::EnableInstallTarget()
 std::unique_ptr<cmLocalGenerator> cmGlobalGenerator::CreateLocalGenerator(
   cmMakefile* mf)
 {
-  return cm::make_unique<cmLocalGenerator>(this, mf);
+  return std::make_unique<cmLocalGenerator>(this, mf);
 }
 
 void cmGlobalGenerator::SetupTryCompile(cmGlobalGenerator* gen, cmMakefile* mf)
@@ -2968,7 +3021,7 @@ void cmGlobalGenerator::SetConfiguredFilesPath(cmGlobalGenerator* gen)
     this->ConfiguredFilesPath = gen->ConfiguredFilesPath;
   } else {
     this->ConfiguredFilesPath =
-      cmStrCat(gen->CMakeInstance->GetHomeOutputDirectory(), "/CMakeFiles");
+      cmStrCat(gen->CMakeInstance->GetHomeOutputDirectory(), "/CMakeFiles"_s);
   }
 }
 
@@ -3030,10 +3083,10 @@ bool cmGlobalGenerator::IsExcluded(cmLocalGenerator const* root,
     if (trueCount > 0 && falseCount > 0) {
       mf->IssueMessage(
         MessageType::FATAL_ERROR,
-        cmStrCat("The EXCLUDE_FROM_ALL property of target \"",
-                 target->GetName(),
-                 "\" varies by configuration. This is not supported by the \"",
-                 root->GetGlobalGenerator()->GetName(), "\" generator."));
+        cmStrCat(
+          "The EXCLUDE_FROM_ALL property of target \""_s, target->GetName(),
+          "\" varies by configuration. This is not supported by the \""_s,
+          root->GetGlobalGenerator()->GetName(), "\" generator."_s));
     }
     return trueCount;
   }
@@ -3293,6 +3346,271 @@ std::string cmGlobalGenerator::GetTestBuildDependencyPath(
   return target->GetFullPath(config);
 }
 
+std::vector<cmInstallGenerator::BuildDependency> const&
+cmGlobalGenerator::GetInstallPrepDependencies(
+  cmInstallGenerator const* installer, std::string const& config)
+{
+  auto const inserted = this->InstallPrepDependencies.emplace(
+    std::make_pair(installer, config),
+    std::vector<cmInstallGenerator::BuildDependency>());
+  if (inserted.second) {
+    installer->GetInstallBuildDependencies(config, inserted.first->second);
+  }
+  return inserted.first->second;
+}
+
+cmGlobalGenerator::InstallPrepTargets cmGlobalGenerator::GetInstallPrepTargets(
+  std::string const& config)
+{
+  InstallPrepTargets prepTargets;
+  if (!this->AreInstallPrepTargetsEnabled()) {
+    return prepTargets;
+  }
+
+  auto isRepresentableComponent = [this](std::string const& component) {
+    return component != "all" &&
+      this->IsInstallPrepComponentRepresentable(component);
+  };
+
+  for (std::string const& component : this->InstallComponents) {
+    if (isRepresentableComponent(component)) {
+      prepTargets.Components[component];
+    }
+  }
+
+  auto addDependency = [](InstallPrepTargets::TargetMap& targets,
+                          cmInstallGenerator::BuildDependency dependency) {
+    if (dependency.Type ==
+        cmInstallGenerator::BuildDependencyType::GeneratedFile) {
+      targets[dependency.Target].GeneratedFiles.insert(dependency.File);
+      return;
+    }
+    std::set<cmGeneratorTarget const*> visited;
+    std::function<void(cmGeneratorTarget const*,
+                       cmInstallGenerator::BuildDependencyType)>
+      addTarget;
+    addTarget = [&addTarget, &targets,
+                 &visited](cmGeneratorTarget const* target,
+                           cmInstallGenerator::BuildDependencyType type) {
+      if (!target || !visited.insert(target).second) {
+        return;
+      }
+      if (!target->IsInBuildSystem() || target->IsImported()) {
+        for (cmLinkItem const& utility : target->GetUtilityItems()) {
+          addTarget(utility.Target,
+                    cmInstallGenerator::BuildDependencyType::Normal);
+        }
+        return;
+      }
+
+      InstallPrepTargets::TargetRequirements& requirements = targets[target];
+      if (type == cmInstallGenerator::BuildDependencyType::InstallArtifact) {
+        requirements.InstallArtifact = true;
+      } else {
+        requirements.Normal = true;
+      }
+    };
+    addTarget(dependency.Target, dependency.Type);
+  };
+
+  for (auto const& localGen : this->LocalGenerators) {
+    if (this->IsExcluded(this->LocalGenerators.front().get(),
+                         localGen.get())) {
+      continue;
+    }
+
+    for (auto const& installer :
+         localGen->GetMakefile()->GetInstallGenerators()) {
+      if (!installer->InstallsForConfig(config)) {
+        continue;
+      }
+
+      std::vector<cmInstallGenerator::BuildDependency> const& dependencies =
+        this->GetInstallPrepDependencies(installer.get(), config);
+      std::vector<std::string> components;
+      installer->GetInstallBuildDependencyComponents(components);
+      for (cmInstallGenerator::BuildDependency const& dependency :
+           dependencies) {
+        if (!dependency.Target) {
+          // A generated file that no target prepares.
+          if (dependency.Type ==
+              cmInstallGenerator::BuildDependencyType::GeneratedFile) {
+            if (installer->GetAllComponentsFlag()) {
+              for (auto const& component : prepTargets.Components) {
+                prepTargets.ComponentFiles[component.first].insert(
+                  dependency.File);
+              }
+            } else {
+              for (std::string const& component : components) {
+                if (isRepresentableComponent(component)) {
+                  prepTargets.ComponentFiles[component].insert(
+                    dependency.File);
+                }
+              }
+            }
+            if (!installer->GetExcludeFromAll()) {
+              prepTargets.AllFiles.insert(dependency.File);
+            }
+          }
+          continue;
+        }
+
+        if (installer->GetAllComponentsFlag()) {
+          for (auto& component : prepTargets.Components) {
+            addDependency(component.second, dependency);
+          }
+        } else {
+          for (std::string const& component : components) {
+            if (isRepresentableComponent(component)) {
+              addDependency(prepTargets.Components[component], dependency);
+            }
+          }
+        }
+
+        if (!installer->GetExcludeFromAll()) {
+          addDependency(prepTargets.All, dependency);
+        }
+      }
+    }
+  }
+
+  return prepTargets;
+}
+
+bool cmGlobalGenerator::IsInstallPrepComponentRepresentable(
+  std::string const& component) const
+{
+  static cmsys::RegularExpression const invalidComponentRegex(
+    "[^a-zA-Z0-9_.:+/-]|(^|/)\\.?\\.?($|/)");
+  cmsys::RegularExpressionMatch match;
+  return !component.empty() &&
+    !invalidComponentRegex.find(component.c_str(), match);
+}
+
+void cmGlobalGenerator::CheckInstallPrepTargets()
+{
+  if (!this->AreInstallPrepTargetsEnabled()) {
+    return;
+  }
+
+  // Diagnose install rules with build dependencies that no preparation target
+  // builds.
+  std::vector<std::string> const configs =
+    this->Makefiles.front()->GetGeneratorConfigs(
+      cmMakefile::IncludeEmptyConfig);
+  std::set<std::string> unrepresentableComponents;
+  std::set<std::string> unpreparedFiles;
+  for (auto const& localGen : this->LocalGenerators) {
+    if (this->IsExcluded(this->LocalGenerators.front().get(),
+                         localGen.get())) {
+      continue;
+    }
+
+    for (auto const& installer :
+         localGen->GetMakefile()->GetInstallGenerators()) {
+      std::vector<cmInstallGenerator::BuildDependency> dependencies;
+      for (std::string const& config : configs) {
+        if (installer->InstallsForConfig(config)) {
+          std::vector<cmInstallGenerator::BuildDependency> const&
+            configDependencies =
+              this->GetInstallPrepDependencies(installer.get(), config);
+          dependencies.insert(dependencies.end(), configDependencies.begin(),
+                              configDependencies.end());
+        }
+      }
+
+      // A generated file that no target prepares.
+      if (!this->SupportsInstallPrepFileDependencies()) {
+        for (cmInstallGenerator::BuildDependency const& dependency :
+             dependencies) {
+          if (!dependency.Target &&
+              dependency.Type ==
+                cmInstallGenerator::BuildDependencyType::GeneratedFile &&
+              unpreparedFiles.insert(dependency.File).second) {
+            localGen->IssueDiagnostic(
+              cmDiagnostics::CMD_AUTHOR,
+              cmStrCat(
+                "An install rule installs or depends on file\n  "_s,
+                dependency.File,
+                "\nwhich is generated but is not the unique output of "
+                "a build target, so \"install_prep/\" targets cannot "
+                "build it with this generator.  Produce the file with "_s
+                "a custom command attached to a single target, or name "
+                "the target that produces it with BUILD_DEPENDS, to "
+                "prepare it."_s),
+              installer->GetDiagnosticContext());
+          }
+        }
+      }
+
+      if (installer->GetAllComponentsFlag() || dependencies.empty()) {
+        continue;
+      }
+
+      std::vector<std::string> components;
+      installer->GetInstallBuildDependencyComponents(components);
+      for (std::string const& component : components) {
+        if (component == "all") {
+          // A component named "all" has no preparation target of its own,
+          // and install_prep/all omits EXCLUDE_FROM_ALL rules.
+          if (installer->GetExcludeFromAll()) {
+            localGen->IssueDiagnostic(
+              cmDiagnostics::CMD_AUTHOR,
+              "An install rule in the component named \"all\" uses "
+              "EXCLUDE_FROM_ALL and has build dependencies, but no "
+              "install_prep/ target builds them: install_prep/all omits "
+              "EXCLUDE_FROM_ALL rules, and the \"all\" component has no "
+              "preparation target of its own.  Rename the component or "
+              "remove EXCLUDE_FROM_ALL.",
+              installer->GetDiagnosticContext());
+          }
+        } else if (!this->IsInstallPrepComponentRepresentable(component) &&
+                   unrepresentableComponents.insert(component).second) {
+          localGen->IssueDiagnostic(
+            cmDiagnostics::CMD_AUTHOR,
+            cmStrCat("The install component \""_s, component,
+                     "\" has build dependencies, but its name cannot be used "
+                     "in a build target name with this generator.  No "
+                     "\"install_prep/\" target will be generated for it.  "
+                     "Rename the component to build its dependencies with an "
+                     "\"install_prep/\" target."_s),
+            installer->GetDiagnosticContext());
+        }
+      }
+    }
+  }
+}
+
+bool cmGlobalGenerator::CheckInstallPrepGeneratedFile(
+  cmGeneratorTarget const* target, std::string const& file,
+  std::set<std::string>& diagnosed)
+{
+  if (this->FindOutputOwningTarget(file)) {
+    return true;
+  }
+  if (diagnosed.insert(file).second) {
+    target->GetLocalGenerator()->IssueDiagnostic(
+      cmDiagnostics::CMD_AUTHOR,
+      cmStrCat("Target \""_s, target->GetName(), "\" installs file\n  "_s,
+               file,
+               "\nwhich is generated but is not the unique output of a build "
+               "target, so \"install_prep/\" targets cannot build it with "
+               "this generator.  They build target \""_s,
+               target->GetName(),
+               "\" instead, which must depend on the target that produces "
+               "the file (for example via add_dependencies)."_s),
+      target->GetBacktrace());
+  }
+  return false;
+}
+
+bool cmGlobalGenerator::AreInstallPrepTargetsEnabled() const
+{
+  return !this->Makefiles.empty() && this->InstallTargetEnabled &&
+    !this->Makefiles.front()->IsOn("CMAKE_SKIP_INSTALL_PREP_TARGETS") &&
+    !this->Makefiles.front()->IsOn("CMAKE_SKIP_INSTALL_RULES");
+}
+
 // If the file has no extension it's either a raw executable or might
 // be a direct reference to a binary within a framework (bad practice!).
 // This is where we change the path to point to the framework directory.
@@ -3350,8 +3668,8 @@ void IssueReservedTargetNameError(cmake* cm, cmTarget* tgt,
                                   std::string const& reason)
 {
   cm->IssueMessage(MessageType::FATAL_ERROR,
-                   cmStrCat("The target name \"", targetNameAsWritten,
-                            "\" is reserved ", reason, '.'),
+                   cmStrCat("The target name \""_s, targetNameAsWritten,
+                            "\" is reserved "_s, reason, '.'),
                    tgt->GetBacktrace());
 }
 }
@@ -3398,7 +3716,7 @@ void cmGlobalGenerator::AddGlobalTarget_Package(
 {
   auto& mf = this->Makefiles[0];
   std::string configFile =
-    cmStrCat(mf->GetCurrentBinaryDirectory(), "/CPackConfig.cmake");
+    cmStrCat(mf->GetCurrentBinaryDirectory(), "/CPackConfig.cmake"_s);
   if (!cmSystemTools::FileExists(configFile)) {
     return;
   }
@@ -3448,7 +3766,7 @@ void cmGlobalGenerator::AddGlobalTarget_PackageSource(
 
   auto& mf = this->Makefiles[0];
   std::string configFile =
-    cmStrCat(mf->GetCurrentBinaryDirectory(), "/CPackSourceConfig.cmake");
+    cmStrCat(mf->GetCurrentBinaryDirectory(), "/CPackSourceConfig.cmake"_s);
   if (!cmSystemTools::FileExists(configFile)) {
     return;
   }
@@ -3549,6 +3867,63 @@ void cmGlobalGenerator::ReserveGlobalTargetCodegen()
         tgt->GetBacktrace());
       cmSystemTools::SetFatalErrorOccurred();
       break;
+  }
+}
+
+void cmGlobalGenerator::ConfigureRules()
+{
+  for (auto const& mf : this->Makefiles) {
+    for (auto& item : mf->GetTargets()) {
+      cmTarget& target = item.second;
+      for (auto const& fsName : target.GetAllFileSetNames(
+             cm::FileSetMetadata::FileSetDomain::RULE)) {
+        cmFileSet const* fileSet = target.GetFileSet(fsName);
+        cmRule const* rule =
+          fileSet->GetMakefile()->FindRuleToUse(fileSet->GetType());
+        if (!rule) {
+          continue;
+        }
+
+        // generated files by the custom command are stored in a file set
+        cmFileSet* outFileSet = rule->GetOutputFileSet(&target, fileSet);
+        if (!outFileSet) {
+          continue;
+        }
+
+        cm::RulePatternSet fileSetPatterns;
+        if (!rule->Instantiate(&target, fileSet, outFileSet,
+                               fileSetPatterns)) {
+          continue;
+        }
+
+        for (auto const& files : fileSet->GetFileEntries()) {
+          for (auto const& file :
+               cmList{ cm::remove_BT(files), cmList::EmptyElements::No }) {
+            cmSourceFile* source = mf->GetOrCreateSource(file);
+            source->ResolveFullPath();
+
+            cm::RulePatternSet sourcePatterns{ fileSetPatterns };
+            if (!rule->Instantiate(&target, fileSet, outFileSet, source,
+                                   sourcePatterns)) {
+              continue;
+            }
+
+            mf->AddGeneratorAction(
+              [rule, &target, fileSet, outFileSet, source, sourcePatterns](
+                cmLocalGenerator& lg, cmListFileBacktrace const&) {
+                auto genRule = std::make_unique<cmGeneratorRule>(
+                  rule, &target, fileSet, outFileSet, source, sourcePatterns);
+                auto cc = genRule->Generate(outFileSet);
+                if (cc) {
+                  lg.AddGeneratorRule(std::move(genRule));
+                  detail::AddCustomCommandToOutput(
+                    lg, cmCommandOrigin::Generator, std::move(cc), false);
+                }
+              });
+          }
+        }
+      }
+    }
   }
 }
 
@@ -3863,7 +4238,7 @@ bool cmGlobalGenerator::AddBuildDatabaseTargets()
       {
         ModuleCompilationDatabaseCommandAction action{ output,
                                                        std::move(inputs) };
-        auto cc = cm::make_unique<cmCustomCommand>();
+        auto cc = std::make_unique<cmCustomCommand>();
         cc->SetComment(comment);
         mf->AddGeneratorAction(
           std::move(cc), action,
@@ -3874,7 +4249,7 @@ bool cmGlobalGenerator::AddBuildDatabaseTargets()
       {
         cmTarget* target = mf->AddNewUtilityTarget(name, true);
         ModuleCompilationDatabaseTargetAction action{ output, target };
-        auto cc = cm::make_unique<cmCustomCommand>();
+        auto cc = std::make_unique<cmCustomCommand>();
         mf->AddGeneratorAction(std::move(cc), action);
       }
     };
@@ -3885,9 +4260,10 @@ bool cmGlobalGenerator::AddBuildDatabaseTargets()
   if (configs.empty()) {
     std::vector<std::string> all_lang_paths;
     for (auto const& lang : module_languages) {
-      auto comment = cmStrCat("Combining module command databases for ", lang);
-      auto output = cmStrCat(mf->GetHomeOutputDirectory(), "/build_database_",
-                             lang, ".json");
+      auto comment =
+        cmStrCat("Combining module command databases for "_s, lang);
+      auto output = cmStrCat(mf->GetHomeOutputDirectory(),
+                             "/build_database_"_s, lang, ".json"_s);
       mf->GetOrCreateGeneratedSource(output);
       AddMergeTarget(
         cmStrCat(TargetPrefix, '-', lang), comment, output,
@@ -3898,7 +4274,7 @@ bool cmGlobalGenerator::AddBuildDatabaseTargets()
     // Add the overall target.
     std::string comment{ "Combining module command databases" };
     auto output =
-      cmStrCat(mf->GetHomeOutputDirectory(), "/build_database.json");
+      cmStrCat(mf->GetHomeOutputDirectory(), "/build_database.json"_s);
     mf->GetOrCreateGeneratedSource(output);
     AddMergeTarget(std::string{ TargetPrefix }, comment, output,
                    [all_lang_paths]() { return all_lang_paths; });
@@ -3911,10 +4287,11 @@ bool cmGlobalGenerator::AddBuildDatabaseTargets()
     // Add per-language targets.
     std::vector<std::string> all_config_paths;
     for (auto const& lang : module_languages) {
-      auto comment = cmStrCat("Combining module command databases for ", lang,
-                              " and ", config);
-      auto output = cmStrCat(mf->GetHomeOutputDirectory(), "/build_database_",
-                             lang, '_', config, ".json");
+      auto comment = cmStrCat("Combining module command databases for "_s,
+                              lang, " and "_s, config);
+      auto output =
+        cmStrCat(mf->GetHomeOutputDirectory(), "/build_database_"_s, lang, '_',
+                 config, ".json"_s);
       mf->GetOrCreateGeneratedSource(output);
       AddMergeTarget(cmStrCat(TargetPrefix, '-', lang, '-', config), comment,
                      output, [this, config, lang]() {
@@ -3924,9 +4301,10 @@ bool cmGlobalGenerator::AddBuildDatabaseTargets()
     }
 
     // Add the overall target.
-    auto comment = cmStrCat("Combining module command databases for ", config);
-    auto output = cmStrCat(mf->GetHomeOutputDirectory(), "/build_database_",
-                           config, ".json");
+    auto comment =
+      cmStrCat("Combining module command databases for "_s, config);
+    auto output = cmStrCat(mf->GetHomeOutputDirectory(), "/build_database_"_s,
+                           config, ".json"_s);
     mf->GetOrCreateGeneratedSource(output);
     AddMergeTarget(cmStrCat(TargetPrefix, '-', config), comment, output,
                    [all_config_paths]() { return all_config_paths; });
@@ -3936,9 +4314,9 @@ bool cmGlobalGenerator::AddBuildDatabaseTargets()
   // Add per-language targets.
   std::vector<std::string> all_config_paths;
   for (auto const& lang : module_languages) {
-    auto comment = cmStrCat("Combining module command databases for ", lang);
-    auto output = cmStrCat(mf->GetHomeOutputDirectory(), "/build_database_",
-                           lang, ".json");
+    auto comment = cmStrCat("Combining module command databases for "_s, lang);
+    auto output = cmStrCat(mf->GetHomeOutputDirectory(), "/build_database_"_s,
+                           lang, ".json"_s);
     mf->GetOrCreateGeneratedSource(output);
     AddMergeTarget(
       cmStrCat(TargetPrefix, '-', lang), comment, output,
@@ -3948,7 +4326,8 @@ bool cmGlobalGenerator::AddBuildDatabaseTargets()
 
   // Add the overall target.
   std::string comment{ "Combining all module command databases" };
-  auto output = cmStrCat(mf->GetHomeOutputDirectory(), "/build_database.json");
+  auto output =
+    cmStrCat(mf->GetHomeOutputDirectory(), "/build_database.json"_s);
   mf->GetOrCreateGeneratedSource(output);
   AddMergeTarget(std::string(TargetPrefix), comment, output,
                  [all_config_paths]() { return all_config_paths; });
@@ -4024,7 +4403,7 @@ void cmGlobalGenerator::CreateGlobalTarget(GlobalTargetInfo const& gti,
 std::string cmGlobalGenerator::GenerateRuleFile(
   std::string const& output) const
 {
-  std::string ruleFile = cmStrCat(output, ".rule");
+  std::string ruleFile = cmStrCat(output, ".rule"_s);
   char const* dir = this->GetCMakeCFGIntDir();
   if (dir && dir[0] == '$') {
     cmSystemTools::ReplaceString(ruleFile, dir, "/CMakeFiles");
@@ -4165,19 +4544,35 @@ void cmGlobalGenerator::AddToManifest(std::string const& f)
   dc.All.insert(file);
 }
 
+bool cmGlobalGenerator::SourceFileExists(std::string const& path)
+{
+  if (cm::contains(this->ExistingSourceFiles, path)) {
+    return true;
+  }
+  if (cmSystemTools::FileExists(path, true)) {
+    this->ExistingSourceFiles.insert(path);
+    return true;
+  }
+  return false;
+}
+
 std::set<std::string> const& cmGlobalGenerator::GetDirectoryContent(
   std::string const& dir, bool needDisk)
 {
   DirectoryContent& dc = this->DirectoryContentMap[dir];
   if (needDisk) {
-    long mt = cmSystemTools::ModifiedTime(dir);
-    if (mt != dc.LastDiskTime) {
+    // A missing directory keeps a zero time.
+    cmFileTime mt;
+    bool const haveTime = mt.Load(dir);
+    if (!dc.LastDiskTime || mt.Differ(*dc.LastDiskTime)) {
       // Reset to non-loaded directory content.
       dc.All = dc.Generated;
 
       // Load the directory content from disk.
+      cmFileTime const loadTime = cmFileTime::Now();
       cmsys::Directory d;
-      if (d.Load(dir)) {
+      bool const loaded = d.Load(dir).IsSuccess();
+      if (loaded) {
         unsigned long n = d.GetNumberOfFiles();
         for (unsigned long i = 0; i < n; ++i) {
           std::string const& f = d.GetFileName(i);
@@ -4186,7 +4581,17 @@ std::set<std::string> const& cmGlobalGenerator::GetDirectoryContent(
           }
         }
       }
-      dc.LastDiskTime = mt;
+      // Filesystems record times with limited granularity (up to 2s on
+      // FAT), so a change made soon after loading may not change the time.
+      // Trust the listing only if the directory is older than that, with
+      // a margin for the filesystem clock lagging ours.  Do not trust a
+      // listing of a directory whose time we could not read.
+      if ((haveTime || !loaded) &&
+          loadTime.GetTime() - mt.GetTime() >= 3 * cmFileTime::UtPerS) {
+        dc.LastDiskTime = mt;
+      } else {
+        dc.LastDiskTime = cm::nullopt;
+      }
     }
   }
   return dc.All;
@@ -4219,7 +4624,7 @@ void cmGlobalGenerator::AddRuleHash(std::vector<std::string> const& outputs,
 void cmGlobalGenerator::CheckRuleHashes()
 {
   std::string home = this->GetCMakeInstance()->GetHomeOutputDirectory();
-  std::string pfile = cmStrCat(home, "/CMakeFiles/CMakeRuleHashes.txt");
+  std::string pfile = cmStrCat(home, "/CMakeFiles/CMakeRuleHashes.txt"_s);
   this->CheckRuleHashes(pfile, home);
   this->WriteRuleHashes(pfile);
 }
@@ -4295,7 +4700,7 @@ void cmGlobalGenerator::WriteSummary()
 {
   // Record all target directories in a central location.
   std::string fname = cmStrCat(this->CMakeInstance->GetHomeOutputDirectory(),
-                               "/CMakeFiles/TargetDirectories.txt");
+                               "/CMakeFiles/TargetDirectories.txt"_s);
   cmGeneratedFileStream fout(fname);
 
   for (auto const& lg : this->LocalGenerators) {
@@ -4313,8 +4718,8 @@ void cmGlobalGenerator::WriteSummary(cmGeneratorTarget* target)
 {
   // Place the labels file in a per-target support directory.
   std::string dir = target->GetCMFSupportDirectory();
-  std::string file = cmStrCat(dir, "/Labels.txt");
-  std::string json_file = cmStrCat(dir, "/Labels.json");
+  std::string file = cmStrCat(dir, "/Labels.txt"_s);
+  std::string json_file = cmStrCat(dir, "/Labels.json"_s);
 
 #ifndef CMAKE_BOOTSTRAP
   // Check whether labels are enabled for this target.
@@ -4456,7 +4861,7 @@ std::string const& cmGlobalGenerator::GetRealPath(std::string const& dir)
 
 std::string cmGlobalGenerator::NewDeferId()
 {
-  return cmStrCat("__", this->NextDeferId++);
+  return cmStrCat("__"_s, this->NextDeferId++);
 }
 
 void cmGlobalGenerator::ProcessEvaluationFiles()
@@ -4486,7 +4891,7 @@ bool cmGlobalGenerator::GenerateCPackPropertiesFile()
   std::string config = mf->GetDefaultConfiguration();
 
   std::string path = cmStrCat(this->CMakeInstance->GetHomeOutputDirectory(),
-                              "/CPackProperties.cmake");
+                              "/CPackProperties.cmake"_s);
 
   if (!cmSystemTools::FileExists(path) && installedFiles.empty()) {
     return true;
@@ -4510,7 +4915,7 @@ bool cmGlobalGenerator::GenerateCPackPropertiesFile()
 cmInstallRuntimeDependencySet*
 cmGlobalGenerator::CreateAnonymousRuntimeDependencySet()
 {
-  auto set = cm::make_unique<cmInstallRuntimeDependencySet>();
+  auto set = std::make_unique<cmInstallRuntimeDependencySet>();
   auto* retval = set.get();
   this->RuntimeDependencySets.push_back(std::move(set));
   return retval;
@@ -4521,7 +4926,7 @@ cmInstallRuntimeDependencySet* cmGlobalGenerator::GetNamedRuntimeDependencySet(
 {
   auto it = this->RuntimeDependencySetsByName.find(name);
   if (it == this->RuntimeDependencySetsByName.end()) {
-    auto set = cm::make_unique<cmInstallRuntimeDependencySet>(name);
+    auto set = std::make_unique<cmInstallRuntimeDependencySet>(name);
     it =
       this->RuntimeDependencySetsByName.insert(std::make_pair(name, set.get()))
         .first;

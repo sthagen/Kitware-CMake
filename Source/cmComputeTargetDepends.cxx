@@ -9,6 +9,9 @@
 #include <sstream>
 #include <utility>
 
+#include <cmext/algorithm>
+#include <cmext/string_view>
+
 #include "cmComputeComponentGraph.h"
 #include "cmGeneratorTarget.h"
 #include "cmGlobalGenerator.h"
@@ -370,8 +373,9 @@ void cmComputeTargetDepends::AddTargetDepend(size_t depender_index,
       (depender->GetType() != cm::TargetType::GLOBAL_TARGET)) {
     this->GlobalGenerator->GetCMakeInstance()->IssueMessage(
       MessageType::FATAL_ERROR,
-      cmStrCat("The dependency target \"", dependee_name.AsStr(),
-               "\" of target \"", depender->GetName(), "\" does not exist."),
+      cmStrCat("The dependency target \""_s, dependee_name.AsStr(),
+               "\" of target \""_s, depender->GetName(),
+               "\" does not exist."_s),
       dependee_name.Backtrace);
   }
 
@@ -435,7 +439,7 @@ void cmComputeTargetDepends::CollectSideEffects()
 void cmComputeTargetDepends::CollectSideEffectsForTarget(
   std::set<size_t>& visited, size_t depender_index)
 {
-  if (!visited.count(depender_index)) {
+  if (!cm::contains(visited, depender_index)) {
     auto& se = this->SideEffects[depender_index];
     visited.insert(depender_index);
     this->Targets[depender_index]->AppendCustomCommandSideEffects(
@@ -499,7 +503,7 @@ void cmComputeTargetDepends::OptimizeLinkDependencies(
       // Add edges that have custom command side effects
       for (cmGeneratorTarget const* dep : dse.CustomCommandSideEffects) {
         auto index = this->TargetIndex[dep];
-        if (!emitted.count(index)) {
+        if (!cm::contains(emitted, index)) {
           emitted.insert(index);
           outputEdges.push_back(
             cmGraphEdge(index, false, edge.IsCross(), edge.GetBacktrace()));
@@ -513,7 +517,7 @@ void cmComputeTargetDepends::OptimizeLinkDependencies(
         if (it != dse.LanguageSideEffects.end()) {
           for (cmGeneratorTarget const* dep : it->second) {
             auto index = this->TargetIndex[dep];
-            if (!emitted.count(index)) {
+            if (!cm::contains(emitted, index)) {
               emitted.insert(index);
               outputEdges.push_back(cmGraphEdge(index, false, edge.IsCross(),
                                                 edge.GetBacktrace()));

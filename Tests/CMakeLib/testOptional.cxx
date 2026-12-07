@@ -1,7 +1,7 @@
+#include <utility>
 #include <vector>
 
 #include <cm/optional>
-#include <cm/utility>
 
 #include "testCommon.h"
 
@@ -258,8 +258,8 @@ static bool testValueConstruct(std::vector<Event>& expected)
 
 static bool testInPlaceConstruct(std::vector<Event>& expected)
 {
-  cm::optional<EventLogger> const o1{ cm::in_place, 4 };
-  cm::optional<EventLogger> const o2{ cm::in_place_t{}, 4 };
+  cm::optional<EventLogger> const o1{ std::in_place, 4 };
+  cm::optional<EventLogger> const o2{ std::in_place_t{}, 4 };
 
   expected = {
     { Event::VALUE_CONSTRUCT, &*o1, nullptr, 4 },
@@ -351,6 +351,7 @@ static bool testCopyAssign(std::vector<Event>& expected)
     { Event::VALUE_CONSTRUCT, v5, nullptr, 1 },
     { Event::VALUE_CONSTRUCT, v6, nullptr, 2 },
     { Event::COPY_ASSIGN, v5, v6, 2 },
+    // NOLINTNEXTLINE(bugprone-use-after-move)
     { Event::VALUE_CONSTRUCT, &e7, nullptr, 3 },
     { Event::COPY_ASSIGN, v5, &e7, 3 },
     { Event::DESTRUCT, &e7, nullptr, 3 },

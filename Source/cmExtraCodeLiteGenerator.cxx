@@ -9,6 +9,8 @@
 #include <sstream>
 #include <utility>
 
+#include <cmext/string_view>
+
 #include "cmsys/SystemInformation.hxx"
 
 #include "cmGeneratedFileStream.h"
@@ -70,8 +72,8 @@ void cmExtraCodeLiteGenerator::Generate()
       workspaceOutputDir = lg->GetCurrentBinaryDirectory();
       workspaceProjectName = lg->GetProjectName();
       workspaceSourcePath = lg->GetSourceDirectory();
-      workspaceFileName =
-        cmStrCat(workspaceOutputDir, '/', workspaceProjectName, ".workspace");
+      workspaceFileName = cmStrCat(workspaceOutputDir, '/',
+                                   workspaceProjectName, ".workspace"_s);
       this->WorkspacePath = lg->GetCurrentBinaryDirectory();
       break;
     }
@@ -123,7 +125,8 @@ std::vector<std::string> cmExtraCodeLiteGenerator::CreateProjectsByTarget(
       cm::TargetType type = lt->GetType();
       std::string const& outputDir = lg->GetCurrentBinaryDirectory();
       std::string targetName = lt->GetName();
-      std::string filename = cmStrCat(outputDir, '/', targetName, ".project");
+      std::string filename =
+        cmStrCat(outputDir, '/', targetName, ".project"_s);
       retval.push_back(targetName);
       // Make the project file relative to the workspace
       std::string relafilename =
@@ -133,8 +136,8 @@ std::vector<std::string> cmExtraCodeLiteGenerator::CreateProjectsByTarget(
         case cm::TargetType::SHARED_LIBRARY:
         case cm::TargetType::STATIC_LIBRARY:
         case cm::TargetType::MODULE_LIBRARY:
-          visualname = cmStrCat("lib", std::move(visualname));
-          CM_FALLTHROUGH;
+          visualname = cmStrCat("lib"_s, std::move(visualname));
+          [[fallthrough]];
         case cm::TargetType::EXECUTABLE:
           xml->StartElement("Project");
           xml->Attribute("Name", visualname);
@@ -163,7 +166,7 @@ std::vector<std::string> cmExtraCodeLiteGenerator::CreateProjectsByProjectMaps(
     std::string const& outputDir = it.second[0]->GetCurrentBinaryDirectory();
     std::string projectName = it.second[0]->GetProjectName();
     retval.push_back(projectName);
-    std::string filename = cmStrCat(outputDir, '/', projectName, ".project");
+    std::string filename = cmStrCat(outputDir, '/', projectName, ".project"_s);
 
     // Make the project file relative to the workspace
     filename = cmSystemTools::RelativePath(this->WorkspacePath, filename);
@@ -185,7 +188,7 @@ void cmExtraCodeLiteGenerator::CreateProjectFile(
 {
   std::string const& outputDir = lgs[0]->GetCurrentBinaryDirectory();
   std::string projectName = lgs[0]->GetProjectName();
-  std::string filename = cmStrCat(outputDir, '/', projectName, ".project");
+  std::string filename = cmStrCat(outputDir, '/', projectName, ".project"_s);
 
   this->CreateNewProjectFile(lgs, filename);
 }
@@ -348,9 +351,9 @@ void cmExtraCodeLiteGenerator::CreateFoldersAndFiles(
 
       // delete "old" subfolders
       if (tmp_path.size() > i - sizeOfSkip) {
-        numOfEndEl = tmp_path.size() - i + sizeOfSkip;
+        numOfEndEl = tmp_path.size() - (i - sizeOfSkip);
         tmp_path.erase(tmp_path.end() - numOfEndEl, tmp_path.end());
-        for (; numOfEndEl--;) {
+        for (; numOfEndEl > 0; --numOfEndEl) {
           xml.EndElement();
         }
       }
@@ -362,10 +365,10 @@ void cmExtraCodeLiteGenerator::CreateFoldersAndFiles(
     }
 
     // delete "old" subfolders
-    numOfEndEl = tmp_path.size() - components.size() + sizeOfSkip;
+    numOfEndEl = tmp_path.size() - (components.size() - sizeOfSkip);
     if (numOfEndEl) {
       tmp_path.erase(tmp_path.end() - numOfEndEl, tmp_path.end());
-      for (; numOfEndEl--;) {
+      for (; numOfEndEl > 0; --numOfEndEl) {
         xml.EndElement();
       }
     }
@@ -378,7 +381,7 @@ void cmExtraCodeLiteGenerator::CreateFoldersAndFiles(
 
   // end of folders
   numOfEndEl = tmp_path.size();
-  for (; numOfEndEl--;) {
+  for (; numOfEndEl > 0; --numOfEndEl) {
     xml.EndElement();
   }
 }
@@ -433,7 +436,7 @@ void cmExtraCodeLiteGenerator::CreateProjectSourceEntries(
 
   xml.StartElement("Configuration");
   xml.Attribute("Name", this->ConfigName);
-  xml.Attribute("CompilerType", this->GetCodeLiteCompilerName(mf));
+  xml.Attribute("CompilerType", codeliteCompilerName);
   xml.Attribute("DebuggerType", "GNU gdb debugger");
   xml.Attribute("Type", projectType);
   xml.Attribute("BuildCmpWithGlobalSettings", "append");
@@ -611,10 +614,8 @@ std::string cmExtraCodeLiteGenerator::GetCodeLiteCompilerName(
 std::string cmExtraCodeLiteGenerator::GetConfigurationName(
   cmMakefile const* mf) const
 {
-  std::string confName = mf->GetSafeDefinition("CMAKE_BUILD_TYPE");
-  // Trim the configuration name from whitespaces (left and right)
-  confName.erase(0, confName.find_first_not_of(" \t\r\v\n"));
-  confName.erase(confName.find_last_not_of(" \t\r\v\n") + 1);
+  std::string confName =
+    cmTrimWhitespace(mf->GetSafeDefinition("CMAKE_BUILD_TYPE"));
   if (confName.empty()) {
     confName = "NoConfig";
   }
@@ -649,15 +650,15 @@ std::string cmExtraCodeLiteGenerator::GetCleanCommand(
   std::string generator = mf->GetSafeDefinition("CMAKE_GENERATOR");
   std::string buildcommand = this->GetBuildCommand(mf, "");
   if (!targetName.empty() && generator == "Ninja") {
-    return cmStrCat(std::move(buildcommand), " -t clean ", targetName);
+    return cmStrCat(std::move(buildcommand), " -t clean "_s, targetName);
   }
-  return cmStrCat(std::move(buildcommand), " clean");
+  return cmStrCat(std::move(buildcommand), " clean"_s);
 }
 
 std::string cmExtraCodeLiteGenerator::GetRebuildCommand(
   cmMakefile const* mf, std::string const& targetName) const
 {
-  return cmStrCat(this->GetCleanCommand(mf, targetName), " && ",
+  return cmStrCat(this->GetCleanCommand(mf, targetName), " && "_s,
                   this->GetBuildCommand(mf, targetName));
 }
 
@@ -670,10 +671,10 @@ std::string cmExtraCodeLiteGenerator::GetSingleFileBuildCommand(
   if (generator == "Unix Makefiles" || generator == "MinGW Makefiles") {
 #if defined(_WIN32)
     buildCommand = cmStrCat(
-      make, " -f$(ProjectPath)/Makefile -B $(CurrentFileFullName).obj");
+      make, " -f$(ProjectPath)/Makefile -B $(CurrentFileFullName).obj"_s);
 #else
-    buildCommand =
-      cmStrCat(make, " -f$(ProjectPath)/Makefile -B $(CurrentFileFullName).o");
+    buildCommand = cmStrCat(
+      make, " -f$(ProjectPath)/Makefile -B $(CurrentFileFullName).o"_s);
 #endif
   }
   return buildCommand;

@@ -4,12 +4,12 @@
 
 #include <algorithm>
 #include <cassert>
-#include <functional>
+#include <memory>
 #include <sstream>
 #include <vector>
 
-#include <cm/memory>
 #include <cmext/algorithm>
+#include <cmext/string_view>
 
 #include "cmGeneratorTarget.h"
 #include "cmGlobalGenerator.h"
@@ -284,16 +284,16 @@ void cmOrderDirectories::AddRuntimeLibrary(std::string const& fullPath,
 
       if (this->IsImplicitDirectory(dir)) {
         this->ImplicitDirEntries.push_back(
-          cm::make_unique<cmOrderDirectoriesConstraintSOName>(this, fullPath,
-                                                              soname));
+          std::make_unique<cmOrderDirectoriesConstraintSOName>(this, fullPath,
+                                                               soname));
         return;
       }
     }
 
     // Construct the runtime information entry for this library.
     this->ConstraintEntries.push_back(
-      cm::make_unique<cmOrderDirectoriesConstraintSOName>(this, fullPath,
-                                                          soname));
+      std::make_unique<cmOrderDirectoriesConstraintSOName>(this, fullPath,
+                                                           soname));
   } else {
     // This can happen if the same library is linked multiple times.
     // In that case the runtime information check need be done only
@@ -314,15 +314,15 @@ void cmOrderDirectories::AddLinkLibrary(std::string const& fullPath)
       std::string dir = cmSystemTools::GetFilenamePath(fullPath);
       if (this->IsImplicitDirectory(dir)) {
         this->ImplicitDirEntries.push_back(
-          cm::make_unique<cmOrderDirectoriesConstraintLibrary>(this,
-                                                               fullPath));
+          std::make_unique<cmOrderDirectoriesConstraintLibrary>(this,
+                                                                fullPath));
         return;
       }
     }
 
     // Construct the link library entry.
     this->ConstraintEntries.push_back(
-      cm::make_unique<cmOrderDirectoriesConstraintLibrary>(this, fullPath));
+      std::make_unique<cmOrderDirectoriesConstraintLibrary>(this, fullPath));
   }
 }
 
@@ -350,8 +350,7 @@ void cmOrderDirectories::SetImplicitDirectories(
 bool cmOrderDirectories::IsImplicitDirectory(std::string const& dir)
 {
   std::string const& real = this->GetRealPath(dir);
-  return this->ImplicitDirectories.find(real) !=
-    this->ImplicitDirectories.end();
+  return cm::contains(this->ImplicitDirectories, real);
 }
 
 void cmOrderDirectories::SetLinkExtensionInfo(
@@ -468,11 +467,11 @@ void cmOrderDirectories::FindImplicitConflicts()
   // Warn about the conflicts.
   this->GlobalGenerator->GetCMakeInstance()->IssueMessage(
     MessageType::WARNING,
-    cmStrCat("Cannot generate a safe ", this->Purpose, " for target ",
+    cmStrCat("Cannot generate a safe "_s, this->Purpose, " for target "_s,
              this->Target->GetName(),
              " because files in some directories may "
-             "conflict with  libraries in implicit directories:\n",
-             text, "Some of these libraries may not be found correctly."),
+             "conflict with  libraries in implicit directories:\n"_s,
+             text, "Some of these libraries may not be found correctly."_s),
     this->Target->GetBacktrace());
 }
 
@@ -553,12 +552,5 @@ bool cmOrderDirectories::IsSameDirectory(std::string const& l,
 
 std::string const& cmOrderDirectories::GetRealPath(std::string const& dir)
 {
-  auto i = this->RealPaths.lower_bound(dir);
-  if (i == this->RealPaths.end() ||
-      this->RealPaths.key_comp()(dir, i->first)) {
-    using value_type = std::map<std::string, std::string>::value_type;
-    i = this->RealPaths.insert(
-      i, value_type(dir, cmSystemTools::GetRealPath(dir)));
-  }
-  return i->second;
+  return this->GlobalGenerator->GetRealPath(dir);
 }

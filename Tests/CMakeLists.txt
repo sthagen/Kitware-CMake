@@ -36,7 +36,8 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/CheckSwift.cmake)
 set(TEST_HOME "${CMake_BINARY_DIR}/Tests/CMakeFiles/TestHome")
 set(TEST_CONFIG_ENV_CODE "# Isolate tests from user-wide configuration.
 set(ENV{CMAKE_CONFIG_DIR} \"${TEST_HOME}/.config/cmake\")\n")
-set(TEST_INSTRUMENTATION_ENV_CODE "# Isolate tests from CTEST_USE_INSTRUMENTATION var
+set(TEST_INSTRUMENTATION_ENV_CODE "# Isolate tests from instrumentation environment variables.
+unset(ENV{CTEST_DISABLE_INSTRUMENTATION})
 unset(ENV{CTEST_USE_INSTRUMENTATION})\n")
 file(MAKE_DIRECTORY "${TEST_HOME}/.config/cmake")
 
@@ -536,6 +537,7 @@ if(BUILD_TESTING)
       set(CMAKE_SKIP_VSGNUFortran TRUE)
     endif()
     if(NOT CMAKE_SKIP_VSGNUFortran)
+      set(VSGNUFortran_CTEST_OPTIONS --build-config $<CONFIG>)
       ADD_TEST_MACRO(VSGNUFortran ${CMAKE_CMAKE_COMMAND} -P runtest.cmake)
       set_property(TEST VSGNUFortran APPEND PROPERTY LABELS "Fortran")
     endif()
@@ -2039,6 +2041,7 @@ if(BUILD_TESTING)
   # Test static linking on toolchains known to support it.
   if((CMAKE_C_COMPILER_ID STREQUAL "GNU" OR CMAKE_C_COMPILER_ID STREQUAL "LCC")
       AND NOT APPLE AND NOT WIN32 AND NOT CYGWIN
+      AND NOT CMAKE_SYSTEM_NAME STREQUAL "AIX"
       AND EXISTS "/usr/lib/libm.a")
     add_test(LinkStatic  ${CMAKE_CTEST_COMMAND}
       --build-and-test
@@ -2140,6 +2143,10 @@ if(BUILD_TESTING)
 
   if(CMAKE_C_COMPILER_ID MATCHES "Watcom" AND WIN32)
     ADD_TEST_MACRO(WatcomRuntimeLibrary)
+  endif()
+
+  if(CMAKE_C_COMPILER_ID MATCHES "EMBTClang" AND WIN32)
+    ADD_TEST_MACRO(EMBTRuntimeLibrary)
   endif()
 
   ADD_TEST_MACRO(CheckCompilerRelatedVariables CheckCompilerRelatedVariables)

@@ -78,6 +78,7 @@ endif()
 
 set(conf_docs "${CMake_SOURCE_DIR}/Help")
 set(conf_path "${CMAKE_CURRENT_SOURCE_DIR}")
+set(conf_qthelp_static "${CMAKE_CURRENT_BINARY_DIR}/static-qthelp")
 set(conf_version "${CMake_VERSION_MAJOR}.${CMake_VERSION_MINOR}.${CMake_VERSION_PATCH}")
 set(conf_release "${CMake_VERSION}")
 configure_file(conf.py.in conf.py @ONLY)
@@ -139,6 +140,11 @@ if(SPHINX_QTHELP)
   endif()
   list(APPEND doc_formats qthelp)
 
+  # Generate the light and dark stylesheets, and tell `conf.py` to link them.
+  set(qthelp_css_outdir "${conf_qthelp_static}")
+  include("${CMAKE_CURRENT_SOURCE_DIR}/qthelp_css.cmake")
+  set(doc_qthelp_opts -t qthelp)
+
   set(qthelp_post_commands
     # Workaround for assistant prior to
     # https://codereview.qt-project.org/#change,82250 in Qt 4.
@@ -177,6 +183,7 @@ if(CMake_SPHINX_CMAKE_ORG)
 
   list(APPEND html_pre_commands
     COMMAND ${CMAKE_COMMAND} -Dversion=${CMake_VERSION} -P ${CMAKE_CURRENT_SOURCE_DIR}/tutorial_archive.cmake
+    COMMAND ${CMAKE_COMMAND} -Dversion=${CMake_VERSION} -P ${CMAKE_CURRENT_SOURCE_DIR}/ctest_dashboard_archive.cmake
     )
 
   list(APPEND qthelp_post_commands
@@ -218,6 +225,7 @@ foreach(format IN LISTS doc_formats)
   set(build_comment_tail " ...")
   if(sphinx_use_build_log)
     set(doc_format_log "build-${format}.log")
+    set_property(DIRECTORY APPEND PROPERTY ADDITIONAL_CLEAN_FILES "${doc_format_log}")
     set(build_comment_tail ": see Utilities/Sphinx/${doc_format_log}")
     list(INSERT doc_format_log 0 ">")
   endif()
@@ -226,6 +234,9 @@ foreach(format IN LISTS doc_formats)
   else()
     set(doctrees "doctrees")
   endif()
+  set_property(DIRECTORY APPEND PROPERTY ADDITIONAL_CLEAN_FILES
+    "${format}" "${doctrees}"
+    )
   if(format STREQUAL "latexpdf")
     # This format does not use builder (-b) but make_mode (-M) which expects
     # arguments in peculiar order

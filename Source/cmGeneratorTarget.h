@@ -17,8 +17,10 @@
 
 #include <cm/optional>
 #include <cm/string_view>
+#include <cmext/algorithm>
 
 #include "cmAlgorithms.h"
+#include "cmComputeLinkInformation.h"
 #include "cmCxxModuleUsageEffects.h"
 #include "cmLinkItem.h"
 #include "cmList.h"
@@ -40,7 +42,6 @@ struct Evaluation;
 }
 
 enum class cmBuildStep;
-class cmComputeLinkInformation;
 class cmCustomCommand;
 class cmGeneratorFileSets;
 class cmGeneratorFileSet;
@@ -107,7 +108,11 @@ public:
   std::string const& GetLocationForBuild() const;
 
   cmComputeLinkInformation* GetLinkInformation(
-    std::string const& config) const;
+    std::string const& config,
+    std::function<std::string()> forGenex = {}) const;
+
+  void ComputeLinkInformation(std::unique_ptr<cmComputeLinkInformation>& info,
+                              std::string const& config) const;
 
   // Perform validation checks on memoized link structures.
   // Call this after generation is complete.
@@ -313,15 +318,23 @@ public:
   /** Get the library name for an imported interface library.  */
   std::string GetImportedLibName(std::string const& config) const;
 
+  /** Which file name to use for the last component of a target's path.  */
+  enum class NameType
+  {
+    Output, // The name that other build rules refer to, e.g. libfoo.so.
+    SOName, // The soname, e.g. libfoo.so.1.  Falls back to Real if empty.
+    Real,   // The name of the real file, e.g. libfoo.so.1.2.3.
+  };
+
   /** Get the full path to the target according to the settings in its
       makefile and the configuration type.  */
   std::string GetFullPath(
     std::string const& config,
     cmStateEnums::ArtifactType artifact = cmStateEnums::RuntimeBinaryArtifact,
-    bool realname = false) const;
+    NameType nameType = NameType::Output) const;
   std::string NormalGetFullPath(std::string const& config,
                                 cmStateEnums::ArtifactType artifact,
-                                bool realname) const;
+                                NameType nameType) const;
   std::string NormalGetRealName(std::string const& config,
                                 cmStateEnums::ArtifactType artifact =
                                   cmStateEnums::RuntimeBinaryArtifact) const;
@@ -756,6 +769,15 @@ public:
     std::string const& config, std::string const& language) const;
 
   void MarkAsPchReused() { this->PchReused = true; }
+  void AddPchLanguage(std::string const& config, std::string const& language)
+  {
+    this->PchLanguages.emplace(config, language);
+  }
+  bool HasPchLanguage(std::string const& config,
+                      std::string const& language) const
+  {
+    return cm::contains(this->PchLanguages, std::make_pair(config, language));
+  }
   cmGeneratorTarget const* GetPchReuseTarget() const;
   cmGeneratorTarget* GetPchReuseTarget();
   std::vector<std::string> GetPchArchs(std::string const& config,
@@ -867,8 +889,21 @@ public:
   /** Get the name of the compiler pdb file for the target.  */
   std::string GetCompilePDBName(std::string const& config) const;
 
-  /** Get the path for the MSVC /Fd option for this target.  */
-  std::string GetCompilePDBPath(std::string const& config) const;
+  /** Get the path for the MSVC /Fd option for this target, or for the
+      given source of this target.  */
+  std::string GetCompilePDBPath(std::string const& config,
+                                cmSourceFile const* sf = nullptr) const;
+
+  /** Get the path for the MSVC /Fd option for sources of the given
+      language compiled with a PCH reused from another target.  Empty
+      unless UsePchReuseOwnCompilePDB().  */
+  std::string GetPchReuseCompilePDBPath(std::string const& config,
+                                        std::string const& language) const;
+
+  /** Whether sources of this target compiled without a reused PCH write
+      to its own compiler pdb, with one copy per PCH language for the rest.
+      Policy CMP0235 NEW, except with older MSVC.  */
+  bool UsePchReuseOwnCompilePDB() const;
 
   // Get the target base name.
   std::string GetOutputName(std::string const& config,
@@ -986,7 +1021,7 @@ public:
   bool GetImplibGNUtoMS(std::string const& config, std::string const& gnuName,
                         std::string& out, char const* newExt = nullptr) const;
 
-  /** Can only ever return true if GetSourceFilePaths() was called before.
+  /** Can only ever return true if GetKindedSources() was called before.
       Otherwise, this is indeterminate and false will be assumed/returned!  */
   bool HasContextDependentSources() const;
 
@@ -1038,6 +1073,10 @@ public:
   /** Return whether this target is a shared library on AIX.  */
   bool IsArchivedAIXSharedLibrary() const;
 
+  /** Return whether this target is a plain AIX shared object with
+      VERSION/SOVERSION file names and symlinks.  */
+  bool IsAIXSharedLibraryWithSymlinks() const;
+
   /** Assembly types. The order of the values of this enum is relevant
       because of smaller/larger comparison operations! */
   enum ManagedType
@@ -1064,7 +1103,7 @@ public:
 
   struct TransitiveProperty
   {
-#if defined(__SUNPRO_CC) || (defined(__ibmxl__) && defined(__clang__))
+#if defined(__ibmxl__) && defined(__clang__)
     TransitiveProperty(cm::string_view interfaceName, UseTo usage)
       : InterfaceName(interfaceName)
       , Usage(usage)
@@ -1081,6 +1120,8 @@ public:
   cm::optional<TransitiveProperty> IsTransitiveProperty(
     cm::string_view prop, cm::GenEx::Context const& context,
     cmGeneratorExpressionDAGChecker const* dagChecker) const;
+
+  bool SkipInstallRPATH() const;
 
   bool HaveInstallTreeRPATH(std::string const& config) const;
 
@@ -1299,9 +1340,12 @@ private:
   };
   mutable std::map<std::string, CompatibleInterfaces> CompatibleInterfacesMap;
 
-  using cmTargetLinkInformationMap =
-    std::map<std::string, std::unique_ptr<cmComputeLinkInformation>>;
-  mutable cmTargetLinkInformationMap LinkInformation;
+  struct LinkInformationEntry
+    : public std::unique_ptr<cmComputeLinkInformation>
+  {
+    bool Done = false;
+  };
+  mutable std::map<std::string, LinkInformationEntry> LinkInformationMap;
 
   void CheckPropertyCompatibility(cmComputeLinkInformation& info,
                                   std::string const& config) const;
@@ -1390,6 +1434,7 @@ private:
   void ComputeAllConfigSources() const;
 
   mutable std::set<std::string> AllConfigCompileLanguages;
+  mutable bool AllConfigCompileLanguagesComputed = false;
   void ComputeAllConfigCompileLanguages() const;
 
   mutable std::unordered_map<std::string, bool> MaybeInterfacePropertyExists;
@@ -1417,6 +1462,11 @@ private:
   mutable std::map<std::string, std::string> PchFiles;
   mutable std::map<std::string, std::string> PchCreateCompileOptions;
   mutable std::map<std::string, std::string> PchUseCompileOptions;
+  std::set<std::pair<std::string, std::string>> PchLanguages;
+  mutable std::map<std::string, std::set<std::string>> PchReuseLanguages;
+
+  std::string GetSourcePchLanguage(cmSourceFile const* sf,
+                                   std::string const& config) const;
 
   std::unordered_set<std::string> UnityBatchedSourceFiles;
 
@@ -1456,7 +1506,7 @@ private:
     std::vector<BT<std::string>>& result, cm::string_view prefix,
     std::string const& language, bool joinItems) const;
 
-  std::vector<BT<std::string>> GetSourceFilePaths(
+  std::vector<BT<cmSourceFile*>> GatherSourcesToComputeKindedSources(
     std::string const& config) const;
   std::vector<BT<cmSourceFile*>> GetSourceFilesWithoutObjectLibraries(
     std::string const& config) const;

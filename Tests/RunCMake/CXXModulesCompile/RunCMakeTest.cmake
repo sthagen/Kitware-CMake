@@ -176,6 +176,19 @@ function (run_cxx_module_test_rebuild directory)
   run_cxx_module_test("${directory}" ${ARGN})
 endfunction ()
 
+function (run_cxx_module_install_prep_test kind)
+  set(test "install-prep-${kind}")
+  set(prefix "${RunCMake_BINARY_DIR}/${test}-install")
+  file(REMOVE_RECURSE "${prefix}")
+  set(RunCMake_CXXModules_INSTALL 0)
+  run_cxx_module_test_target("${test}" "install_prep/${kind}"
+    "${test}" "-DCMAKE_INSTALL_PREFIX=${prefix}")
+
+  set(RunCMake_TEST_BINARY_DIR "${RunCMake_BINARY_DIR}/${test}-build")
+  set(RunCMake_TEST_NO_CLEAN 1)
+  run_cmake_command("${test}-install" "${CMAKE_COMMAND}" --install . --config Debug)
+endfunction ()
+
 if (RunCMake_GENERATOR MATCHES "Ninja")
   if (RunCMake_GENERATOR_IS_MULTI_CONFIG)
     set(ninja_cmp0154_target "CMakeFiles/ninja_cmp0154.dir/Debug/unrelated.cxx${CMAKE_CXX_OUTPUT_EXTENSION}")
@@ -190,6 +203,13 @@ run_cxx_module_test(scan-with-pch)
 # Tests which use named modules.
 if ("named" IN_LIST CMake_TEST_MODULE_COMPILATION)
   run_cxx_module_test(simple)
+  if (RunCMake_GENERATOR_IS_MULTI_CONFIG)
+    set(RunCMake_CXXModules_CONFIGS "Debug\\;Release")
+    set(RunCMake_CXXModules_TARGETS main@Release)
+  endif ()
+  run_cxx_module_test(no-cxx-scanning)
+  unset(RunCMake_CXXModules_CONFIGS)
+  unset(RunCMake_CXXModules_TARGETS)
   # FIXME(GCC): `g++ -c "with space.cpp" -M -fdeps-format=p1689r5` fails.
   if (NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     run_cxx_module_test(subdir)
@@ -213,6 +233,7 @@ if ("named" IN_LIST CMake_TEST_MODULE_COMPILATION)
   run_cxx_module_test(imp-from-object)
   run_cxx_module_test(circular)
   run_cxx_module_test(try-compile)
+  run_cxx_module_test(try-compile-ext)
   run_cxx_module_test(try-run)
   unset(RunCMake_CXXModules_NO_TEST)
   run_cxx_module_test(same-src-name)
@@ -233,6 +254,7 @@ if ("named" IN_LIST CMake_TEST_MODULE_COMPILATION)
   if ("cxx_std_23" IN_LIST CMAKE_CXX_COMPILE_FEATURES AND
       "import_std23" IN_LIST CMake_TEST_MODULE_COMPILATION)
     run_cxx_module_test(imp-std)
+    run_cxx_module_test(imp-std-compat)
     set(RunCMake_CXXModules_NO_TEST 1)
     run_cxx_module_test(imp-std-no-std-json)
     unset(RunCMake_CXXModules_NO_TEST)
@@ -379,6 +401,17 @@ endif ()
 
 # All of the following tests perform installation.
 set(RunCMake_CXXModules_INSTALL 1)
+
+if (RunCMake_GENERATOR MATCHES "Ninja" AND
+    NOT CMake_TEST_MODULE_VARIANT MATCHES "^Build")
+  if ("install_bmi" IN_LIST CMake_TEST_MODULE_COMPILATION)
+    run_cxx_module_install_prep_test(BMI)
+  endif ()
+  if ("export_bmi" IN_LIST CMake_TEST_MODULE_COMPILATION)
+    run_cxx_module_install_prep_test(Metadata)
+  endif ()
+  include("${CMAKE_CURRENT_LIST_DIR}/install-prep.cmake")
+endif ()
 
 # Tests which install BMIs
 if ("install_bmi" IN_LIST CMake_TEST_MODULE_COMPILATION)

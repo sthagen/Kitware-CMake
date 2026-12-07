@@ -144,6 +144,11 @@ add_custom_target(check-part2 ALL
     -Dtest_incomplete_19=$<1:some,thing$<ANGLE-R>
     -Dtest_incomplete_20=$<CONFIGURATION$<ANGLE-R>
     -Dtest_incomplete_21=$<BOOL:something$<ANGLE-R>
+    -Dtest_incomplete_22=$<1:a>$<
+    -Dtest_incomplete_23=$<1:a>$<1:$<
+    -Dtest_incomplete_24=$<1:a>$<:x
+    -Dtest_incomplete_25=$<1:a>$<x:y,
+    -Dtest_incomplete_26=$<1:a>$<x:y,z,
     -Dtest_build_interface=$<BUILD_INTERFACE:build>
     -Dtest_install_interface=$<INSTALL_INTERFACE:install>
     -Dtest_target_name_1=$<TARGET_NAME:tgt,ok>
@@ -411,6 +416,15 @@ if (CMAKE_GENERATOR MATCHES "Makefiles|Ninja|Watcom WMake|FASTBuild")
   set_property(SOURCE "${CMAKE_CURRENT_BINARY_DIR}/srcgenex_includes_COMPILE_LANGUAGE.c"
                PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}" $<$<COMPILE_LANGUAGE:C>:${CMAKE_CURRENT_BINARY_DIR}/sf_includes_COMPILE_LANGUAGE>)
 endif()
+
+# Evaluate source file properties separately for each target compiling a shared source.
+foreach (id IN ITEMS 1 2)
+  add_executable(srcgenex_shared_${id} srcgenex_shared.c)
+  set_property(TARGET srcgenex_shared_${id} PROPERTY SRCGENEX_SHARED_ID ${id})
+  target_compile_definitions(srcgenex_shared_${id} PRIVATE EXPECTED_ID=${id})
+endforeach()
+set_property(SOURCE srcgenex_shared.c
+             PROPERTY COMPILE_DEFINITIONS SHARED_ID=$<TARGET_PROPERTY:SRCGENEX_SHARED_ID>)
 
 #-----------------------------------------------------------------------------
 # Cover test properties with generator expressions.

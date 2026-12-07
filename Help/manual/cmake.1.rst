@@ -804,6 +804,9 @@ Options
   Name of the pipe (on Windows) or domain socket (on Unix) to use for
   debugger communication.
 
+  On Unix, the domain socket is created with read and write permissions for
+  its owner only.
+
 .. option:: --debugger-dap-log <log path>, --debugger-dap-log=<log path>
 
   Logs all debugger communication to the specified file.
@@ -888,16 +891,6 @@ following options:
 
   Some native build tools always build in parallel.  The use of ``<jobs>``
   value of ``1`` can be used to limit to a single job.
-
-  .. versionadded:: 4.5
-    When CMake is the one passing the parallel flag to the build tool (through
-    this option or the :envvar:`CMAKE_BUILD_PARALLEL_LEVEL` environment
-    variable) and that tool is GNU Make 4.0 or newer, the output of each
-    recipe is grouped so that concurrent jobs do not interleave.  Request
-    parallelism natively, e.g. ``cmake --build . -- -j``, to opt out and
-    stream output as it is produced.  Since
-    :envvar:`CMAKE_BUILD_PARALLEL_LEVEL` likewise enables grouping, unset it
-    to opt out when it is set.
 
 .. option:: -t <tgt>..., --target <tgt>...
 
@@ -1587,12 +1580,13 @@ Available commands are:
 
   .. deprecated:: 3.17
 
-  Remove the file(s). The planned behavior was that if any of the
-  listed files already do not exist, the command returns a non-zero exit code,
-  but no message is logged. The ``-f`` option changes the behavior to return a
-  zero exit code (i.e. success) in such situations instead.
-  ``remove`` does not follow symlinks. That means it remove only symlinks
-  and not files it point to.
+  Remove the file(s). The planned behavior was that if any of the listed files
+  already do not exist, the command returns a non-zero exit code. The ``-f``
+  option changes the behavior to return a zero exit code (i.e., success) in
+  such situations instead.
+
+  ``remove`` does not follow symlinks (i.e., it removes only a symlink, not
+  what it points to).
 
   The implementation was buggy and always returned 0. It cannot be fixed without
   breaking backwards compatibility. Use ``rm`` instead.

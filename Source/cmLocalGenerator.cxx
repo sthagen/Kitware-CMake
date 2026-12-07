@@ -9,12 +9,12 @@
 #include <cstdlib>
 #include <initializer_list>
 #include <iterator>
+#include <memory>
 #include <sstream>
 #include <unordered_set>
 #include <utility>
 #include <vector>
 
-#include <cm/memory>
 #include <cm/optional>
 #include <cm/string_view>
 #include <cmext/algorithm>
@@ -170,9 +170,9 @@ cmLocalGenerator::cmLocalGenerator(cmGlobalGenerator* gg, cmMakefile* makefile)
       }
     } else {
       std::string const e =
-        cmStrCat("CMAKE_APPLE_ARCH_SYSROOTS:\n  ", *appleArchSysroots,
+        cmStrCat("CMAKE_APPLE_ARCH_SYSROOTS:\n  "_s, *appleArchSysroots,
                  "\n"
-                 "is not the same length as CMAKE_OSX_ARCHITECTURES:\n  ",
+                 "is not the same length as CMAKE_OSX_ARCHITECTURES:\n  "_s,
                  appleArchs);
       this->IssueMessage(MessageType::FATAL_ERROR, e);
     }
@@ -182,23 +182,24 @@ cmLocalGenerator::cmLocalGenerator(cmGlobalGenerator* gg, cmMakefile* makefile)
     if (lang == "NONE") {
       continue;
     }
-    this->Compilers[cmStrCat("CMAKE_", lang, "_COMPILER")] = lang;
+    this->Compilers[cmStrCat("CMAKE_"_s, lang, "_COMPILER"_s)] = lang;
 
-    this->VariableMappings[cmStrCat("CMAKE_", lang, "_COMPILER")] =
-      this->Makefile->GetSafeDefinition(cmStrCat("CMAKE_", lang, "_COMPILER"));
+    this->VariableMappings[cmStrCat("CMAKE_"_s, lang, "_COMPILER"_s)] =
+      this->Makefile->GetSafeDefinition(
+        cmStrCat("CMAKE_"_s, lang, "_COMPILER"_s));
 
     std::string const& compilerArg1 =
-      cmStrCat("CMAKE_", lang, "_COMPILER_ARG1");
+      cmStrCat("CMAKE_"_s, lang, "_COMPILER_ARG1"_s);
     std::string const& compilerTarget =
-      cmStrCat("CMAKE_", lang, "_COMPILER_TARGET");
+      cmStrCat("CMAKE_"_s, lang, "_COMPILER_TARGET"_s);
     std::string const& compilerOptionTarget =
-      cmStrCat("CMAKE_", lang, "_COMPILE_OPTIONS_TARGET");
+      cmStrCat("CMAKE_"_s, lang, "_COMPILE_OPTIONS_TARGET"_s);
     std::string const& compilerExternalToolchain =
-      cmStrCat("CMAKE_", lang, "_COMPILER_EXTERNAL_TOOLCHAIN");
+      cmStrCat("CMAKE_"_s, lang, "_COMPILER_EXTERNAL_TOOLCHAIN"_s);
     std::string const& compilerOptionExternalToolchain =
-      cmStrCat("CMAKE_", lang, "_COMPILE_OPTIONS_EXTERNAL_TOOLCHAIN");
+      cmStrCat("CMAKE_"_s, lang, "_COMPILE_OPTIONS_EXTERNAL_TOOLCHAIN"_s);
     std::string const& compilerOptionSysroot =
-      cmStrCat("CMAKE_", lang, "_COMPILE_OPTIONS_SYSROOT");
+      cmStrCat("CMAKE_"_s, lang, "_COMPILE_OPTIONS_SYSROOT"_s);
 
     this->VariableMappings[compilerArg1] =
       this->Makefile->GetSafeDefinition(compilerArg1);
@@ -235,7 +236,7 @@ cmLocalGenerator::cmLocalGenerator(cmGlobalGenerator* gg, cmMakefile* makefile)
 std::unique_ptr<cmRulePlaceholderExpander>
 cmLocalGenerator::CreateRulePlaceholderExpander(cmBuildStep buildStep) const
 {
-  return cm::make_unique<cmRulePlaceholderExpander>(
+  return std::make_unique<cmRulePlaceholderExpander>(
     buildStep, this->Compilers, this->VariableMappings, this->CompilerSysroot,
     this->LinkerSysroot,
     this->GetState()->UseWatcomWMake() || this->GetState()->UseBorlandMake()
@@ -259,9 +260,9 @@ bool cmLocalGenerator::GetDirectoryTestPrepTarget(DirectoryTestPrepTarget& out,
     cmCryptoHash(cmCryptoHash::AlgoMD5)
       .HashString(this->GetCurrentBinaryDirectory())
       .substr(0, 8);
-  out.Name = cmStrCat("test_prep/directory_", directoryId);
+  out.Name = cmStrCat("test_prep/directory_"_s, directoryId);
   out.Comment =
-    cmStrCat("Build extra dependencies for test prep in directory ",
+    cmStrCat("Build extra dependencies for test prep in directory "_s,
              this->GetCurrentBinaryDirectory());
   out.Dependencies.clear();
   auto const discovery = this->DiscoveryTestPrepDependencies.find(config);
@@ -269,16 +270,23 @@ bool cmLocalGenerator::GetDirectoryTestPrepTarget(DirectoryTestPrepTarget& out,
     out.Dependencies = discovery->second;
   }
 
-  cmList buildDepends;
+  std::vector<std::string> buildDepends;
   if (directoryTestPrepDependencies) {
-    buildDepends.assign(
-      cmList{ *directoryTestPrepDependencies, cmList::EmptyElements::Yes });
+    if (cmGeneratorExpression::Find(*directoryTestPrepDependencies) !=
+        std::string::npos) {
+      // Evaluate the value as a whole, so that a generator expression may
+      // produce a list.  The evaluated list is the list of dependencies.
+      buildDepends.push_back(*directoryTestPrepDependencies);
+    } else {
+      cmList const list{ *directoryTestPrepDependencies,
+                         cmList::EmptyElements::Yes };
+      buildDepends.assign(list.begin(), list.end());
+    }
   }
   cmTestGenerator::BuildDependencies deps;
   cmTestGenerator::EvaluateBuildDependencies(
     this, config, this->Makefile->GetBacktrace(), "directory_test_prep", {},
-    std::vector<std::string>(buildDepends.begin(), buildDepends.end()), deps,
-    this->Makefile);
+    buildDepends, deps, this->Makefile);
   for (cmGeneratorTarget* target : deps.Targets) {
     out.Dependencies.push_back({ target->GetName(), target });
   }
@@ -330,16 +338,16 @@ void cmLocalGenerator::ComputeObjectMaxPath()
       } else {
         this->IssueDiagnostic(
           cmDiagnostics::CMD_AUTHOR,
-          cmStrCat("CMAKE_OBJECT_PATH_MAX is set to ", pmax,
+          cmStrCat("CMAKE_OBJECT_PATH_MAX is set to "_s, pmax,
                    ", which is less than the minimum of 128.  "
-                   "The value will be ignored."));
+                   "The value will be ignored."_s));
       }
     } else {
       this->IssueDiagnostic(
         cmDiagnostics::CMD_AUTHOR,
-        cmStrCat("CMAKE_OBJECT_PATH_MAX is set to \"", *plen,
+        cmStrCat("CMAKE_OBJECT_PATH_MAX is set to \""_s, *plen,
                  "\", which fails to parse as a positive integer.  "
-                 "The value will be ignored."));
+                 "The value will be ignored."_s));
     }
   }
   this->ObjectMaxPathViolations.clear();
@@ -354,12 +362,11 @@ static void MoveSystemIncludesToEnd(std::vector<std::string>& includeDirs,
     return;
   }
 
-  std::stable_sort(
-    includeDirs.begin(), includeDirs.end(),
-    [&target, &config, &lang](std::string const& a, std::string const& b) {
-      return !target->IsSystemIncludeDirectory(a, config, lang) &&
-        target->IsSystemIncludeDirectory(b, config, lang);
-    });
+  std::stable_partition(includeDirs.begin(), includeDirs.end(),
+                        [&target, &config, &lang](std::string const& dir) {
+                          return !target->IsSystemIncludeDirectory(dir, config,
+                                                                   lang);
+                        });
 }
 
 static void MoveSystemIncludesToEnd(std::vector<BT<std::string>>& includeDirs,
@@ -371,13 +378,11 @@ static void MoveSystemIncludesToEnd(std::vector<BT<std::string>>& includeDirs,
     return;
   }
 
-  std::stable_sort(includeDirs.begin(), includeDirs.end(),
-                   [target, &config, &lang](BT<std::string> const& a,
-                                            BT<std::string> const& b) {
-                     return !target->IsSystemIncludeDirectory(a.Value, config,
-                                                              lang) &&
-                       target->IsSystemIncludeDirectory(b.Value, config, lang);
-                   });
+  std::stable_partition(includeDirs.begin(), includeDirs.end(),
+                        [target, &config, &lang](BT<std::string> const& dir) {
+                          return !target->IsSystemIncludeDirectory(
+                            dir.Value, config, lang);
+                        });
 }
 
 void cmLocalGenerator::TraceDependencies() const
@@ -412,7 +417,7 @@ void cmLocalGenerator::GenerateTestFiles()
 
   std::string file =
     cmStrCat(this->StateSnapshot.GetDirectory().GetCurrentBinary(),
-             "/CTestTestfile.cmake");
+             "/CTestTestfile.cmake"_s);
   this->GlobalGenerator->AddTestFile(file);
 
   cmGeneratedFileStream fout(file);
@@ -859,7 +864,7 @@ void cmLocalGenerator::GenerateInstallRules()
             "CMAKE_POLICY_WARNING_CMP0082")) {
         this->IssuePolicyWarning(cmPolicies::CMP0082);
       }
-      CM_FALLTHROUGH;
+      [[fallthrough]];
     case cmPolicies::OLD: {
       std::vector<cmStateSnapshot> children =
         this->Makefile->GetStateSnapshot().GetChildren();
@@ -1080,7 +1085,7 @@ std::string cmLocalGenerator::GetIncludeFlags(
   std::ostringstream includeFlags;
 
   std::string const& includeFlag =
-    this->Makefile->GetSafeDefinition(cmStrCat("CMAKE_INCLUDE_FLAG_", lang));
+    this->Makefile->GetSafeDefinition(cmStrCat("CMAKE_INCLUDE_FLAG_"_s, lang));
   bool quotePaths = false;
   if (this->Makefile->GetDefinition("CMAKE_QUOTE_INCLUDE_PATHS")) {
     quotePaths = true;
@@ -1089,7 +1094,7 @@ std::string cmLocalGenerator::GetIncludeFlags(
   bool repeatFlag = true;
   // should the include flag be repeated like ie. -IA -IB
   if (cmValue incSep = this->Makefile->GetDefinition(
-        cmStrCat("CMAKE_INCLUDE_FLAG_SEP_", lang))) {
+        cmStrCat("CMAKE_INCLUDE_FLAG_SEP_"_s, lang))) {
     // if there is a separator then the flag is not repeated but is only
     // given once i.e.  -classpath a:b:c
     sep = *incSep;
@@ -1102,15 +1107,15 @@ std::string cmLocalGenerator::GetIncludeFlags(
   cmValue sysIncludeFlagWarning = nullptr;
   if (repeatFlag) {
     sysIncludeFlag = this->Makefile->GetDefinition(
-      cmStrCat("CMAKE_INCLUDE_SYSTEM_FLAG_", lang));
+      cmStrCat("CMAKE_INCLUDE_SYSTEM_FLAG_"_s, lang));
     sysIncludeFlagWarning = this->Makefile->GetDefinition(
-      cmStrCat("CMAKE_INCLUDE_SYSTEM_FLAG_", lang, "_WARNING"));
+      cmStrCat("CMAKE_INCLUDE_SYSTEM_FLAG_"_s, lang, "_WARNING"_s));
   }
 
   cmValue fwSearchFlag = this->Makefile->GetDefinition(
-    cmStrCat("CMAKE_", lang, "_FRAMEWORK_SEARCH_FLAG"));
+    cmStrCat("CMAKE_"_s, lang, "_FRAMEWORK_SEARCH_FLAG"_s));
   cmValue sysFwSearchFlag = this->Makefile->GetDefinition(
-    cmStrCat("CMAKE_", lang, "_SYSTEM_FRAMEWORK_SEARCH_FLAG"));
+    cmStrCat("CMAKE_"_s, lang, "_SYSTEM_FRAMEWORK_SEARCH_FLAG"_s));
 
   bool flagUsed = false;
   bool sysIncludeFlagUsed = false;
@@ -1185,14 +1190,14 @@ void cmLocalGenerator::AddCompileOptions(std::vector<BT<std::string>>& flags,
     cmValue separable = target->GetProperty("SYCL_SEPARABLE_COMPILATION");
     char const* mode = separable.IsOn() ? "ON" : "OFF";
     cmValue options = this->Makefile->GetDefinition(
-      cmStrCat("CMAKE_SYCL_COMPILE_OPTIONS_SEPARABLE_COMPILATION_", mode));
+      cmStrCat("CMAKE_SYCL_COMPILE_OPTIONS_SEPARABLE_COMPILATION_"_s, mode));
     if (!options && separable) {
       this->IssueMessage(
         MessageType::FATAL_ERROR,
-        cmStrCat("Target \"", target->GetName(),
-                 "\" requests SYCL_SEPARABLE_COMPILATION=", mode,
+        cmStrCat("Target \""_s, target->GetName(),
+                 "\" requests SYCL_SEPARABLE_COMPILATION="_s, mode,
                  ", but the SYCL compiler configuration does not support "
-                 "this mode."));
+                 "this mode."_s));
       return;
     }
     std::string separableFlags;
@@ -1204,7 +1209,7 @@ void cmLocalGenerator::AddCompileOptions(std::vector<BT<std::string>>& flags,
     }
   }
 
-  std::string langFlagRegexVar = cmStrCat("CMAKE_", lang, "_FLAG_REGEX");
+  std::string langFlagRegexVar = cmStrCat("CMAKE_"_s, lang, "_FLAG_REGEX"_s);
 
   if (cmValue langFlagRegexStr =
         this->Makefile->GetDefinition(langFlagRegexVar)) {
@@ -1250,21 +1255,21 @@ void cmLocalGenerator::AddCompileOptions(std::vector<BT<std::string>>& flags,
     if (standardResolver.IsLaterStandard(it.first, *standard, it.second)) {
       this->IssueMessage(
         MessageType::FATAL_ERROR,
-        cmStrCat("The COMPILE_FEATURES property of target \"",
+        cmStrCat("The COMPILE_FEATURES property of target \""_s,
                  target->GetName(),
                  "\" was evaluated when computing the link "
-                 "implementation, and the \"",
+                 "implementation, and the \""_s,
                  cmStandardLevelResolver::GetStandardPropertyName(it.first),
-                 "\" was \"", it.second,
+                 "\" was \""_s, it.second,
                  "\" for that computation.  Computing the "
                  "COMPILE_FEATURES based on the link implementation resulted "
-                 "in a higher \"",
+                 "in a higher \""_s,
                  cmStandardLevelResolver::GetStandardPropertyName(it.first),
-                 "\" \"", *standard,
+                 "\" \""_s, *standard,
                  "\".  "
                  "This is not permitted. The COMPILE_FEATURES may not both "
                  "depend on "
-                 "and be depended on by the link implementation.\n"));
+                 "and be depended on by the link implementation.\n"_s));
       return;
     }
   }
@@ -1273,7 +1278,7 @@ void cmLocalGenerator::AddCompileOptions(std::vector<BT<std::string>>& flags,
   if (!this->GetCMakeInstance()->GetIgnoreCompileWarningAsError()) {
     cmValue const wError = target->GetProperty("COMPILE_WARNING_AS_ERROR");
     cmValue const wErrorOpts = this->Makefile->GetDefinition(
-      cmStrCat("CMAKE_", lang, "_COMPILE_OPTIONS_WARNING_AS_ERROR"));
+      cmStrCat("CMAKE_"_s, lang, "_COMPILE_OPTIONS_WARNING_AS_ERROR"_s));
     if (wError.IsOn() && wErrorOpts.IsSet()) {
       std::string wErrorFlags;
       this->AppendCompileOptions(wErrorFlags, *wErrorOpts);
@@ -1285,8 +1290,8 @@ void cmLocalGenerator::AddCompileOptions(std::vector<BT<std::string>>& flags,
 
   // Add compile flag for the MSVC compiler only.
   cmMakefile* mf = this->GetMakefile();
-  if (cmValue jmc =
-        mf->GetDefinition(cmStrCat("CMAKE_", lang, "_COMPILE_OPTIONS_JMC"))) {
+  if (cmValue jmc = mf->GetDefinition(
+        cmStrCat("CMAKE_"_s, lang, "_COMPILE_OPTIONS_JMC"_s))) {
 
     // Handle Just My Code debugging flags, /JMC.
     // If the target is a Managed C++ one, /JMC is not compatible.
@@ -1406,7 +1411,7 @@ std::vector<BT<std::string>> cmLocalGenerator::GetIncludeDirectoriesImplicit(
   cmList userStandardDirs;
   {
     std::string const value = this->Makefile->GetSafeDefinition(
-      cmStrCat("CMAKE_", lang, "_STANDARD_INCLUDE_DIRECTORIES"));
+      cmStrCat("CMAKE_"_s, lang, "_STANDARD_INCLUDE_DIRECTORIES"_s));
     userStandardDirs.assign(value);
     for (std::string& usd : userStandardDirs) {
       cmSystemTools::ConvertToUnixSlashes(usd);
@@ -1432,7 +1437,7 @@ std::vector<BT<std::string>> cmLocalGenerator::GetIncludeDirectoriesImplicit(
       size_t const impDirVecOldSize = impDirVec.size();
       cmList::append(impDirVec,
                      this->Makefile->GetDefinition(cmStrCat(
-                       "CMAKE_", lang, "_IMPLICIT_INCLUDE_DIRECTORIES")));
+                       "CMAKE_"_s, lang, "_IMPLICIT_INCLUDE_DIRECTORIES"_s)));
       // FIXME: Use cmRange with 'advance()' when it supports non-const.
       for (size_t i = impDirVecOldSize; i < impDirVec.size(); ++i) {
         cmSystemTools::ConvertToUnixSlashes(impDirVec[i]);
@@ -1544,7 +1549,8 @@ std::vector<BT<std::string>> cmLocalGenerator::GetIncludeDirectoriesImplicit(
   if (!stripImplicitDirs) {
     // Append implicit directories that were requested by the user only
     for (BT<std::string> const& udr : userDirs) {
-      if (cm::contains(implicitSet, cmSystemTools::GetRealPath(udr.Value))) {
+      if (cm::contains(implicitSet,
+                       this->GlobalGenerator->GetRealPath(udr.Value))) {
         emitBT(udr);
       }
     }
@@ -1648,7 +1654,7 @@ void cmLocalGenerator::GetDeviceLinkFlags(
   }
   if (ipoEnabled) {
     if (cmValue cudaIPOFlags = this->Makefile->GetDefinition(
-          cmStrCat("CMAKE_", linklang, "_DEVICE_LINK_OPTIONS_IPO"))) {
+          cmStrCat("CMAKE_"_s, linklang, "_DEVICE_LINK_OPTIONS_IPO"_s))) {
       linkFlags += *cudaIPOFlags;
     }
   }
@@ -1692,7 +1698,6 @@ void cmLocalGenerator::GetTargetFlags(
   std::vector<BT<std::string>>& linkFlags, std::string& frameworkPath,
   std::vector<BT<std::string>>& linkPath, cmGeneratorTarget* target)
 {
-  std::string const configUpper = cmSystemTools::UpperCase(config);
   cmComputeLinkInformation* pcli = target->GetLinkInformation(config);
 
   std::string const linkLanguage =
@@ -1711,7 +1716,7 @@ void cmLocalGenerator::GetTargetFlags(
       linkFlags = this->GetStaticLibraryFlags(config, linkLanguage, target);
       break;
     case cm::TargetType::MODULE_LIBRARY:
-      CM_FALLTHROUGH;
+      [[fallthrough]];
     case cm::TargetType::SHARED_LIBRARY: {
       if (this->IsSplitSwiftBuild() || linkLanguage != "Swift") {
         std::string libFlags;
@@ -1767,8 +1772,8 @@ void cmLocalGenerator::GetTargetFlags(
 
       {
         auto exeType = cmStrCat(
-          "CMAKE_", linkLanguage, "_CREATE_",
-          (target->IsWin32Executable(config) ? "WIN32" : "CONSOLE"), "_EXE");
+          "CMAKE_"_s, linkLanguage, "_CREATE_"_s,
+          (target->IsWin32Executable(config) ? "WIN32" : "CONSOLE"), "_EXE"_s);
         std::string exeFlags;
         this->AppendFlags(exeFlags, this->Makefile->GetDefinition(exeType),
                           exeType, target, cmBuildStep::Link, linkLanguage);
@@ -1780,7 +1785,7 @@ void cmLocalGenerator::GetTargetFlags(
       std::string exeFlags;
       if (target->IsExecutableWithExports()) {
         exeFlags += this->Makefile->GetSafeDefinition(
-          cmStrCat("CMAKE_EXE_EXPORTS_", linkLanguage, "_FLAG"));
+          cmStrCat("CMAKE_EXE_EXPORTS_"_s, linkLanguage, "_FLAG"_s));
         exeFlags += " ";
       }
 
@@ -1792,7 +1797,7 @@ void cmLocalGenerator::GetTargetFlags(
 
       if (this->Makefile->IsOn("BUILD_SHARED_LIBS")) {
         std::string sFlagVar =
-          cmStrCat("CMAKE_SHARED_BUILD_", linkLanguage, "_FLAGS");
+          cmStrCat("CMAKE_SHARED_BUILD_"_s, linkLanguage, "_FLAGS"_s);
         exeFlags += this->Makefile->GetSafeDefinition(sFlagVar);
         exeFlags += " ";
       }
@@ -1897,7 +1902,7 @@ std::vector<BT<std::string>> cmLocalGenerator::GetTargetCompileFlags(
         case cmSwiftCompileMode::Unknown: {
           this->IssueDiagnostic(
             cmDiagnostics::CMD_AUTHOR,
-            cmStrCat("Unknown Swift_COMPILATION_MODE on target '",
+            cmStrCat("Unknown Swift_COMPILATION_MODE on target '"_s,
                      target->GetName(), '\''));
         }
       }
@@ -1933,9 +1938,9 @@ std::string cmLocalGenerator::GetFrameworkFlags(std::string const& lang,
   }
 
   cmValue fwSearchFlag =
-    mf->GetDefinition(cmStrCat("CMAKE_", lang, "_FRAMEWORK_SEARCH_FLAG"));
+    mf->GetDefinition(cmStrCat("CMAKE_"_s, lang, "_FRAMEWORK_SEARCH_FLAG"_s));
   cmValue sysFwSearchFlag = mf->GetDefinition(
-    cmStrCat("CMAKE_", lang, "_SYSTEM_FRAMEWORK_SEARCH_FLAG"));
+    cmStrCat("CMAKE_"_s, lang, "_SYSTEM_FRAMEWORK_SEARCH_FLAG"_s));
 
   if (!fwSearchFlag && !sysFwSearchFlag) {
     return std::string{};
@@ -1947,12 +1952,12 @@ std::string cmLocalGenerator::GetFrameworkFlags(std::string const& lang,
 #endif
   std::vector<std::string> includes;
 
-  lg->GetIncludeDirectories(includes, target, "C", config);
+  lg->GetIncludeDirectories(includes, target, lang, config);
   // check all include directories for frameworks as this
   // will already have added a -F for the framework
   for (std::string const& include : includes) {
     if (lg->GetGlobalGenerator()->NameResolvesToFramework(include)) {
-      std::string frameworkDir = cmStrCat(include, "/../");
+      std::string frameworkDir = cmStrCat(include, "/../"_s);
       frameworkDir = cmSystemTools::CollapseFullPath(frameworkDir);
       emitted.insert(frameworkDir);
     }
@@ -1990,9 +1995,9 @@ std::string cmLocalGenerator::GetXcFrameworkFlags(std::string const& lang,
   }
 
   cmValue includeSearchFlag =
-    mf->GetDefinition(cmStrCat("CMAKE_INCLUDE_FLAG_", lang));
+    mf->GetDefinition(cmStrCat("CMAKE_INCLUDE_FLAG_"_s, lang));
   cmValue sysIncludeSearchFlag =
-    mf->GetDefinition(cmStrCat("CMAKE_INCLUDE_SYSTEM_FLAG_", lang));
+    mf->GetDefinition(cmStrCat("CMAKE_INCLUDE_SYSTEM_FLAG_"_s, lang));
 
   if (!includeSearchFlag && !sysIncludeSearchFlag) {
     return std::string{};
@@ -2085,7 +2090,7 @@ void cmLocalGenerator::OutputLinkLibraries(
 
   std::string libPathFlag;
   if (cmValue value = this->Makefile->GetDefinition(
-        cmStrCat("CMAKE_", cli.GetLinkLanguage(), "_LIBRARY_PATH_FLAG"))) {
+        cmStrCat("CMAKE_"_s, cli.GetLinkLanguage(), "_LIBRARY_PATH_FLAG"_s))) {
     libPathFlag = *value;
   } else {
     libPathFlag =
@@ -2094,7 +2099,7 @@ void cmLocalGenerator::OutputLinkLibraries(
 
   std::string libPathTerminator;
   if (cmValue value = this->Makefile->GetDefinition(cmStrCat(
-        "CMAKE_", cli.GetLinkLanguage(), "_LIBRARY_PATH_TERMINATOR"))) {
+        "CMAKE_"_s, cli.GetLinkLanguage(), "_LIBRARY_PATH_TERMINATOR"_s))) {
     libPathTerminator = *value;
   } else {
     libPathTerminator =
@@ -2102,16 +2107,16 @@ void cmLocalGenerator::OutputLinkLibraries(
   }
 
   // Add standard link directories for this language
-  std::string stdLinkDirString = this->Makefile->GetSafeDefinition(
-    cmStrCat("CMAKE_", cli.GetLinkLanguage(), "_STANDARD_LINK_DIRECTORIES"));
+  std::string stdLinkDirString = this->Makefile->GetSafeDefinition(cmStrCat(
+    "CMAKE_"_s, cli.GetLinkLanguage(), "_STANDARD_LINK_DIRECTORIES"_s));
 
   // Add standard libraries for this language.
   std::string stdLibString = this->Makefile->GetSafeDefinition(
-    cmStrCat("CMAKE_", cli.GetLinkLanguage(), "_STANDARD_LIBRARIES"));
+    cmStrCat("CMAKE_"_s, cli.GetLinkLanguage(), "_STANDARD_LIBRARIES"_s));
 
   // Append the framework search path flags.
   cmValue fwSearchFlag = this->Makefile->GetDefinition(
-    cmStrCat("CMAKE_", linkLanguage, "_FRAMEWORK_SEARCH_FLAG"));
+    cmStrCat("CMAKE_"_s, linkLanguage, "_FRAMEWORK_SEARCH_FLAG"_s));
 
   frameworkPath = linkLineComputer->ComputeFrameworkPath(cli, fwSearchFlag);
   linkLineComputer->ComputeLinkPath(cli, libPathFlag, libPathTerminator,
@@ -2132,7 +2137,7 @@ std::string cmLocalGenerator::GetExeExportFlags(
     // except on AIX where we compute symbol exports.
     if (!tgt.IsAIX() && tgt.GetPropertyAsBool("ENABLE_EXPORTS")) {
       linkFlags = this->Makefile->GetSafeDefinition(
-        cmStrCat("CMAKE_SHARED_LIBRARY_LINK_", linkLanguage, "_FLAGS"));
+        cmStrCat("CMAKE_SHARED_LIBRARY_LINK_"_s, linkLanguage, "_FLAGS"_s));
     }
   }
   return linkFlags;
@@ -2176,13 +2181,13 @@ void cmLocalGenerator::AddArchitectureFlags(std::string& flags,
     cmValue sysroot = this->Makefile->GetDefinition("CMAKE_OSX_SYSROOT");
     if (sysroot.IsEmpty() &&
         this->Makefile->IsOn(
-          cmStrCat("CMAKE_", lang, "_COMPILER_APPLE_SYSROOT_REQUIRED"))) {
+          cmStrCat("CMAKE_"_s, lang, "_COMPILER_APPLE_SYSROOT_REQUIRED"_s))) {
       sysroot = this->Makefile->GetDefinition("_CMAKE_OSX_SYSROOT_PATH");
     }
     if (sysroot && *sysroot == "/") {
       sysroot = nullptr;
     }
-    std::string sysrootFlagVar = cmStrCat("CMAKE_", lang, "_SYSROOT_FLAG");
+    std::string sysrootFlagVar = cmStrCat("CMAKE_"_s, lang, "_SYSROOT_FLAG"_s);
     cmValue sysrootFlag = this->Makefile->GetDefinition(sysrootFlagVar);
     if (cmNonempty(sysrootFlag)) {
       if (!this->AppleArchSysroots.empty() &&
@@ -2193,7 +2198,7 @@ void cmLocalGenerator::AddArchitectureFlags(std::string& flags,
             continue;
           }
           if (filterArch.empty() || filterArch == arch) {
-            flags = cmStrCat(std::move(flags), " -Xarch_", arch, ' ');
+            flags = cmStrCat(std::move(flags), " -Xarch_"_s, arch, ' ');
             // Combine sysroot flag and path to work with -Xarch
             std::string arch_sysroot = *sysrootFlag + archSysroot;
             flags += this->ConvertToOutputFormat(arch_sysroot, SHELL);
@@ -2211,7 +2216,7 @@ void cmLocalGenerator::AddArchitectureFlags(std::string& flags,
       this->Makefile->GetDefinition("CMAKE_OSX_DEPLOYMENT_TARGET");
     if (cmNonempty(deploymentTarget)) {
       std::string deploymentTargetFlagVar =
-        cmStrCat("CMAKE_", lang, "_OSX_DEPLOYMENT_TARGET_FLAG");
+        cmStrCat("CMAKE_"_s, lang, "_OSX_DEPLOYMENT_TARGET_FLAG"_s);
       cmValue deploymentTargetFlag =
         this->Makefile->GetDefinition(deploymentTargetFlagVar);
       if (cmNonempty(deploymentTargetFlag) &&
@@ -2219,7 +2224,7 @@ void cmLocalGenerator::AddArchitectureFlags(std::string& flags,
           // CMAKE_OSX_DEPLOYMENT_TARGET, e.g., for visionOS.
           (!cmHasLiteralPrefix(*deploymentTarget, "--target=") ||
            this->Makefile
-             ->GetDefinition(cmStrCat("CMAKE_", lang, "_COMPILER_TARGET"))
+             ->GetDefinition(cmStrCat("CMAKE_"_s, lang, "_COMPILER_TARGET"_s))
              .IsEmpty())) {
         std::string flag = *deploymentTargetFlag;
 
@@ -2268,9 +2273,10 @@ void cmLocalGenerator::AddLanguageFlags(std::string& flags,
     // otherwise retain both strings verbatim.
     auto const appendSYCLFlags = [this, &flags](std::string const& suffix) {
       auto const& syclFlags =
-        this->Makefile->GetDefinition(cmStrCat("CMAKE_SYCL_FLAGS", suffix));
+        this->Makefile->GetDefinition(cmStrCat("CMAKE_SYCL_FLAGS"_s, suffix));
       if (syclFlags !=
-          this->Makefile->GetDefinition(cmStrCat("CMAKE_CXX_FLAGS", suffix))) {
+          this->Makefile->GetDefinition(
+            cmStrCat("CMAKE_CXX_FLAGS"_s, suffix))) {
         this->AppendFlags(flags, syclFlags);
       }
     };
@@ -2279,7 +2285,7 @@ void cmLocalGenerator::AddLanguageFlags(std::string& flags,
       appendSYCLFlags(cmStrCat('_', cmSystemTools::UpperCase(config)));
     }
   } else {
-    this->AddConfigVariableFlags(flags, cmStrCat("CMAKE_", lang, "_FLAGS"),
+    this->AddConfigVariableFlags(flags, cmStrCat("CMAKE_"_s, lang, "_FLAGS"_s),
                                  config);
   }
 
@@ -2290,33 +2296,76 @@ void cmLocalGenerator::AddLanguageFlags(std::string& flags,
        // when linking in order to use the matching standard library.
        // FIXME: If CMake gains an abstraction for standard library
        // selection, this will have to be reconciled with it.
-       this->Makefile->IsOn(
-         cmStrCat("CMAKE_", lang, "_LINK_WITH_STANDARD_COMPILE_OPTION")))) {
+       this->Makefile->IsOn(cmStrCat(
+         "CMAKE_"_s, lang, "_LINK_WITH_STANDARD_COMPILE_OPTION"_s)))) {
     cmStandardLevelResolver standardResolver(this->Makefile);
     std::string const& optionFlagDef =
       standardResolver.GetCompileOptionDef(target, lang, config);
     if (!optionFlagDef.empty()) {
-      cmValue opt =
-        target->Target->GetMakefile()->GetDefinition(optionFlagDef);
-      if (opt) {
-        cmList optList{ *opt };
+      auto const appendOptionList = [this, &flags](cm::string_view value) {
+        if (value.empty()) {
+          return;
+        }
+        cmList optList{ value };
         for (std::string const& i : optList) {
           this->AppendFlagEscape(flags, i);
         }
+      };
+      if (cmValue opt =
+            target->Target->GetMakefile()->GetDefinition(optionFlagDef)) {
+        appendOptionList(*opt);
       }
+      // CMP0231: when a permissive flag is required, it follows /std: so
+      // /permissive overrides the conformance mode that /std:c++20 and
+      // newer imply.  No flag is added when the mode already matches.
+      appendOptionList(
+        standardResolver.GetPermissiveCompileOption(target, optionFlagDef));
+    }
+  }
+
+  // Add the MSVC flag that makes __cplusplus report the selected C++
+  // standard if CMP0232 is NEW.  The variable is defined only for
+  // compilers that support the flag.
+  if (compileOrLink == cmBuildStep::Compile && lang == "CXX"_s &&
+      target->GetPolicyStatusCMP0232() == cmPolicies::NEW) {
+    if (cmValue cplusplusMacroOptions = this->Makefile->GetDefinition(
+          "CMAKE_CXX_COMPILE_OPTIONS_MSVC_CPLUSPLUS_MACRO")) {
+      this->AppendCompileOptions(flags, *cplusplusMacroOptions);
+    }
+  }
+
+  // Add the MSVC flag that disables the MSVC and UCRT extensions for C
+  // sources when C_EXTENSIONS is OFF if CMP0233 is NEW.  It is also added
+  // for the C++ sources of targets with such C sources.
+  if (compileOrLink == cmBuildStep::Compile) {
+    std::string const stdcOptions =
+      cmStandardLevelResolver(this->Makefile)
+        .GetMsvcStdcCompileOption(target, lang, config);
+    if (!stdcOptions.empty()) {
+      this->AppendCompileOptions(flags, stdcOptions);
+    }
+
+    // Add the MSVC conformant preprocessor flag when extensions are off for
+    // C or C++ if CMP0234 is NEW.  A mixed target gets it for both languages.
+    std::string const preprocessorOptions =
+      cmStandardLevelResolver(this->Makefile)
+        .GetMsvcPreprocessorCompileOption(target, lang, config);
+    if (!preprocessorOptions.empty()) {
+      this->AppendCompileOptions(flags, preprocessorOptions);
     }
   }
 
   std::string compilerId = this->Makefile->GetSafeDefinition(
-    cmStrCat("CMAKE_", lang, "_COMPILER_ID"));
+    cmStrCat("CMAKE_"_s, lang, "_COMPILER_ID"_s));
 
   std::string compilerSimulateId = this->Makefile->GetSafeDefinition(
-    cmStrCat("CMAKE_", lang, "_SIMULATE_ID"));
+    cmStrCat("CMAKE_"_s, lang, "_SIMULATE_ID"_s));
 
   bool const compilerTargetsMsvcABI =
     (compilerId == "MSVC" || compilerSimulateId == "MSVC");
   bool const compilerTargetsWatcomABI =
     (compilerId == "OpenWatcom" || compilerSimulateId == "OpenWatcom");
+  bool const compilerTargetsEmbtABI = (compilerId == "EMBTClang");
 
   if (lang == "Swift") {
     target->AddSwiftTargetFlags(flags);
@@ -2346,7 +2395,7 @@ void cmLocalGenerator::AddLanguageFlags(std::string& flags,
   }
 
   // Add VFS Overlay for Clang compilers
-  if (compilerId == "Clang") {
+  if (compilerId == "Clang" || compilerId == "DPClang") {
     if (cmValue vfsOverlay =
           this->Makefile->GetDefinition("CMAKE_CLANG_VFS_OVERLAY")) {
       if (compilerSimulateId == "MSVC") {
@@ -2373,17 +2422,18 @@ void cmLocalGenerator::AddLanguageFlags(std::string& flags,
     std::string const msvcRuntimeLibrary = cmGeneratorExpression::Evaluate(
       *msvcRuntimeLibraryValue, this, config, target);
     if (!msvcRuntimeLibrary.empty()) {
-      if (cmValue msvcRuntimeLibraryOptions = this->Makefile->GetDefinition(
-            cmStrCat("CMAKE_", lang, "_COMPILE_OPTIONS_MSVC_RUNTIME_LIBRARY_",
-                     msvcRuntimeLibrary))) {
+      if (cmValue msvcRuntimeLibraryOptions =
+            this->Makefile->GetDefinition(cmStrCat(
+              "CMAKE_"_s, lang, "_COMPILE_OPTIONS_MSVC_RUNTIME_LIBRARY_"_s,
+              msvcRuntimeLibrary))) {
         this->AppendCompileOptions(flags, *msvcRuntimeLibraryOptions);
       } else if (compilerTargetsMsvcABI &&
                  !cmSystemTools::GetErrorOccurredFlag()) {
         // The compiler uses the MSVC ABI so it needs a known runtime library.
         this->IssueMessage(
           MessageType::FATAL_ERROR,
-          cmStrCat("MSVC_RUNTIME_LIBRARY value '", msvcRuntimeLibrary,
-                   "' not known for this ", lang, " compiler."));
+          cmStrCat("MSVC_RUNTIME_LIBRARY value '"_s, msvcRuntimeLibrary,
+                   "' not known for this "_s, lang, " compiler."_s));
       }
     }
   }
@@ -2403,7 +2453,7 @@ void cmLocalGenerator::AddLanguageFlags(std::string& flags,
     if (!watcomRuntimeLibrary.empty()) {
       if (cmValue watcomRuntimeLibraryOptions =
             this->Makefile->GetDefinition(cmStrCat(
-              "CMAKE_", lang, "_COMPILE_OPTIONS_WATCOM_RUNTIME_LIBRARY_",
+              "CMAKE_"_s, lang, "_COMPILE_OPTIONS_WATCOM_RUNTIME_LIBRARY_"_s,
               watcomRuntimeLibrary))) {
         this->AppendCompileOptions(flags, *watcomRuntimeLibraryOptions);
       } else if (compilerTargetsWatcomABI &&
@@ -2412,8 +2462,65 @@ void cmLocalGenerator::AddLanguageFlags(std::string& flags,
         // library.
         this->IssueMessage(
           MessageType::FATAL_ERROR,
-          cmStrCat("WATCOM_RUNTIME_LIBRARY value '", watcomRuntimeLibrary,
-                   "' not known for this ", lang, " compiler."));
+          cmStrCat("WATCOM_RUNTIME_LIBRARY value '"_s, watcomRuntimeLibrary,
+                   "' not known for this "_s, lang, " compiler."_s));
+      }
+    }
+  }
+
+  // Add Embarcadero (bcc64x) runtime library flags.  This is activated by the
+  // presence of a default selection whether or not it is overridden by a
+  // property, the same way as MSVC and Watcom above.
+  cmValue embtRuntimeLibraryDefault =
+    this->Makefile->GetDefinition("CMAKE_EMBT_RUNTIME_LIBRARY_DEFAULT");
+  if (cmNonempty(embtRuntimeLibraryDefault)) {
+    cmValue embtRuntimeLibraryValue =
+      target->GetProperty("EMBT_RUNTIME_LIBRARY");
+    if (!embtRuntimeLibraryValue) {
+      embtRuntimeLibraryValue = embtRuntimeLibraryDefault;
+    }
+    std::string const embtRuntimeLibrary = cmGeneratorExpression::Evaluate(
+      *embtRuntimeLibraryValue, this, config, target);
+    if (!embtRuntimeLibrary.empty()) {
+      if (cmValue embtRuntimeLibraryOptions =
+            this->Makefile->GetDefinition(cmStrCat(
+              "CMAKE_"_s, lang, "_COMPILE_OPTIONS_EMBT_RUNTIME_LIBRARY_"_s,
+              embtRuntimeLibrary))) {
+        this->AppendCompileOptions(flags, *embtRuntimeLibraryOptions);
+      } else if (compilerTargetsEmbtABI &&
+                 !cmSystemTools::GetErrorOccurredFlag()) {
+        // The compiler is EMBTClang so it needs a known runtime library.
+        this->IssueMessage(
+          MessageType::FATAL_ERROR,
+          cmStrCat("EMBT_RUNTIME_LIBRARY value '"_s, embtRuntimeLibrary,
+                   "' not known for this "_s, lang, " compiler."_s));
+      }
+    }
+  }
+
+  // Add Embarcadero (bcc64x) target-kind flags for shared and module libraries
+  // and the console/GUI subsystem, active only for the EMBTClang toolchain.
+  if (compilerId == "EMBTClang") {
+    // A shared or module library is a plain DLL: it is compiled with __DLL__
+    // for the RAD Studio headers (the platform module links it with -tD).
+    if (target->GetType() == cm::TargetType::SHARED_LIBRARY ||
+        target->GetType() == cm::TargetType::MODULE_LIBRARY) {
+      if (cmValue embtOptions = this->Makefile->GetDefinition(
+            cmStrCat("CMAKE_"_s, lang, "_COMPILE_OPTIONS_EMBT_DLL"_s))) {
+        this->AppendCompileOptions(flags, *embtOptions);
+      }
+    }
+    // -tC/-tW set the subsystem at link, and a console executable is also
+    // compiled with __CONSOLE__, which the RAD Studio headers branch on.
+    // WIN32_EXECUTABLE drives the switch only at link, so apply the matching
+    // compile options to an executable too, via dedicated compile-option
+    // variables (not the CREATE_{WIN32,CONSOLE}_EXE link rules, which may
+    // carry link-only syntax).
+    if (target->GetType() == cm::TargetType::EXECUTABLE) {
+      if (cmValue subsystem = this->Makefile->GetDefinition(
+            cmStrCat("CMAKE_"_s, lang, "_COMPILE_OPTIONS_EMBT_"_s,
+                     target->IsWin32Executable(config) ? "GUI" : "CONSOLE"))) {
+        this->AppendCompileOptions(flags, *subsystem);
       }
     }
   }
@@ -2447,16 +2554,16 @@ void cmLocalGenerator::AddLanguageFlags(std::string& flags,
     for (std::string const& msvcRuntimeChecks : msvcRuntimeChecksList) {
       if (cmValue msvcRuntimeChecksOptions =
             this->Makefile->GetDefinition(cmStrCat(
-              "CMAKE_", lang,
+              "CMAKE_"_s, lang,
               "_COMPILE_OPTIONS_MSVC_RUNTIME_CHECKS_" + msvcRuntimeChecks))) {
         this->AppendCompileOptions(flags, *msvcRuntimeChecksOptions);
       } else if (compilerTargetsMsvcABI &&
                  !cmSystemTools::GetErrorOccurredFlag()) {
         // The compiler uses the MSVC ABI so it needs a known runtime checks.
-        this->IssueMessage(MessageType::FATAL_ERROR,
-                           cmStrCat("MSVC_RUNTIME_CHECKS value '",
-                                    msvcRuntimeChecks, "' not known for this ",
-                                    lang, " compiler."));
+        this->IssueMessage(
+          MessageType::FATAL_ERROR,
+          cmStrCat("MSVC_RUNTIME_CHECKS value '"_s, msvcRuntimeChecks,
+                   "' not known for this "_s, lang, " compiler."_s));
       }
     }
   }
@@ -2467,18 +2574,18 @@ void cmLocalGenerator::AddLanguageFlags(std::string& flags,
     if (!msvcDebugInformationFormat->empty()) {
       if (cmValue msvcDebugInformationFormatOptions =
             this->Makefile->GetDefinition(
-              cmStrCat("CMAKE_", lang,
-                       "_COMPILE_OPTIONS_MSVC_DEBUG_INFORMATION_FORMAT_",
+              cmStrCat("CMAKE_"_s, lang,
+                       "_COMPILE_OPTIONS_MSVC_DEBUG_INFORMATION_FORMAT_"_s,
                        *msvcDebugInformationFormat))) {
         this->AppendCompileOptions(flags, *msvcDebugInformationFormatOptions);
       } else if (compilerTargetsMsvcABI &&
                  !cmSystemTools::GetErrorOccurredFlag()) {
         // The compiler uses the MSVC ABI so it needs a known runtime library.
         this->IssueMessage(MessageType::FATAL_ERROR,
-                           cmStrCat("MSVC_DEBUG_INFORMATION_FORMAT value '",
+                           cmStrCat("MSVC_DEBUG_INFORMATION_FORMAT value '"_s,
                                     *msvcDebugInformationFormat,
-                                    "' not known for this ", lang,
-                                    " compiler."));
+                                    "' not known for this "_s, lang,
+                                    " compiler."_s));
       }
     }
   }
@@ -2588,7 +2695,7 @@ bool cmLocalGenerator::GetRealDependency(std::string const& inName,
       case cm::TargetType::MODULE_LIBRARY:
       case cm::TargetType::UNKNOWN_LIBRARY:
         dep = target->GetFullPath(config, cmStateEnums::RuntimeBinaryArtifact,
-                                  /*realname=*/true);
+                                  cmGeneratorTarget::NameType::Real);
         return true;
       case cm::TargetType::OBJECT_LIBRARY:
         // An object library has no single file on which to depend.
@@ -2605,32 +2712,35 @@ bool cmLocalGenerator::GetRealDependency(std::string const& inName,
   }
 
   // The name was not that of a CMake target.  It must name a file.
-  if (cmSystemTools::FileIsFullPath(inName)) {
+  dep = this->GetRealFileDependency(inName);
+  return true;
+}
+
+std::string cmLocalGenerator::GetRealFileDependency(
+  std::string const& name) const
+{
+  if (cmSystemTools::FileIsFullPath(name)) {
     // This is a full path.  Return it as given.
-    dep = inName;
-    return true;
+    return name;
   }
 
   // Check for a source file in this directory that matches the
   // dependency.
-  if (cmSourceFile* sf = this->Makefile->GetSource(inName)) {
-    dep = sf->ResolveFullPath();
-    return true;
+  if (cmSourceFile* sf = this->Makefile->GetSource(name)) {
+    return sf->ResolveFullPath();
   }
 
   // Treat the name as relative to the source directory in which it
   // was given.
-  dep = cmStrCat(this->GetCurrentSourceDirectory(), '/', inName);
+  std::string dep = cmStrCat(this->GetCurrentSourceDirectory(), '/', name);
 
   // If the in-source path does not exist, assume it instead lives in the
   // binary directory.
   if (!cmSystemTools::FileExists(dep)) {
-    dep = cmStrCat(this->GetCurrentBinaryDirectory(), '/', inName);
+    dep = cmStrCat(this->GetCurrentBinaryDirectory(), '/', name);
   }
 
-  dep = cmSystemTools::CollapseFullPath(dep);
-
-  return true;
+  return cmSystemTools::CollapseFullPath(dep);
 }
 
 static void AddVisibilityCompileOption(std::string& flags,
@@ -2639,7 +2749,7 @@ static void AddVisibilityCompileOption(std::string& flags,
                                        std::string const& lang)
 {
   std::string compileOption =
-    cmStrCat("CMAKE_", lang, "_COMPILE_OPTIONS_VISIBILITY");
+    cmStrCat("CMAKE_"_s, lang, "_COMPILE_OPTIONS_VISIBILITY"_s);
   cmValue opt = lg->GetMakefile()->GetDefinition(compileOption);
   if (!opt) {
     return;
@@ -2653,10 +2763,10 @@ static void AddVisibilityCompileOption(std::string& flags,
   if ((*prop != "hidden") && (*prop != "default") && (*prop != "protected") &&
       (*prop != "internal")) {
     cmSystemTools::Error(
-      cmStrCat("Target ", target->GetName(), " uses unsupported value \"",
-               *prop, "\" for ", flagDefine,
+      cmStrCat("Target "_s, target->GetName(), " uses unsupported value \""_s,
+               *prop, "\" for "_s, flagDefine,
                ". The supported values are: default, hidden, protected, and "
-               "internal."));
+               "internal."_s));
     return;
   }
   std::string option = *opt + *prop;
@@ -2669,7 +2779,7 @@ static void AddInlineVisibilityCompileOption(std::string& flags,
                                              std::string const& lang)
 {
   std::string compileOption =
-    cmStrCat("CMAKE_", lang, "_COMPILE_OPTIONS_VISIBILITY_INLINES_HIDDEN");
+    cmStrCat("CMAKE_"_s, lang, "_COMPILE_OPTIONS_VISIBILITY_INLINES_HIDDEN"_s);
   cmValue opt = lg->GetMakefile()->GetDefinition(compileOption);
   if (!opt) {
     return;
@@ -2723,11 +2833,11 @@ void cmLocalGenerator::AddPositionIndependentFlags(std::string& flags,
 
   if (targetType == cm::TargetType::EXECUTABLE) {
     picFlags = this->Makefile->GetSafeDefinition(
-      cmStrCat("CMAKE_", lang, "_COMPILE_OPTIONS_PIE"));
+      cmStrCat("CMAKE_"_s, lang, "_COMPILE_OPTIONS_PIE"_s));
   }
   if (picFlags.empty()) {
     picFlags = this->Makefile->GetSafeDefinition(
-      cmStrCat("CMAKE_", lang, "_COMPILE_OPTIONS_PIC"));
+      cmStrCat("CMAKE_"_s, lang, "_COMPILE_OPTIONS_PIC"_s));
   }
   if (!picFlags.empty()) {
     cmList options{ picFlags };
@@ -2745,10 +2855,10 @@ void cmLocalGenerator::AddColorDiagnosticsFlags(std::string& flags,
     std::string colorFlagName;
     if (diag.IsOn()) {
       colorFlagName =
-        cmStrCat("CMAKE_", lang, "_COMPILE_OPTIONS_COLOR_DIAGNOSTICS");
+        cmStrCat("CMAKE_"_s, lang, "_COMPILE_OPTIONS_COLOR_DIAGNOSTICS"_s);
     } else {
       colorFlagName =
-        cmStrCat("CMAKE_", lang, "_COMPILE_OPTIONS_COLOR_DIAGNOSTICS_OFF");
+        cmStrCat("CMAKE_"_s, lang, "_COMPILE_OPTIONS_COLOR_DIAGNOSTICS_OFF"_s);
     }
 
     cmList options{ this->Makefile->GetDefinition(colorFlagName) };
@@ -2853,7 +2963,7 @@ void cmLocalGenerator::AppendFlags(std::string& flags,
                    name, "' will be used as is."_s),
           target->GetBacktrace());
       }
-      CM_FALLTHROUGH;
+      [[fallthrough]];
     case cmPolicies::OLD:
       this->AppendFlags(
         flags, this->GetGlobalGenerator()->GetEncodedLiteral(newFlags));
@@ -2927,10 +3037,36 @@ void cmLocalGenerator::AddISPCDependencies(cmGeneratorTarget* target)
   }
 }
 
-void cmLocalGenerator::AddPchDependencies(cmGeneratorTarget* target)
+bool cmLocalGenerator::AddPchDependencies(cmGeneratorTarget* target)
 {
   std::vector<std::string> configsList =
     this->Makefile->GetGeneratorConfigs(cmMakefile::IncludeEmptyConfig);
+
+  cmValue const pchExtension =
+    this->Makefile->GetDefinition("CMAKE_PCH_EXTENSION");
+
+  auto* reuseTarget = target->GetPchReuseTarget();
+  bool const haveReuseTarget = reuseTarget && reuseTarget != target;
+
+  // Adding a source clears the target's source caches, which GetPchFile
+  // rebuilds.  Add the sources of all PCHs before computing any PCH file
+  // so the caches are rebuilt once rather than once per PCH.
+  struct PchInfo
+  {
+    std::string Config;
+    std::string Lang;
+    std::string Arch;
+    std::string Source;
+    std::string Header;
+    cmSourceFile* SourceFile;
+    cmSourceFile* HeaderFile;
+  };
+  std::vector<PchInfo> pchInfos;
+
+  // A PCH source is added for all configurations, so it is a source of its
+  // language in later configurations too.
+  std::set<std::string> pchSourceLangs;
+  std::set<std::string> missingLangs;
 
   for (std::string const& config : configsList) {
     // FIXME: Refactor collection of sources to not evaluate object
@@ -2938,7 +3074,6 @@ void cmLocalGenerator::AddPchDependencies(cmGeneratorTarget* target)
     std::vector<cmSourceFile*> sources;
     target->GetSourceFiles(sources, config);
 
-    std::string const configUpper = cmSystemTools::UpperCase(config);
     static std::array<std::string, 4> const langs = { { "C", "CXX", "OBJC",
                                                         "OBJCXX" } };
 
@@ -2961,7 +3096,7 @@ void cmLocalGenerator::AddPchDependencies(cmGeneratorTarget* target)
             !((fileSet && fileSet->GetProperty("SKIP_PRECOMPILE_HEADERS")) ||
               sf->GetProperty("SKIP_PRECOMPILE_HEADERS"));
         });
-      if (langSources == 0) {
+      if (langSources == 0 && !cm::contains(pchSourceLangs, lang)) {
         continue;
       }
 
@@ -2972,16 +3107,17 @@ void cmLocalGenerator::AddPchDependencies(cmGeneratorTarget* target)
           std::string const pchHeader =
             target->GetPchHeader(config, lang, arch);
           if (!pchHeader.empty()) {
-            useMultiArchPch = cmStrCat(std::move(useMultiArchPch), ";-Xarch_",
-                                       arch, ";-include", pchHeader);
+            useMultiArchPch =
+              cmStrCat(std::move(useMultiArchPch), ";-Xarch_"_s, arch,
+                       ";-include"_s, pchHeader);
           }
         }
 
         if (!useMultiArchPch.empty()) {
 
           target->Target->AppendProperty(
-            cmStrCat(lang, "_COMPILE_OPTIONS_USE_PCH"),
-            cmStrCat("$<$<CONFIG:", config, ">:", useMultiArchPch, '>'));
+            cmStrCat(lang, "_COMPILE_OPTIONS_USE_PCH"_s),
+            cmStrCat("$<$<CONFIG:"_s, config, ">:"_s, useMultiArchPch, '>'));
         }
       }
 
@@ -2995,7 +3131,7 @@ void cmLocalGenerator::AddPchDependencies(cmGeneratorTarget* target)
               auto const sourceLanguage =
                 target->GetSourceFileLanguage(sf, config);
               if (!sourceLanguage.empty() &&
-                  pchLangSet.find(sourceLanguage) == pchLangSet.end()) {
+                  !cm::contains(pchLangSet, sourceLanguage)) {
                 sf->SetProperty("SKIP_PRECOMPILE_HEADERS", "ON");
               }
             }
@@ -3003,15 +3139,29 @@ void cmLocalGenerator::AddPchDependencies(cmGeneratorTarget* target)
           continue;
         }
 
-        cmValue pchExtension =
-          this->Makefile->GetDefinition("CMAKE_PCH_EXTENSION");
-
         if (pchExtension.IsEmpty()) {
           continue;
         }
 
-        auto* reuseTarget = target->GetPchReuseTarget();
-        bool const haveReuseTarget = reuseTarget && reuseTarget != target;
+        // The reused target has a PCH only for languages it compiles with
+        // its headers.
+        if (haveReuseTarget && !this->GetGlobalGenerator()->IsXcode() &&
+            !reuseTarget->HasPchLanguage(config, lang)) {
+          if (missingLangs.insert(lang).second) {
+            this->GetCMakeInstance()->IssueMessage(
+              MessageType::FATAL_ERROR,
+              cmStrCat(
+                "Target \""_s, target->GetName(),
+                "\" reuses precompiled headers from target \""_s,
+                reuseTarget->GetName(), "\", but \""_s, reuseTarget->GetName(),
+                "\" does not build a precompiled header for language "_s, lang,
+                ".  Make \""_s, reuseTarget->GetName(),
+                "\" build one, or set SKIP_PRECOMPILE_HEADERS on the "_s, lang,
+                " sources of \""_s, target->GetName(), "\"."_s),
+              target->GetBacktrace());
+          }
+          continue;
+        }
 
         auto* pch_sf = this->Makefile->GetOrCreateSource(
           pchSource, false, cmSourceFileLocationKind::Known);
@@ -3023,111 +3173,126 @@ void cmLocalGenerator::AddPchDependencies(cmGeneratorTarget* target)
 
         if (!this->GetGlobalGenerator()->IsXcode()) {
           if (!haveReuseTarget) {
-            target->AddSource(pchSource, true);
+            pchSourceLangs.insert(lang);
+            target->AddPchLanguage(config, lang);
           }
-
-          std::string const pchFile = target->GetPchFile(config, lang, arch);
-
-          // Exclude the pch files from linking
-          if (this->Makefile->IsOn("CMAKE_LINK_PCH")) {
-            if (!haveReuseTarget) {
-              pch_sf->AppendProperty(
-                "OBJECT_OUTPUTS",
-                cmStrCat("$<$<CONFIG:", config, ">:", pchFile, '>'));
-            } else {
-              if (this->Makefile->IsOn("CMAKE_PCH_COPY_COMPILE_PDB")) {
-
-                std::string const compilerId =
-                  this->Makefile->GetSafeDefinition(
-                    cmStrCat("CMAKE_", lang, "_COMPILER_ID"));
-
-                std::string const compilerVersion =
-                  this->Makefile->GetSafeDefinition(
-                    cmStrCat("CMAKE_", lang, "_COMPILER_VERSION"));
-
-                std::string const langFlags =
-                  this->Makefile->GetSafeDefinition(
-                    cmStrCat("CMAKE_", lang, "_FLAGS_", configUpper));
-
-                bool editAndContinueDebugInfo = false;
-                bool programDatabaseDebugInfo = false;
-                cm::optional<std::string> msvcDebugInformationFormat =
-                  this->GetMSVCDebugFormatName(config, target);
-                if (msvcDebugInformationFormat &&
-                    !msvcDebugInformationFormat->empty()) {
-                  editAndContinueDebugInfo =
-                    *msvcDebugInformationFormat == "EditAndContinue";
-                  programDatabaseDebugInfo =
-                    *msvcDebugInformationFormat == "ProgramDatabase";
-                } else {
-                  editAndContinueDebugInfo =
-                    langFlags.find("/ZI") != std::string::npos ||
-                    langFlags.find("-ZI") != std::string::npos;
-                  programDatabaseDebugInfo =
-                    langFlags.find("/Zi") != std::string::npos ||
-                    langFlags.find("-Zi") != std::string::npos;
-                }
-
-                if (editAndContinueDebugInfo) {
-                  this->CopyPchCompilePdb(config, lang, target, reuseTarget,
-                                          { ".pdb", ".idb" });
-                } else if (programDatabaseDebugInfo) {
-                  this->CopyPchCompilePdb(config, lang, target, reuseTarget,
-                                          { ".pdb" });
-                }
-              }
-
-              // Link to the pch object file
-              std::string pchSourceObj;
-              // Fastbuild will propagate pch.obj for us, no need to link to it
-              // explicitly.
-              if (!this->GetGlobalGenerator()->IsFastbuild()) {
-                pchSourceObj =
-                  reuseTarget->GetPchFileObject(config, lang, arch);
-              }
-
-              if (target->GetType() != cm::TargetType::OBJECT_LIBRARY) {
-                std::string linkerProperty = "LINK_FLAGS_";
-                if (target->GetType() == cm::TargetType::STATIC_LIBRARY) {
-                  linkerProperty = "STATIC_LIBRARY_FLAGS_";
-                }
-                target->Target->AppendProperty(
-                  cmStrCat(linkerProperty, configUpper),
-                  cmStrCat(' ',
-                           this->ConvertToOutputFormat(pchSourceObj, SHELL)),
-                  cm::nullopt, true);
-              } else if (reuseTarget->GetType() ==
-                         cm::TargetType::OBJECT_LIBRARY) {
-                target->Target->AppendProperty(
-                  "INTERFACE_LINK_LIBRARIES",
-                  cmStrCat("$<$<CONFIG:", config,
-                           ">:$<LINK_ONLY:", pchSourceObj, ">>"));
-              }
-            }
-          } else {
-            pch_sf->SetProperty("PCH_EXTENSION", pchExtension);
-          }
-
-          // Add pchHeader to source files, which will
-          // be grouped as "Precompile Header File"
-          auto* pchHeader_sf = this->Makefile->GetOrCreateSource(
-            pchHeader, false, cmSourceFileLocationKind::Known);
-          pchHeader_sf->SetSpecialSourceType(
-            cmSourceFile::SpecialSourceType::PchHeader);
-          std::string err;
-          pchHeader_sf->ResolveFullPath(&err);
-          if (!err.empty()) {
-            this->IssueMessage(
-              MessageType::FATAL_ERROR,
-              cmStrCat("Unable to resolve full path of PCH-header '",
-                       pchHeader, "' assigned to target ", target->GetName(),
-                       ", although its path is supposed to be known!"));
-          }
-          target->AddSource(pchHeader);
+          pchInfos.push_back(
+            { config, lang, arch, pchSource, pchHeader, pch_sf, nullptr });
         }
       }
     }
   }
+
+  if (!missingLangs.empty()) {
+    return false;
+  }
+
+  for (PchInfo& pch : pchInfos) {
+    if (!haveReuseTarget) {
+      target->AddSource(pch.Source, true);
+    }
+
+    // Add pchHeader to source files, which will
+    // be grouped as "Precompile Header File"
+    pch.HeaderFile = this->Makefile->GetOrCreateSource(
+      pch.Header, false, cmSourceFileLocationKind::Known);
+    pch.HeaderFile->SetSpecialSourceType(
+      cmSourceFile::SpecialSourceType::PchHeader);
+    target->AddSource(pch.Header);
+  }
+
+  // With the old layout all languages share one copy, so only one step
+  // makes it.
+  std::set<std::string> pdbCopyConfigs;
+  for (PchInfo const& pch : pchInfos) {
+    std::string const& config = pch.Config;
+    std::string const& lang = pch.Lang;
+    std::string const& arch = pch.Arch;
+    cmSourceFile* pch_sf = pch.SourceFile;
+
+    std::string const pchFile = target->GetPchFile(config, lang, arch);
+
+    // Exclude the pch files from linking
+    if (this->Makefile->IsOn("CMAKE_LINK_PCH")) {
+      if (!haveReuseTarget) {
+        pch_sf->AppendProperty(
+          "OBJECT_OUTPUTS",
+          cmStrCat("$<$<CONFIG:"_s, config, ">:"_s, pchFile, '>'));
+      } else {
+        std::string const configUpper = cmSystemTools::UpperCase(config);
+
+        if (this->Makefile->IsOn("CMAKE_PCH_COPY_COMPILE_PDB") &&
+            (target->UsePchReuseOwnCompilePDB() ||
+             pdbCopyConfigs.insert(config).second)) {
+          std::string const langFlags = this->Makefile->GetSafeDefinition(
+            cmStrCat("CMAKE_"_s, lang, "_FLAGS_"_s, configUpper));
+
+          bool editAndContinueDebugInfo = false;
+          bool programDatabaseDebugInfo = false;
+          cm::optional<std::string> msvcDebugInformationFormat =
+            this->GetMSVCDebugFormatName(config, target);
+          if (msvcDebugInformationFormat &&
+              !msvcDebugInformationFormat->empty()) {
+            editAndContinueDebugInfo =
+              *msvcDebugInformationFormat == "EditAndContinue";
+            programDatabaseDebugInfo =
+              *msvcDebugInformationFormat == "ProgramDatabase";
+          } else {
+            editAndContinueDebugInfo =
+              langFlags.find("/ZI") != std::string::npos ||
+              langFlags.find("-ZI") != std::string::npos;
+            programDatabaseDebugInfo =
+              langFlags.find("/Zi") != std::string::npos ||
+              langFlags.find("-Zi") != std::string::npos;
+          }
+
+          if (editAndContinueDebugInfo) {
+            this->CopyPchCompilePdb(config, lang, target, reuseTarget,
+                                    { ".pdb", ".idb" });
+          } else if (programDatabaseDebugInfo) {
+            this->CopyPchCompilePdb(config, lang, target, reuseTarget,
+                                    { ".pdb" });
+          }
+        }
+
+        // Link to the pch object file
+        std::string pchSourceObj;
+        // Fastbuild will propagate pch.obj for us, no need to link to it
+        // explicitly.
+        if (!this->GetGlobalGenerator()->IsFastbuild()) {
+          pchSourceObj = reuseTarget->GetPchFileObject(config, lang, arch);
+        }
+
+        if (target->GetType() != cm::TargetType::OBJECT_LIBRARY) {
+          std::string linkerProperty = "LINK_FLAGS_";
+          if (target->GetType() == cm::TargetType::STATIC_LIBRARY) {
+            linkerProperty = "STATIC_LIBRARY_FLAGS_";
+          }
+          target->Target->AppendProperty(
+            cmStrCat(linkerProperty, configUpper),
+            cmStrCat(' ', this->ConvertToOutputFormat(pchSourceObj, SHELL)),
+            cm::nullopt, true);
+        } else if (reuseTarget->GetType() == cm::TargetType::OBJECT_LIBRARY) {
+          target->Target->AppendProperty("INTERFACE_LINK_LIBRARIES",
+                                         cmStrCat("$<$<CONFIG:"_s, config,
+                                                  ">:$<LINK_ONLY:"_s,
+                                                  pchSourceObj, ">>"_s));
+        }
+      }
+    } else {
+      pch_sf->SetProperty("PCH_EXTENSION", pchExtension);
+    }
+
+    std::string err;
+    if (pch.HeaderFile->ResolveFullPath(&err).empty()) {
+      this->IssueMessage(
+        MessageType::FATAL_ERROR,
+        cmStrCat("Unable to resolve full path of PCH-header '"_s, pch.Header,
+                 "' assigned to target "_s, target->GetName(),
+                 ", although its path is supposed to be known!"_s));
+    }
+  }
+  return true;
 }
 
 void cmLocalGenerator::CopyPchCompilePdb(
@@ -3135,8 +3300,22 @@ void cmLocalGenerator::CopyPchCompilePdb(
   cmGeneratorTarget* target, cmGeneratorTarget* reuseTarget,
   std::vector<std::string> const& extensions)
 {
-  std::string const copy_script = cmStrCat(target->GetSupportDirectory(),
-                                           "/copy_idb_pdb_", config, ".cmake");
+  std::string const copy_script =
+    cmStrCat(target->GetSupportDirectory(), "/copy_idb_pdb_"_s, language, '_',
+             config, ".cmake"_s);
+  // Multiple targets reusing the same PCH may share a compiler PDB
+  // directory, in which case they copy to the same destination.  Use a
+  // per-target stamp file as the rule output to avoid duplicate rules.
+  std::string const stamp_file =
+    cmStrCat(target->GetSupportDirectory(), "/copy_idb_pdb_"_s, language, '_',
+             config, ".stamp"_s);
+  std::string const pch_file = reuseTarget->GetPchFile(config, language);
+  std::string pdb_file = target->GetPchReuseCompilePDBPath(config, language);
+  if (pdb_file.empty()) {
+    // With the old layout, the copy is the target's compiler PDB.
+    pdb_file = target->GetCompilePDBPath(config);
+  }
+
   cmGeneratedFileStream file(copy_script);
   file.SetCopyIfDifferent(true);
 
@@ -3146,9 +3325,12 @@ void cmLocalGenerator::CopyPchCompilePdb(
        << "# by mspdbsrv. The foreach retry loop is needed to make sure\n"
        << "# the pdb file is ready to be copied.\n\n";
 
+  // A failed copy leaves no stamp, so the next build retries it.
+  file << "file(REMOVE \"" << stamp_file << "\")\n";
+
   auto configGenex = [&](cm::string_view expr) -> std::string {
     if (this->GetGlobalGenerator()->IsMultiConfig()) {
-      return cmStrCat("$<$<CONFIG:", config, ">:", expr, '>');
+      return cmStrCat("$<$<CONFIG:"_s, config, ">:"_s, expr, '>');
     }
     return std::string(expr);
   };
@@ -3166,37 +3348,33 @@ void cmLocalGenerator::CopyPchCompilePdb(
   for (auto const& extension : extensions) {
     std::string const from_file =
       replaceExtension(reuseTarget->GetCompilePDBPath(config), extension);
-    std::string const to_dir = target->GetCompilePDBDirectory(config);
-    std::string const to_file =
-      replaceExtension(reuseTarget->GetCompilePDBName(config), extension);
-    std::string const dest_file = cmStrCat(to_dir, '/', to_file);
+    std::string const dest_file = replaceExtension(pdb_file, extension);
+    std::string const to_dir = cmSystemTools::GetFilenamePath(dest_file);
 
-    file << "foreach(retry RANGE 1 30)\n";
-    file << "  if (EXISTS \"" << from_file << "\" AND (NOT EXISTS \""
-         << dest_file << "\" OR NOT \"" << dest_file << "\" IS_NEWER_THAN \""
-         << from_file << "\"))\n";
-    file << "    file(MAKE_DIRECTORY \"" << to_dir << "\")\n";
-    file << "    execute_process(COMMAND ${CMAKE_COMMAND} -E copy";
-    file << " \"" << from_file << "\"" << " \"" << to_dir
-         << "\" RESULT_VARIABLE result " << " ERROR_QUIET)\n";
-    file << "    if (NOT result EQUAL 0)\n"
-         << "      execute_process(COMMAND ${CMAKE_COMMAND}"
-         << " -E sleep 1)\n"
-         << "    else()\n";
-    file << "      break()\n"
-         << "    endif()\n";
-    file << "  elseif(NOT EXISTS \"" << from_file << "\")\n"
-         << "    execute_process(COMMAND ${CMAKE_COMMAND}" << " -E sleep 1)\n"
-         << "  endif()\n";
-    file << "endforeach()\n";
+    // The copy is replaced only for a new PCH, not on every creator change.
+    file << "if(NOT EXISTS \"" << dest_file << "\" OR NOT \"" << dest_file
+         << "\" IS_NEWER_THAN \"" << pch_file << "\")\n"
+         << "  set(result 1)\n"
+         << "  foreach(retry RANGE 1 30)\n"
+         << "    if(EXISTS \"" << from_file << "\")\n"
+         << "      file(MAKE_DIRECTORY \"" << to_dir << "\")\n"
+         << "      execute_process(COMMAND ${CMAKE_COMMAND} -E copy \""
+         << from_file << "\" \"" << dest_file
+         << "\" RESULT_VARIABLE result ERROR_QUIET)\n"
+         << "      if(result EQUAL 0)\n"
+         << "        break()\n"
+         << "      endif()\n"
+         << "    endif()\n"
+         << "    execute_process(COMMAND ${CMAKE_COMMAND} -E sleep 1)\n"
+         << "  endforeach()\n"
+         << "  if(EXISTS \"" << from_file << "\" AND NOT result EQUAL 0)\n"
+         << "    message(FATAL_ERROR \"Cannot copy\\n  " << from_file
+         << "\\nto\\n  " << dest_file << "\")\n"
+         << "  endif()\n"
+         << "endif()\n";
     byproducts.push_back(configGenex(dest_file));
   }
 
-  // Multiple targets reusing the same PCH may share a compiler PDB
-  // directory, in which case they copy to the same destination.  Use a
-  // per-target stamp file as the rule output to avoid duplicate rules.
-  std::string const stamp_file = cmStrCat(target->GetSupportDirectory(),
-                                          "/copy_idb_pdb_", config, ".stamp");
   file << "file(TOUCH \"" << stamp_file << "\")\n";
 
   cmCustomCommandLines commandLines =
@@ -3204,16 +3382,15 @@ void cmLocalGenerator::CopyPchCompilePdb(
                               configGenex("-P"), configGenex(copy_script) });
 
   auto const comment =
-    cmStrCat("Copying PDB for PCH reuse from ", reuseTarget->GetName(),
-             " for ", target->GetName());
+    cmStrCat("Copying PDB for PCH reuse from "_s, reuseTarget->GetName(),
+             " for "_s, target->GetName());
   ;
 
-  auto cc = cm::make_unique<cmCustomCommand>();
+  auto cc = std::make_unique<cmCustomCommand>();
   cc->SetCommandLines(commandLines);
   cc->SetComment(comment);
   cc->SetStdPipesUTF8(true);
-  cc->AppendDepends(
-    { reuseTarget->GetPchFile(config, language), copy_script });
+  cc->AppendDepends({ pch_file, copy_script });
   // Fastbuild needs to know that this custom command actually depends on a
   // target that produces PCH, so it can sort by dependencies correctly.
   if (this->GetGlobalGenerator()->IsFastbuild()) {
@@ -3302,7 +3479,8 @@ inline void RegisterUnitySources(cmGeneratorTarget* target, cmSourceFile* sf,
 }
 
 cmLocalGenerator::UnitySource cmLocalGenerator::WriteUnitySource(
-  cmGeneratorTarget* target, std::vector<std::string> const& configs,
+  cmGeneratorTarget* target, std::string const& lang,
+  std::vector<std::string> const& configs,
   cmRange<std::vector<UnityBatchedSource>::const_iterator> sources,
   cmValue beforeInclude, cmValue afterInclude, std::string filename,
   std::string const& unityFileDirectory, UnityPathMode pathMode) const
@@ -3311,7 +3489,11 @@ cmLocalGenerator::UnitySource cmLocalGenerator::WriteUnitySource(
   cmGeneratedFileStream file(
     filename, false, target->GetGlobalGenerator()->GetMakefileEncoding());
   file.SetCopyIfDifferent(true);
-  file << "/* generated by CMake */\n\n";
+  if (lang == "Fortran"_s) {
+    file << "! generated by CMake\n\n";
+  } else {
+    file << "/* generated by CMake */\n\n";
+  }
 
   bool perConfig = false;
   for (UnityBatchedSource const& ubs : sources) {
@@ -3321,13 +3503,13 @@ cmLocalGenerator::UnitySource cmLocalGenerator::WriteUnitySource(
       cond = std::string();
       cm::string_view sep;
       for (size_t ci : ubs.Configs) {
-        cond = cmStrCat(*cond, sep, "defined(CMAKE_UNITY_CONFIG_",
+        cond = cmStrCat(*cond, sep, "defined(CMAKE_UNITY_CONFIG_"_s,
                         cmSystemTools::UpperCase(configs[ci]), ')');
         sep = " || "_s;
       }
     }
     RegisterUnitySources(target, ubs.Source, filename);
-    WriteUnitySourceInclude(file, cond, ubs.Source->ResolveFullPath(),
+    WriteUnitySourceInclude(file, lang, cond, ubs.Source->ResolveFullPath(),
                             beforeInclude, afterInclude, uniqueIdName,
                             pathMode, unityFileDirectory);
   }
@@ -3336,10 +3518,10 @@ cmLocalGenerator::UnitySource cmLocalGenerator::WriteUnitySource(
 }
 
 void cmLocalGenerator::WriteUnitySourceInclude(
-  std::ostream& unity_file, cm::optional<std::string> const& cond,
-  std::string const& sf_full_path, cmValue beforeInclude, cmValue afterInclude,
-  cmValue uniqueIdName, UnityPathMode pathMode,
-  std::string const& unityFileDirectory) const
+  std::ostream& unity_file, std::string const& lang,
+  cm::optional<std::string> const& cond, std::string const& sf_full_path,
+  cmValue beforeInclude, cmValue afterInclude, cmValue uniqueIdName,
+  UnityPathMode pathMode, std::string const& unityFileDirectory) const
 {
   if (cond) {
     unity_file << "#if " << *cond << "\n";
@@ -3366,10 +3548,15 @@ void cmLocalGenerator::WriteUnitySourceInclude(
     pathToHash = "ABS_" + sf_full_path;
   }
 
+  bool const isFortran = (lang == "Fortran"_s);
   if (cmNonempty(uniqueIdName)) {
     cmCryptoHash hasher(cmCryptoHash::AlgoMD5);
-    unity_file << "/* " << pathToHash << " */\n"
-               << "#undef " << *uniqueIdName << "\n"
+    if (isFortran) {
+      unity_file << "! " << pathToHash << "\n";
+    } else {
+      unity_file << "/* " << pathToHash << " */\n";
+    }
+    unity_file << "#undef " << *uniqueIdName << "\n"
                << "#define " << *uniqueIdName << " unity_"
                << hasher.HashString(pathToHash) << "\n";
   }
@@ -3378,10 +3565,16 @@ void cmLocalGenerator::WriteUnitySourceInclude(
     unity_file << *beforeInclude << "\n";
   }
 
-  // clang-tidy-17 has new include checks that needs NOLINT too.
-  unity_file
-    << "/* NOLINTNEXTLINE(bugprone-suspicious-include,misc-include-cleaner) "
-       "*/\n";
+  if (!isFortran) {
+    // clang-tidy-17 has new include checks that needs NOLINT too.
+    unity_file
+      << "/* NOLINTNEXTLINE(bugprone-suspicious-include,misc-include-cleaner) "
+         "*/\n";
+  }
+  // For Fortran we use the C preprocessor `#include` so that preprocessed
+  // sources (`.F`, `.F90`) keep working.  Unity files always use a
+  // preprocessed extension (`.F`/`.F90`), and directives are emitted at
+  // column 1 to remain valid in fixed form.
   if (pathMode == UnityPathMode::Relative) {
     unity_file << "#include \"" << relocatableIncludePath << "\"\n";
   } else {
@@ -3398,7 +3591,18 @@ void cmLocalGenerator::WriteUnitySourceInclude(
 }
 
 namespace {
-std::string unity_file_extension(std::string const& lang)
+cmLocalGenerator::FortranFixed unity_fortran_source_is_fixed(
+  cmSourceFile const* sf)
+{
+  std::string ext = cmSystemTools::LowerCase(sf->GetExtension());
+  if (ext == "f"_s || ext == "for"_s || ext == "ftn"_s || ext == "f77"_s) {
+    return cmLocalGenerator::FortranFixed::Yes;
+  }
+  return cmLocalGenerator::FortranFixed::No;
+}
+
+std::string unity_file_extension(std::string const& lang,
+                                 cmLocalGenerator::FortranFixed fortranFixed)
 {
   std::string extension;
   if (lang == "C") {
@@ -3411,6 +3615,13 @@ std::string unity_file_extension(std::string const& lang)
     extension = "_m.m";
   } else if (lang == "OBJCXX") {
     extension = "_mm.mm";
+  } else if (lang == "Fortran"_s) {
+    // Unity files are always preprocessed so `#if`, `#undef`/`#define`
+    // and `#include` keep working.  Fixed and free form cannot be mixed
+    // in one translation unit, hence separate extensions.
+    extension = fortranFixed == cmLocalGenerator::FortranFixed::Yes
+      ? "_fortran_f.F"
+      : "_fortran.F90";
   }
   return extension;
 }
@@ -3430,7 +3641,8 @@ cmLocalGenerator::AddUnityFilesModeAuto(
   std::vector<std::string> const& configs,
   std::vector<UnityBatchedSource> const& filtered_sources,
   cmValue beforeInclude, cmValue afterInclude,
-  std::string const& filename_base, UnityPathMode pathMode, size_t batchSize)
+  std::string const& filename_base, UnityPathMode pathMode, size_t batchSize,
+  FortranFixed fortranFixed)
 {
   if (batchSize == 0) {
     batchSize = filtered_sources.size();
@@ -3443,12 +3655,12 @@ cmLocalGenerator::AddUnityFilesModeAuto(
     chunk = std::min(itemsLeft, batchSize);
 
     std::string filename = cmStrCat(filename_base, filename_prefix, batch,
-                                    unity_file_extension(lang));
+                                    unity_file_extension(lang, fortranFixed));
     auto const begin = filtered_sources.begin() + batch * batchSize;
     auto const end = begin + chunk;
     unity_files.emplace_back(this->WriteUnitySource(
-      target, configs, cmMakeRange(begin, end), beforeInclude, afterInclude,
-      std::move(filename), filename_base, pathMode));
+      target, lang, configs, cmMakeRange(begin, end), beforeInclude,
+      afterInclude, std::move(filename), filename_base, pathMode));
   }
   return unity_files;
 }
@@ -3459,7 +3671,8 @@ cmLocalGenerator::AddUnityFilesModeGroup(
   std::vector<std::string> const& configs,
   std::vector<UnityBatchedSource> const& filtered_sources,
   cmValue beforeInclude, cmValue afterInclude,
-  std::string const& filename_base, UnityPathMode pathMode)
+  std::string const& filename_base, UnityPathMode pathMode,
+  FortranFixed fortranFixed)
 {
   std::vector<UnitySource> unity_files;
 
@@ -3483,10 +3696,10 @@ cmLocalGenerator::AddUnityFilesModeGroup(
   for (auto const& item : explicit_mapping) {
     auto const& name = item.first;
     std::string filename = cmStrCat(filename_base, filename_prefix, name,
-                                    unity_file_extension(lang));
+                                    unity_file_extension(lang, fortranFixed));
     unity_files.emplace_back(this->WriteUnitySource(
-      target, configs, cmMakeRange(item.second), beforeInclude, afterInclude,
-      std::move(filename), filename_base, pathMode));
+      target, lang, configs, cmMakeRange(item.second), beforeInclude,
+      afterInclude, std::move(filename), filename_base, pathMode));
   }
 
   return unity_files;
@@ -3545,7 +3758,7 @@ void cmLocalGenerator::AddUnityBuild(cmGeneratorTarget* target)
   }
 
   std::string filename_base =
-    cmStrCat(target->GetCMFSupportDirectory(), "/Unity/");
+    cmStrCat(target->GetCMFSupportDirectory(), "/Unity/"_s);
 
   cmValue batchSizeString = target->GetProperty("UNITY_BUILD_BATCH_SIZE");
   size_t const unityBatchSize = batchSizeString
@@ -3560,7 +3773,50 @@ void cmLocalGenerator::AddUnityBuild(cmGeneratorTarget* target)
     ? UnityPathMode::Relative
     : UnityPathMode::Absolute;
 
-  for (std::string lang : { "C", "CXX", "OBJC", "OBJCXX", "CUDA" }) {
+  auto addUnitySources = [&](std::string const& lang,
+                             std::vector<UnityBatchedSource> filtered_sources,
+                             FortranFixed fortranFixed) {
+    std::vector<UnitySource> unity_files;
+    if (!unityMode || *unityMode == "BATCH") {
+      unity_files = AddUnityFilesModeAuto(
+        target, lang, configs, filtered_sources, beforeInclude, afterInclude,
+        filename_base, pathMode, unityBatchSize, fortranFixed);
+    } else if (unityMode && *unityMode == "GROUP") {
+      unity_files = AddUnityFilesModeGroup(
+        target, lang, configs, filtered_sources, beforeInclude, afterInclude,
+        filename_base, pathMode, fortranFixed);
+    } else {
+      // unity mode is set to an unsupported value
+      std::string e(cmStrCat("Invalid UNITY_BUILD_MODE value of "_s,
+                             *unityMode, " assigned to target "_s,
+                             target->GetName(),
+                             ". Acceptable values are BATCH and GROUP."_s));
+      this->IssueMessage(MessageType::FATAL_ERROR, e);
+    }
+
+    for (UnitySource const& file : unity_files) {
+      auto* unity = this->GetMakefile()->GetOrCreateSource(file.Path);
+      unity->SetSpecialSourceType(
+        cmSourceFile::SpecialSourceType::UnitySource);
+      target->AddSource(file.Path, true);
+      unity->SetProperty("SKIP_UNITY_BUILD_INCLUSION", "ON");
+      unity->SetProperty("UNITY_SOURCE_FILE", file.Path);
+      unity->SetProperty("CXX_SCAN_FOR_MODULES", "0");
+      if (file.PerConfig) {
+        unity->SetProperty("COMPILE_DEFINITIONS",
+                           "CMAKE_UNITY_CONFIG_$<UPPER_CASE:$<CONFIG>>");
+      }
+
+      if (pathMode == UnityPathMode::Relative) {
+        unity->AppendProperty("INCLUDE_DIRECTORIES",
+                              this->GetSourceDirectory(), false);
+      }
+    }
+  };
+
+  auto filterSources = [&](std::string const& lang,
+                           cm::optional<FortranFixed> fortranFixed =
+                             cm::nullopt) {
     std::vector<UnityBatchedSource> filtered_sources;
     std::copy_if(
       unitySources.begin(), unitySources.end(),
@@ -3568,6 +3824,10 @@ void cmLocalGenerator::AddUnityBuild(cmGeneratorTarget* target)
       [&](UnityBatchedSource const& ubs) -> bool {
         cmSourceFile* sf = ubs.Source;
         if (sf->GetLanguage() != lang) {
+          return false;
+        }
+        if (fortranFixed.has_value() &&
+            unity_fortran_source_is_fixed(sf) != *fortranFixed) {
           return false;
         }
         for (auto idx : ubs.Configs) {
@@ -3594,43 +3854,20 @@ void cmLocalGenerator::AddUnityBuild(cmGeneratorTarget* target)
           !sf->GetProperty("COMPILE_FLAGS") &&
           !sf->GetProperty("INCLUDE_DIRECTORIES");
       });
+    return filtered_sources;
+  };
 
-    std::vector<UnitySource> unity_files;
-    if (!unityMode || *unityMode == "BATCH") {
-      unity_files = AddUnityFilesModeAuto(
-        target, lang, configs, filtered_sources, beforeInclude, afterInclude,
-        filename_base, pathMode, unityBatchSize);
-    } else if (unityMode && *unityMode == "GROUP") {
-      unity_files = AddUnityFilesModeGroup(
-        target, lang, configs, filtered_sources, beforeInclude, afterInclude,
-        filename_base, pathMode);
-    } else {
-      // unity mode is set to an unsupported value
-      std::string e(cmStrCat("Invalid UNITY_BUILD_MODE value of ", *unityMode,
-                             " assigned to target ", target->GetName(),
-                             ". Acceptable values are BATCH and GROUP."));
-      this->IssueMessage(MessageType::FATAL_ERROR, e);
-    }
-
-    for (UnitySource const& file : unity_files) {
-      auto* unity = this->GetMakefile()->GetOrCreateSource(file.Path);
-      unity->SetSpecialSourceType(
-        cmSourceFile::SpecialSourceType::UnitySource);
-      target->AddSource(file.Path, true);
-      unity->SetProperty("SKIP_UNITY_BUILD_INCLUSION", "ON");
-      unity->SetProperty("UNITY_SOURCE_FILE", file.Path);
-      unity->SetProperty("CXX_SCAN_FOR_MODULES", "0");
-      if (file.PerConfig) {
-        unity->SetProperty("COMPILE_DEFINITIONS",
-                           "CMAKE_UNITY_CONFIG_$<UPPER_CASE:$<CONFIG>>");
-      }
-
-      if (pathMode == UnityPathMode::Relative) {
-        unity->AppendProperty("INCLUDE_DIRECTORIES",
-                              this->GetSourceDirectory(), false);
-      }
-    }
+  for (std::string lang : { "C", "CXX", "OBJC", "OBJCXX", "CUDA" }) {
+    addUnitySources(lang, filterSources(lang), FortranFixed::No);
   }
+  // Fortran fixed and free form sources cannot be mixed in one translation
+  // unit, so they are batched separately.  Both use a preprocessed unity
+  // file extension (`.F`/`.F90`) so that `#if`, `#define` and `#include`
+  // keep working for preprocessed sources.
+  addUnitySources("Fortran", filterSources("Fortran", FortranFixed::Yes),
+                  FortranFixed::Yes);
+  addUnitySources("Fortran", filterSources("Fortran", FortranFixed::No),
+                  FortranFixed::No);
 }
 
 void cmLocalGenerator::AddPerLanguageLinkFlags(std::string& flags,
@@ -3647,8 +3884,8 @@ void cmLocalGenerator::AddPerLanguageLinkFlags(std::string& flags,
       return;
   }
 
-  std::string langLinkFlags =
-    this->Makefile->GetSafeDefinition(cmStrCat("CMAKE_", lang, "_LINK_FLAGS"));
+  std::string langLinkFlags = this->Makefile->GetSafeDefinition(
+    cmStrCat("CMAKE_"_s, lang, "_LINK_FLAGS"_s));
 
   switch (target->GetPolicyStatusCMP0210()) {
     case cmPolicies::WARN:
@@ -3665,7 +3902,7 @@ void cmLocalGenerator::AddPerLanguageLinkFlags(std::string& flags,
           target->GetType() != cm::TargetType::EXECUTABLE &&
           langLinkFlags !=
             this->Makefile->GetSafeDefinition(
-              cmStrCat("CMAKE_EXECUTABLE_CREATE_", lang, "_FLAGS")) &&
+              cmStrCat("CMAKE_EXECUTABLE_CREATE_"_s, lang, "_FLAGS"_s)) &&
           this->GlobalGenerator->ShouldWarnCMP0210(lang)) {
         this->IssuePolicyWarning(
           cmPolicies::CMP0210, {},
@@ -3674,7 +3911,7 @@ void cmLocalGenerator::AddPerLanguageLinkFlags(std::string& flags,
                    "_LINK_FLAGS will be ignored for all non-EXECUTABLE "
                    "targets which use these flags."_s));
       }
-      CM_FALLTHROUGH;
+      [[fallthrough]];
     case cmPolicies::OLD:
       // OLD behavior is to do nothing here, since the use of
       // CMAKE_<LANG>_LINK_FLAGS for EXECUTABLEs is handled elsewhere.
@@ -3684,9 +3921,9 @@ void cmLocalGenerator::AddPerLanguageLinkFlags(std::string& flags,
       // types.
       this->AppendLinkFlagsWithParsing(flags, langLinkFlags, target, lang);
       if (!config.empty()) {
-        std::string lankLinkFlagsConfig =
-          this->Makefile->GetSafeDefinition(cmStrCat(
-            "CMAKE_", lang, "_LINK_FLAGS_", cmSystemTools::UpperCase(config)));
+        std::string lankLinkFlagsConfig = this->Makefile->GetSafeDefinition(
+          cmStrCat("CMAKE_"_s, lang, "_LINK_FLAGS_"_s,
+                   cmSystemTools::UpperCase(config)));
         this->AppendLinkFlagsWithParsing(flags, lankLinkFlagsConfig, target,
                                          lang);
       }
@@ -3705,21 +3942,21 @@ void cmLocalGenerator::AppendTargetCreationLinkFlags(
       break;
     case cm::TargetType::MODULE_LIBRARY:
       createFlagsVar =
-        cmStrCat("CMAKE_SHARED_MODULE_CREATE_", linkLanguage, "_FLAGS");
+        cmStrCat("CMAKE_SHARED_MODULE_CREATE_"_s, linkLanguage, "_FLAGS"_s);
       createFlagsVal = this->Makefile->GetDefinition(createFlagsVar);
       // On some platforms we use shared library creation flags for modules.
-      CM_FALLTHROUGH;
+      [[fallthrough]];
     case cm::TargetType::SHARED_LIBRARY:
       if (!createFlagsVal) {
         createFlagsVar =
-          cmStrCat("CMAKE_SHARED_LIBRARY_CREATE_", linkLanguage, "_FLAGS");
+          cmStrCat("CMAKE_SHARED_LIBRARY_CREATE_"_s, linkLanguage, "_FLAGS"_s);
         createFlagsVal = this->Makefile->GetDefinition(createFlagsVar);
       }
       break;
     case cm::TargetType::EXECUTABLE:
       createFlagsVar = target->GetPolicyStatusCMP0210() == cmPolicies::NEW
-        ? cmStrCat("CMAKE_EXECUTABLE_CREATE_", linkLanguage, "_FLAGS")
-        : cmStrCat("CMAKE_", linkLanguage, "_LINK_FLAGS");
+        ? cmStrCat("CMAKE_EXECUTABLE_CREATE_"_s, linkLanguage, "_FLAGS"_s)
+        : cmStrCat("CMAKE_"_s, linkLanguage, "_LINK_FLAGS"_s);
       createFlagsVal = this->Makefile->GetDefinition(createFlagsVar);
       break;
     default:
@@ -3746,8 +3983,8 @@ void cmLocalGenerator::AppendLinkerTypeFlags(std::string& flags,
   }
 
   auto linkMode =
-    cmStrCat("CMAKE_", linkLanguage, target->IsDeviceLink() ? "_DEVICE_" : "_",
-             "LINK_MODE");
+    cmStrCat("CMAKE_"_s, linkLanguage,
+             target->IsDeviceLink() ? "_DEVICE_" : "_", "LINK_MODE"_s);
   auto mode = this->Makefile->GetDefinition(linkMode);
   if (mode && mode != "DRIVER"_s) {
     return;
@@ -3758,8 +3995,8 @@ void cmLocalGenerator::AppendLinkerTypeFlags(std::string& flags,
     linkerType = "DEFAULT";
   }
   auto usingLinker =
-    cmStrCat("CMAKE_", linkLanguage, "_USING_",
-             target->IsDeviceLink() ? "DEVICE_" : "", "LINKER_", linkerType);
+    cmStrCat("CMAKE_"_s, linkLanguage, "_USING_"_s,
+             target->IsDeviceLink() ? "DEVICE_" : "", "LINKER_"_s, linkerType);
   auto linkerTypeFlags = this->Makefile->GetDefinition(usingLinker);
   if (linkerTypeFlags) {
     if (!linkerTypeFlags.IsEmpty()) {
@@ -3774,14 +4011,14 @@ void cmLocalGenerator::AppendLinkerTypeFlags(std::string& flags,
     if (isCMakeLinkerType(linkerType)) {
       this->IssueMessage(
         MessageType::FATAL_ERROR,
-        cmStrCat("LINKER_TYPE '", linkerType,
-                 "' is unknown or not supported by this toolchain."));
+        cmStrCat("LINKER_TYPE '"_s, linkerType,
+                 "' is unknown or not supported by this toolchain."_s));
     } else {
       this->IssueMessage(
         MessageType::FATAL_ERROR,
-        cmStrCat("LINKER_TYPE '", linkerType,
-                 "' is unknown. Did you forget to define the '", usingLinker,
-                 "' variable?"));
+        cmStrCat("LINKER_TYPE '"_s, linkerType,
+                 "' is unknown. Did you forget to define the '"_s, usingLinker,
+                 "' variable?"_s));
     }
   }
 }
@@ -3818,7 +4055,7 @@ void cmLocalGenerator::AddTargetPropertyLinkFlags(
   }
   if (!config.empty()) {
     cmValue targetLinkFlagsConfig = target->GetProperty(
-      cmStrCat("LINK_FLAGS_", cmSystemTools::UpperCase(config)));
+      cmStrCat("LINK_FLAGS_"_s, cmSystemTools::UpperCase(config)));
     if (targetLinkFlagsConfig) {
       this->AppendFlags(flags, *targetLinkFlagsConfig);
     }
@@ -3843,7 +4080,7 @@ void cmLocalGenerator::AppendIPOLinkerFlags(std::string& flags,
       return;
   }
 
-  std::string const name = cmStrCat("CMAKE_", lang, "_LINK_OPTIONS_IPO");
+  std::string const name = cmStrCat("CMAKE_"_s, lang, "_LINK_OPTIONS_IPO"_s);
   cmValue rawFlagsList = this->Makefile->GetDefinition(name);
   if (!rawFlagsList) {
     return;
@@ -3877,12 +4114,12 @@ void cmLocalGenerator::AppendPositionIndependentLinkerFlags(
   std::string const mode = cmIsOn(PICValue) ? "PIE" : "NO_PIE";
 
   std::string supported =
-    cmStrCat("CMAKE_", lang, "_LINK_", mode, "_SUPPORTED");
+    cmStrCat("CMAKE_"_s, lang, "_LINK_"_s, mode, "_SUPPORTED"_s);
   if (this->Makefile->GetDefinition(supported).IsOff()) {
     return;
   }
 
-  std::string name = cmStrCat("CMAKE_", lang, "_LINK_OPTIONS_", mode);
+  std::string name = cmStrCat("CMAKE_"_s, lang, "_LINK_OPTIONS_"_s, mode);
 
   auto pieFlags = this->Makefile->GetSafeDefinition(name);
   if (pieFlags.empty()) {
@@ -3926,13 +4163,12 @@ void cmLocalGenerator::AppendWarningAsErrorLinkerFlags(
       wErrorOptions.end());
   }
 
-  auto linkModeIsDriver =
-    this->Makefile->GetDefinition(cmStrCat("CMAKE_", lang, "_LINK_MODE")) ==
-    "DRIVER"_s;
+  auto linkModeIsDriver = this->Makefile->GetDefinition(cmStrCat(
+                            "CMAKE_"_s, lang, "_LINK_MODE"_s)) == "DRIVER"_s;
   std::string errorMessage;
   for (auto const& option : wErrorOptions) {
     if (option != "DRIVER"_s && option != "LINKER"_s) {
-      errorMessage = cmStrCat(std::move(errorMessage), "  ", option, '\n');
+      errorMessage = cmStrCat(std::move(errorMessage), "  "_s, option, '\n');
       continue;
     }
 
@@ -3941,8 +4177,8 @@ void cmLocalGenerator::AppendWarningAsErrorLinkerFlags(
     }
 
     auto const wErrorOpts = this->Makefile->GetDefinition(cmStrCat(
-      "CMAKE_", lang, '_', (option == "DRIVER"_s ? "COMPILE" : "LINK"),
-      "_OPTIONS_WARNING_AS_ERROR"));
+      "CMAKE_"_s, lang, '_', (option == "DRIVER"_s ? "COMPILE" : "LINK"),
+      "_OPTIONS_WARNING_AS_ERROR"_s));
     if (wErrorOpts.IsSet()) {
       auto items =
         cmExpandListWithBacktrace(wErrorOpts, target->GetBacktrace());
@@ -3958,8 +4194,8 @@ void cmLocalGenerator::AppendWarningAsErrorLinkerFlags(
     this->Makefile->GetCMakeInstance()->IssueMessage(
       MessageType::FATAL_ERROR,
       cmStrCat(
-        "Erroneous value(s) for 'LINK_WARNING_AS_ERROR' property of target '",
-        target->GetName(), "':\n", errorMessage));
+        "Erroneous value(s) for 'LINK_WARNING_AS_ERROR' property of target '"_s,
+        target->GetName(), "':\n"_s, errorMessage));
   }
 }
 
@@ -3973,7 +4209,7 @@ void cmLocalGenerator::AppendDependencyInfoLinkerFlags(
   }
 
   auto depFlag = *this->Makefile->GetDefinition(
-    cmStrCat("CMAKE_", linkLanguage, "_LINKER_DEPFILE_FLAGS"));
+    cmStrCat("CMAKE_"_s, linkLanguage, "_LINKER_DEPFILE_FLAGS"_s));
   if (depFlag.empty()) {
     return;
   }
@@ -4010,7 +4246,7 @@ void cmLocalGenerator::AppendModuleDefinitionFlag(
   }
 
   cmValue defFileFlag = this->Makefile->GetDefinition(
-    cmStrCat("CMAKE_", lang, "_LINK_DEF_FILE_FLAG"));
+    cmStrCat("CMAKE_"_s, lang, "_LINK_DEF_FILE_FLAG"_s));
   if (!defFileFlag) {
     defFileFlag = this->Makefile->GetDefinition("CMAKE_LINK_DEF_FILE_FLAG");
   }
@@ -4039,7 +4275,7 @@ bool cmLocalGenerator::AppendLWYUFlags(std::string& flags,
 
   if (useLWYU) {
     auto const& lwyuFlag = this->GetMakefile()->GetSafeDefinition(
-      cmStrCat("CMAKE_", lang, "_LINK_WHAT_YOU_USE_FLAG"));
+      cmStrCat("CMAKE_"_s, lang, "_LINK_WHAT_YOU_USE_FLAG"_s));
     useLWYU = !lwyuFlag.empty();
 
     if (useLWYU) {
@@ -4136,9 +4372,9 @@ void cmLocalGenerator::AppendIncludeDirectories(
       this->IssueMessage(
         MessageType::FATAL_ERROR,
         cmStrCat("Found relative path while evaluating include directories of "
-                 "\"",
-                 sourceFile.GetLocation().GetName(), "\":\n  \"", include,
-                 "\"\n"));
+                 "\""_s,
+                 sourceFile.GetLocation().GetName(), "\":\n  \""_s, include,
+                 "\"\n"_s));
       return;
     }
 
@@ -4212,8 +4448,8 @@ void cmLocalGenerator::JoinDefines(std::set<std::string> const& defines,
   // Lookup the define flag for the current language.
   std::string dflag = "-D";
   if (!lang.empty()) {
-    cmValue df =
-      this->Makefile->GetDefinition(cmStrCat("CMAKE_", lang, "_DEFINE_FLAG"));
+    cmValue df = this->Makefile->GetDefinition(
+      cmStrCat("CMAKE_"_s, lang, "_DEFINE_FLAG"_s));
     if (cmNonempty(df)) {
       dflag = *df;
     }
@@ -4260,7 +4496,7 @@ void cmLocalGenerator::AppendFeatureOptions(std::string& flags,
                                             char const* feature)
 {
   cmValue optionList = this->Makefile->GetDefinition(
-    cmStrCat("CMAKE_", lang, "_COMPILE_OPTIONS_", feature));
+    cmStrCat("CMAKE_"_s, lang, "_COMPILE_OPTIONS_"_s, feature));
   if (optionList) {
     cmList options{ *optionList };
     for (std::string const& o : options) {
@@ -4489,7 +4725,7 @@ cmSourceGroup* cmLocalGenerator::FindSourceGroup(
 
   if (fileSet) {
     std::string fsName = fileSet->GetName();
-    std::string const fsKey = cmStrCat(targetName, "::", fsName);
+    std::string const fsKey = cmStrCat(targetName, "::"_s, fsName);
     auto const indexIt = this->SourceGroupSearchIndex.find(fsKey);
     if (indexIt != this->SourceGroupSearchIndex.cend()) {
       return indexIt->second;
@@ -4601,22 +4837,22 @@ std::string& cmLocalGenerator::CreateSafeUniqueObjectFileName(
         this->IssueMessage(
           MessageType::WARNING,
           cmStrCat("The object file directory\n"
-                   "  ",
+                   "  "_s,
                    dir_max,
                    "\n"
-                   "has ",
+                   "has "_s,
                    dir_max.size(),
                    " characters.  "
-                   "The maximum full path to an object file is ",
+                   "The maximum full path to an object file is "_s,
                    this->ObjectPathMax,
                    " characters "
                    "(see CMAKE_OBJECT_PATH_MAX).  "
                    "Object file\n"
-                   "  ",
+                   "  "_s,
                    ssin,
                    "\n"
                    "cannot be safely placed under this directory.  "
-                   "The build may not work correctly."));
+                   "The build may not work correctly."_s));
       }
     }
 
@@ -4735,28 +4971,31 @@ std::string cmLocalGenerator::GetCustomObjectFileName(
     if (!cge) {
       this->Makefile->IssueMessage(
         MessageType::FATAL_ERROR,
-        cmStrCat("The  \"OBJECT_NAME\" property for\n  ", source.GetFullPath(),
-                 "\nis not a valid generator expression (", objName, ")."));
+        cmStrCat(
+          "The  \"OBJECT_NAME\" property for\n  "_s, source.GetFullPath(),
+          "\nis not a valid generator expression ("_s, objName, ")."_s));
       return INVALID_GENEX;
     }
     if (cge->GetHadHeadSensitiveCondition()) {
       // Not reachable; all target-sensitive  genexes actually fail to parse.
       this->Makefile->IssueMessage(
         MessageType::FATAL_ERROR,
-        cmStrCat("The  \"OBJECT_NAME\" property for\n  ", source.GetFullPath(),
+        cmStrCat("The  \"OBJECT_NAME\" property for\n  "_s,
+                 source.GetFullPath(),
                  "\ncontains a condition that queries the consuming target "
-                 "which is not supported (",
-                 objName, ")."));
+                 "which is not supported ("_s,
+                 objName, ")."_s));
       return INVALID_GENEX;
     }
     if (cge->GetHadLinkLanguageSensitiveCondition()) {
       // Not reachable; all target-sensitive  genexes actually fail to parse.
       this->Makefile->IssueMessage(
         MessageType::FATAL_ERROR,
-        cmStrCat("The  \"OBJECT_NAME\" property for\n  ", source.GetFullPath(),
+        cmStrCat("The  \"OBJECT_NAME\" property for\n  "_s,
+                 source.GetFullPath(),
                  "\ncontains a condition that queries the link language "
-                 "which is not supported (",
-                 objName, ")."));
+                 "which is not supported ("_s,
+                 objName, ")."_s));
       return INVALID_GENEX;
     }
 
@@ -4764,10 +5003,11 @@ std::string cmLocalGenerator::GetCustomObjectFileName(
     if (cge->GetHadContextSensitiveCondition()) {
       this->Makefile->IssueMessage(
         MessageType::FATAL_ERROR,
-        cmStrCat("The  \"OBJECT_NAME\" property for\n  ", source.GetFullPath(),
+        cmStrCat("The  \"OBJECT_NAME\" property for\n  "_s,
+                 source.GetFullPath(),
                  "\ncontains a context-sensitive condition which is not "
-                 "supported (",
-                 objName, ")."));
+                 "supported ("_s,
+                 objName, ")."_s));
       return INVALID_GENEX;
     }
 
@@ -4779,8 +5019,8 @@ std::string cmLocalGenerator::GetCustomObjectFileName(
         this->Makefile->IssueMessage(
           MessageType::FATAL_ERROR,
           cmStrCat(
-            "The  \"OBJECT_NAME\" property for\n  ", source.GetFullPath(),
-            "\nresolves to an absolute path which is not supported:\n  ",
+            "The  \"OBJECT_NAME\" property for\n  "_s, source.GetFullPath(),
+            "\nresolves to an absolute path which is not supported:\n  "_s,
             objNameValue));
         return INVALID_VALUE;
       }
@@ -4792,9 +5032,9 @@ std::string cmLocalGenerator::GetCustomObjectFileName(
                       isInvalidComponent)) {
         this->Makefile->IssueMessage(
           MessageType::FATAL_ERROR,
-          cmStrCat("The  \"OBJECT_NAME\" property for\n  ",
-                   source.GetFullPath(), "\ncontains an invalid component (",
-                   objNameValue, ")."));
+          cmStrCat("The  \"OBJECT_NAME\" property for\n  "_s,
+                   source.GetFullPath(), "\ncontains an invalid component ("_s,
+                   objNameValue, ")."_s));
         return INVALID_VALUE;
       }
 
@@ -4820,31 +5060,32 @@ std::string cmLocalGenerator::GetCustomInstallObjectFileName(
     if (!cge) {
       this->Makefile->IssueMessage(
         MessageType::FATAL_ERROR,
-        cmStrCat("The  \"INSTALL_OBJECT_NAME\" property for\n  ",
+        cmStrCat("The  \"INSTALL_OBJECT_NAME\" property for\n  "_s,
                  source.GetFullPath(),
-                 "\nis not a valid generator expression (", objName, ")."));
+                 "\nis not a valid generator expression ("_s, objName,
+                 ")."_s));
       return INVALID_GENEX;
     }
     if (cge->GetHadHeadSensitiveCondition()) {
       // Not reachable; all target-sensitive  genexes actually fail to parse.
       this->Makefile->IssueMessage(
         MessageType::FATAL_ERROR,
-        cmStrCat("The  \"INSTALL_OBJECT_NAME\" property for\n  ",
+        cmStrCat("The  \"INSTALL_OBJECT_NAME\" property for\n  "_s,
                  source.GetFullPath(),
                  "\ncontains a condition that queries the consuming target "
-                 "which is not supported (",
-                 objName, ")."));
+                 "which is not supported ("_s,
+                 objName, ")."_s));
       return INVALID_GENEX;
     }
     if (cge->GetHadLinkLanguageSensitiveCondition()) {
       // Not reachable; all target-sensitive  genexes actually fail to parse.
       this->Makefile->IssueMessage(
         MessageType::FATAL_ERROR,
-        cmStrCat("The  \"INSTALL_OBJECT_NAME\" property for\n  ",
+        cmStrCat("The  \"INSTALL_OBJECT_NAME\" property for\n  "_s,
                  source.GetFullPath(),
                  "\ncontains a condition that queries the link language "
-                 "which is not supported (",
-                 objName, ")."));
+                 "which is not supported ("_s,
+                 objName, ")."_s));
       return INVALID_GENEX;
     }
 
@@ -4858,9 +5099,9 @@ std::string cmLocalGenerator::GetCustomInstallObjectFileName(
         this->Makefile->IssueMessage(
           MessageType::FATAL_ERROR,
           cmStrCat(
-            "The  \"INSTALL_OBJECT_NAME\" property for\n  ",
+            "The  \"INSTALL_OBJECT_NAME\" property for\n  "_s,
             source.GetFullPath(),
-            "\nresolves to an absolute path which is not supported:\n  ",
+            "\nresolves to an absolute path which is not supported:\n  "_s,
             objNameValue));
         return INVALID_VALUE;
       }
@@ -4872,9 +5113,9 @@ std::string cmLocalGenerator::GetCustomInstallObjectFileName(
                       isInvalidComponent)) {
         this->Makefile->IssueMessage(
           MessageType::FATAL_ERROR,
-          cmStrCat("The  \"INSTALL_OBJECT_NAME\" property for\n  ",
-                   source.GetFullPath(), "\ncontains an invalid component (",
-                   objNameValue, ")."));
+          cmStrCat("The  \"INSTALL_OBJECT_NAME\" property for\n  "_s,
+                   source.GetFullPath(), "\ncontains an invalid component ("_s,
+                   objNameValue, ")."_s));
         return INVALID_VALUE;
       }
 
@@ -4972,7 +5213,7 @@ std::string cmLocalGenerator::GetObjectFileNameWithoutTarget(
     std::string lang = source.GetLanguage();
     if (!lang.empty()) {
       replaceExt = this->Makefile->IsOn(
-        cmStrCat("CMAKE_", lang, "_OUTPUT_EXTENSION_REPLACE"));
+        cmStrCat("CMAKE_"_s, lang, "_OUTPUT_EXTENSION_REPLACE"_s));
     }
 
     // Remove the source extension if it is to be replaced.
@@ -5030,7 +5271,7 @@ std::string cmLocalGenerator::GetObjectOutputRoot(
     return cmStrCat(this->GetCurrentBinaryDirectory(), '/',
                     this->GlobalGenerator->GetShortBinaryOutputDir());
   }
-  return cmStrCat(this->GetCurrentBinaryDirectory(), "/CMakeFiles");
+  return cmStrCat(this->GetCurrentBinaryDirectory(), "/CMakeFiles"_s);
 }
 
 bool cmLocalGenerator::AlwaysUsesCMFPaths() const
@@ -5111,10 +5352,10 @@ bool cmLocalGenerator::CheckDefinition(std::string const& define) const
         "WARNING: Function-style preprocessor definitions may not be "
         "passed on the compiler command line because many compilers "
         "do not support it.\n"
-        "CMake is dropping a preprocessor definition: ",
+        "CMake is dropping a preprocessor definition: "_s,
         define,
         "\n"
-        "Consider defining the macro in a (configured) header file.\n"));
+        "Consider defining the macro in a (configured) header file.\n"_s));
       return false;
     }
   }
@@ -5125,10 +5366,10 @@ bool cmLocalGenerator::CheckDefinition(std::string const& define) const
       "WARNING: Preprocessor definitions containing '#' may not be "
       "passed on the compiler command line because many compilers "
       "do not support it.\n"
-      "CMake is dropping a preprocessor definition: ",
+      "CMake is dropping a preprocessor definition: "_s,
       define,
       "\n"
-      "Consider defining the macro in a (configured) header file.\n"));
+      "Consider defining the macro in a (configured) header file.\n"_s));
     return false;
   }
 
@@ -5158,9 +5399,9 @@ void cmLocalGenerator::GenerateAppleInfoPList(cmGeneratorTarget* target,
     }
   }
   if (!cmSystemTools::FileExists(inFile, true)) {
-    cmSystemTools::Error(cmStrCat("Target ", target->GetName(),
-                                  " Info.plist template \"", inFile,
-                                  "\" could not be found."));
+    cmSystemTools::Error(cmStrCat("Target "_s, target->GetName(),
+                                  " Info.plist template \""_s, inFile,
+                                  "\" could not be found."_s));
     return;
   }
 
@@ -5196,9 +5437,9 @@ void cmLocalGenerator::GenerateFrameworkInfoPList(
     }
   }
   if (!cmSystemTools::FileExists(inFile, true)) {
-    cmSystemTools::Error(cmStrCat("Target ", target->GetName(),
-                                  " Info.plist template \"", inFile,
-                                  "\" could not be found."));
+    cmSystemTools::Error(cmStrCat("Target "_s, target->GetName(),
+                                  " Info.plist template \""_s, inFile,
+                                  "\" could not be found."_s));
     return;
   }
 
@@ -5242,8 +5483,8 @@ void CreateGeneratedSource(cmLocalGenerator& lg, std::string const& output,
   if (!lg.GetMakefile()->CanIWriteThisFile(output)) {
     lg.GetCMakeInstance()->IssueMessage(
       MessageType::FATAL_ERROR,
-      cmStrCat(CustomOutputRoleKeyword(role), " path\n  ", output,
-               "\nin a source directory as an output of custom command."),
+      cmStrCat(CustomOutputRoleKeyword(role), " path\n  "_s, output,
+               "\nin a source directory as an output of custom command."_s),
       lfbt);
     return;
   }
@@ -5258,8 +5499,8 @@ void CreateGeneratedSource(cmLocalGenerator& lg, std::string const& output,
   if (pos != std::string::npos) {
     lg.GetCMakeInstance()->IssueMessage(
       MessageType::FATAL_ERROR,
-      cmStrCat(CustomOutputRoleKeyword(role), " containing a \"", output[pos],
-               "\" is not allowed."),
+      cmStrCat(CustomOutputRoleKeyword(role), " containing a \""_s,
+               output[pos], "\" is not allowed."_s),
       lfbt);
     return;
   }
@@ -5305,7 +5546,7 @@ std::string ComputeCustomCommandRuleFileName(cmLocalGenerator& lg,
 
   // Fall back to a deterministic unique name.
   cmCryptoHash h(cmCryptoHash::AlgoSHA256);
-  return cmStrCat(lg.GetCurrentBinaryDirectory(), "/CMakeFiles/",
+  return cmStrCat(lg.GetCurrentBinaryDirectory(), "/CMakeFiles/"_s,
                   h.HashString(output).substr(0, 16));
 }
 
@@ -5356,8 +5597,8 @@ cmSourceFile* AddCustomCommand(cmLocalGenerator& lg, cmCommandOrigin origin,
       if (commandLines != file->GetCustomCommand()->GetCommandLines()) {
         lg.GetCMakeInstance()->IssueMessage(
           MessageType::FATAL_ERROR,
-          cmStrCat("Attempt to add a custom rule to output\n  ", outName,
-                   "\nwhich already has a custom rule."),
+          cmStrCat("Attempt to add a custom rule to output\n  "_s, outName,
+                   "\nwhich already has a custom rule."_s),
           lfbt);
       }
       return file;
@@ -5483,8 +5724,8 @@ void AppendCustomCommandToOutput(cmLocalGenerator& lg,
   // No existing command found.
   lg.GetCMakeInstance()->IssueMessage(
     MessageType::FATAL_ERROR,
-    cmStrCat("Attempt to APPEND to custom command with output\n  ", output,
-             "\nwhich is not already a custom command output."),
+    cmStrCat("Attempt to APPEND to custom command with output\n  "_s, output,
+             "\nwhich is not already a custom command output."_s),
     lfbt);
 }
 
@@ -5587,6 +5828,14 @@ cmSourcesWithOutput cmLocalGenerator::GetSourcesWithOutput(
   return {};
 }
 
+void cmLocalGenerator::AppendOutputsAndByproducts(
+  std::unordered_set<std::string>& outputs) const
+{
+  for (auto const& entry : this->OutputToSource) {
+    outputs.insert(entry.first);
+  }
+}
+
 cmSourceFile* cmLocalGenerator::GetSourceFileWithOutput(
   std::string const& name, cmSourceOutputKind kind) const
 {
@@ -5614,7 +5863,7 @@ std::string cmLocalGenerator::CreateUtilityOutput(
   cmListFileBacktrace const&)
 {
   std::string force =
-    cmStrCat(this->GetCurrentBinaryDirectory(), "/CMakeFiles/", targetName);
+    cmStrCat(this->GetCurrentBinaryDirectory(), "/CMakeFiles/"_s, targetName);
   // The output is not actually created so mark it symbolic.
   if (cmSourceFile* sf = this->Makefile->GetOrCreateGeneratedSource(force)) {
     sf->SetProperty("SYMBOLIC", "1");
@@ -5712,6 +5961,7 @@ void cmLocalGenerator::UpdateOutputToSourceMap(std::string const& byproduct,
 
   auto pr = this->OutputToSource.emplace(byproduct, entry);
   if (pr.second) {
+    this->GlobalGenerator->InvalidateGeneratedByBuildIndex();
     CreateGeneratedSource(*this, byproduct, OutputRole::Byproduct, origin, bt);
   } else {
     SourceEntry& current = pr.first->second;
@@ -5740,6 +5990,7 @@ void cmLocalGenerator::UpdateOutputToSourceMap(std::string const& output,
 
   auto pr = this->OutputToSource.emplace(output, entry);
   if (pr.second) {
+    this->GlobalGenerator->InvalidateGeneratedByBuildIndex();
     CreateGeneratedSource(*this, output, role, origin, bt);
   } else {
     SourceEntry& current = pr.first->second;

@@ -4,12 +4,12 @@
 
 #include <algorithm>
 #include <map>
+#include <memory>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
 
-#include <cm/memory>
 #include <cm/optional>
 #include <cm/string_view>
 #include <cmext/string_view>
@@ -26,6 +26,7 @@
 #include "cmLocalGenerator.h"
 #include "cmMakefile.h"
 #include "cmMessageType.h"
+#include "cmPolicies.h"
 #include "cmStringAlgorithms.h"
 #include "cmSystemTools.h"
 #include "cmake.h"
@@ -53,13 +54,14 @@ public:
     std::unique_ptr<cmCompiledGeneratorExpression> const& cge,
     cmGeneratorFileSet const* fileSet, cmLinkItem const& item = NoLinkItem)
   {
-    return cm::make_unique<FileSetPropertyEntry>(
+    return std::make_unique<FileSetPropertyEntry>(
       std::move(dirs), contextSensitiveDirs, cge, fileSet, item);
   }
 
   std::string const& Evaluate(
     cm::GenEx::Context const& context, cmGeneratorTarget const* headTarget,
-    cmGeneratorExpressionDAGChecker* dagChecker) const override
+    cmGeneratorExpressionDAGChecker* dagChecker,
+    cmGeneratorFileSet const* /*fileSet*/) const override
   {
     std::map<std::string, std::vector<std::string>> filesPerDir;
     this->FileSet->EvaluateFileEntry(this->BaseDirs, filesPerDir, this->Cge,
@@ -155,9 +157,9 @@ std::vector<BT<std::string>> ProcessIncludes(
       if (!cmSystemTools::FileIsFullPath(include)) {
         target->GetLocalGenerator()->IssueMessage(
           MessageType::FATAL_ERROR,
-          cmStrCat("File set \"", fileSetName, "\" from the target \"",
-                   target->GetName(), "\" contains relative path in its ",
-                   property, ":\n  \"", include, '"'));
+          cmStrCat("File set \""_s, fileSetName, "\" from the target \""_s,
+                   target->GetName(), "\" contains relative path in its "_s,
+                   property, ":\n  \""_s, include, '"'));
         return includes;
       }
 
@@ -167,6 +169,14 @@ std::vector<BT<std::string>> ProcessIncludes(
     }
   }
   return includes;
+}
+
+// The target that interface usage requirements of a file set owned by
+// `owner` are evaluated for when compiling the sources of `consumer`.
+cmGeneratorTarget const* GetUsageRequirementTarget(
+  cmGeneratorTarget const* owner, cmGeneratorTarget const* consumer)
+{
+  return owner->GetPolicyStatusCMP0228() == cmPolicies::NEW ? consumer : owner;
 }
 }
 
@@ -259,9 +269,10 @@ std::vector<BT<std::string>> cmGeneratorFileSet::GetIncludeDirectories(
 }
 std::vector<BT<std::string>>
 cmGeneratorFileSet::GetInterfaceIncludeDirectories(
-  std::string const& config, std::string const& lang) const
+  std::string const& config, std::string const& lang,
+  cmGeneratorTarget const* consumer) const
 {
-  ConfigAndLanguage cacheKey(config, lang);
+  ConsumerConfigAndLanguage cacheKey(consumer, config, lang);
   {
     auto it = this->InterfaceIncludeDirectoriesCache.find(cacheKey);
     if (it != this->InterfaceIncludeDirectoriesCache.end()) {
@@ -275,8 +286,9 @@ cmGeneratorFileSet::GetInterfaceIncludeDirectories(
   };
 
   cm::EvaluatedTargetPropertyEntries entries =
-    cm::EvaluateTargetPropertyEntries(this->Target, context, &dagChecker,
-                                      this->InterfaceIncludeDirectories);
+    cm::EvaluateTargetPropertyEntries(
+      GetUsageRequirementTarget(this->Target, consumer), context, &dagChecker,
+      this->InterfaceIncludeDirectories, this);
   auto includes = ProcessIncludes(this->Target, this->GetName(),
                                   "INTERFACE_INCLUDE_DIRECTORIES"_s, entries);
   this->InterfaceIncludeDirectoriesCache.emplace(cacheKey, includes);
@@ -310,9 +322,10 @@ std::vector<BT<std::string>> cmGeneratorFileSet::GetCompileOptions(
   return options;
 }
 std::vector<BT<std::string>> cmGeneratorFileSet::GetInterfaceCompileOptions(
-  std::string const& config, std::string const& language) const
+  std::string const& config, std::string const& language,
+  cmGeneratorTarget const* consumer) const
 {
-  ConfigAndLanguage cacheKey(config, language);
+  ConsumerConfigAndLanguage cacheKey(consumer, config, language);
   {
     auto it = this->InterfaceCompileOptionsCache.find(cacheKey);
     if (it != this->InterfaceCompileOptionsCache.end()) {
@@ -327,8 +340,9 @@ std::vector<BT<std::string>> cmGeneratorFileSet::GetInterfaceCompileOptions(
   };
 
   cm::EvaluatedTargetPropertyEntries entries =
-    cm::EvaluateTargetPropertyEntries(this->Target, context, &dagChecker,
-                                      this->InterfaceCompileOptions);
+    cm::EvaluateTargetPropertyEntries(
+      GetUsageRequirementTarget(this->Target, consumer), context, &dagChecker,
+      this->InterfaceCompileOptions, this);
   auto options = ProcessOptions(entries, OptionsParse::Shell);
   this->InterfaceCompileOptionsCache.emplace(cacheKey, options);
 
@@ -362,9 +376,10 @@ std::vector<BT<std::string>> cmGeneratorFileSet::GetCompileDefinitions(
 }
 std::vector<BT<std::string>>
 cmGeneratorFileSet::GetInterfaceCompileDefinitions(
-  std::string const& config, std::string const& language) const
+  std::string const& config, std::string const& language,
+  cmGeneratorTarget const* consumer) const
 {
-  ConfigAndLanguage cacheKey(config, language);
+  ConsumerConfigAndLanguage cacheKey(consumer, config, language);
   {
     auto it = this->InterfaceCompileDefinitionsCache.find(cacheKey);
     if (it != this->InterfaceCompileDefinitionsCache.end()) {
@@ -379,8 +394,9 @@ cmGeneratorFileSet::GetInterfaceCompileDefinitions(
   };
 
   cm::EvaluatedTargetPropertyEntries entries =
-    cm::EvaluateTargetPropertyEntries(this->Target, context, &dagChecker,
-                                      this->InterfaceCompileDefinitions);
+    cm::EvaluateTargetPropertyEntries(
+      GetUsageRequirementTarget(this->Target, consumer), context, &dagChecker,
+      this->InterfaceCompileDefinitions, this);
   auto defines = ProcessOptions(entries);
   this->InterfaceCompileDefinitionsCache.emplace(cacheKey, defines);
 
@@ -487,8 +503,8 @@ std::vector<std::string> cmGeneratorFileSet::EvaluateDirectoryEntries(
             MessageType::FATAL_ERROR,
             cmStrCat(
               "Base directories in file set cannot be subdirectories of each "
-              "other:\n  ",
-              priorDir, "\n  ", dir),
+              "other:\n  "_s,
+              priorDir, "\n  "_s, dir),
             cge->GetBacktrace());
           return {};
         }
@@ -525,8 +541,8 @@ void cmGeneratorFileSet::EvaluateFileEntry(
     if (baseDir.empty()) {
       context.LG->GetCMakeInstance()->IssueMessage(
         MessageType::FATAL_ERROR,
-        cmStrCat("File:\n  ", file,
-                 "\nmust be in one of the file set's base directories:",
+        cmStrCat("File:\n  "_s, file,
+                 "\nmust be in one of the file set's base directories:"_s,
                  cmWrap("\n  ", dirs, "", "")),
         cge->GetBacktrace());
       return;

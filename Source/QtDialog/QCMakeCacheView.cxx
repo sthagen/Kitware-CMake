@@ -2,6 +2,8 @@
    file LICENSE.rst or https://cmake.org/licensing for details.  */
 #include "QCMakeCacheView.h"
 
+#include <algorithm>
+
 #include <QApplication>
 #include <QEvent>
 #include <QHBoxLayout>
@@ -11,7 +13,6 @@
 #include <QSortFilterProxyModel>
 #include <QStyle>
 
-#include "QCMakeSizeType.h"
 #include "QCMakeWidgets.h"
 
 // filter for searches
@@ -48,17 +49,10 @@ protected:
     }
 
     // check all strings for a match
-    foreach (QString const& str, strs) {
-#if (QT_VERSION >= QT_VERSION_CHECK(5, 15, 0))
-      if (str.contains(this->filterRegularExpression())) {
-#else
-      if (str.contains(this->filterRegExp())) {
-#endif
-        return true;
-      }
-    }
-
-    return false;
+    auto const filter = this->filterRegularExpression();
+    return std::any_of(
+      strs.cbegin(), strs.cend(),
+      [&filter](QString const& str) { return str.contains(filter); });
   }
 };
 
@@ -188,9 +182,9 @@ QCMakeCacheModel::QCMakeCacheModel(QObject* p)
 
 QCMakeCacheModel::~QCMakeCacheModel() = default;
 
-static size_t qHash(QCMakeProperty const& p)
+static size_t qHash(QCMakeProperty const& p, size_t seed = 0)
 {
-  return qHash(p.Key);
+  return qHash(p.Key, seed);
 }
 
 void QCMakeCacheModel::setShowNewProperties(bool f)
@@ -216,28 +210,16 @@ void QCMakeCacheModel::setProperties(QCMakePropertyList const& props)
   QSet<QCMakeProperty> newProps2;
 
   if (this->ShowNewProperties) {
-#if QT_VERSION < QT_VERSION_CHECK(5, 14, 0)
-    newProps = props.toSet();
-#else
     newProps = QSet<QCMakeProperty>(props.begin(), props.end());
-#endif
     newProps2 = newProps;
-#if QT_VERSION < QT_VERSION_CHECK(5, 14, 0)
-    QSet<QCMakeProperty> oldProps = this->properties().toSet();
-#else
     QCMakePropertyList const& oldPropsList = this->properties();
     QSet<QCMakeProperty> oldProps =
       QSet<QCMakeProperty>(oldPropsList.begin(), oldPropsList.end());
-#endif
     oldProps.intersect(newProps);
     newProps.subtract(oldProps);
     newProps2.subtract(newProps);
   } else {
-#if QT_VERSION < QT_VERSION_CHECK(5, 14, 0)
-    newProps2 = props.toSet();
-#else
     newProps2 = QSet<QCMakeProperty>(props.begin(), props.end());
-#endif
   }
 
   bool b = this->blockSignals(true);
@@ -251,20 +233,15 @@ void QCMakeCacheModel::setProperties(QCMakePropertyList const& props)
   if (View == FlatView) {
     QCMakePropertyList newP = newProps.values();
     QCMakePropertyList newP2 = newProps2.values();
-#if QT_VERSION >= QT_VERSION_CHECK(5, 9, 0)
     std::sort(newP.begin(), newP.end());
     std::sort(newP2.begin(), newP2.end());
-#else
-    qSort(newP);
-    qSort(newP2);
-#endif
     int row_count = 0;
-    foreach (QCMakeProperty const& p, newP) {
+    for (QCMakeProperty const& p : newP) {
       this->insertRow(row_count);
       this->setPropertyData(this->index(row_count, 0), p, true);
       row_count++;
     }
-    foreach (QCMakeProperty const& p, newP2) {
+    for (QCMakeProperty const& p : newP2) {
       this->insertRow(row_count);
       this->setPropertyData(this->index(row_count, 0), p, false);
       row_count++;
@@ -287,23 +264,16 @@ void QCMakeCacheModel::setProperties(QCMakePropertyList const& props)
       parentItems.append(
         new QStandardItem(key.isEmpty() ? tr("Ungrouped Entries") : key));
       parentItems.append(new QStandardItem());
-#if QT_VERSION >= QT_VERSION_CHECK(5, 9, 0)
       parentItems[0]->setData(QBrush(QColor(255, 100, 100)),
                               Qt::BackgroundRole);
       parentItems[1]->setData(QBrush(QColor(255, 100, 100)),
                               Qt::BackgroundRole);
-#else
-      parentItems[0]->setData(QBrush(QColor(255, 100, 100)),
-                              Qt::BackgroundColorRole);
-      parentItems[1]->setData(QBrush(QColor(255, 100, 100)),
-                              Qt::BackgroundColorRole);
-#endif
       parentItems[0]->setData(1, GroupRole);
       parentItems[1]->setData(1, GroupRole);
       root->appendRow(parentItems);
 
-      cm_qsizetype num = props2.size();
-      for (cm_qsizetype i = 0; i < num; i++) {
+      qsizetype num = props2.size();
+      for (qsizetype i = 0; i < num; i++) {
         QCMakeProperty const& prop = props2[i];
         QList<QStandardItem*> items;
         items.append(new QStandardItem());
@@ -324,8 +294,8 @@ void QCMakeCacheModel::setProperties(QCMakePropertyList const& props)
       root->appendRow(parentItem);
       parentItem->setData(1, GroupRole);
 
-      cm_qsizetype num = props2.size();
-      for (cm_qsizetype i = 0; i < num; i++) {
+      qsizetype num = props2.size();
+      for (qsizetype i = 0; i < num; i++) {
         QCMakeProperty const& prop = props2[i];
         QList<QStandardItem*> items;
         items.append(new QStandardItem());
@@ -351,9 +321,9 @@ void QCMakeCacheModel::setViewType(QCMakeCacheModel::ViewType t)
 
   QCMakePropertyList props = this->properties();
   QCMakePropertyList oldProps;
-  cm_qsizetype numNew = this->NewPropertyCount;
-  cm_qsizetype numTotal = props.count();
-  for (cm_qsizetype i = numNew; i < numTotal; i++) {
+  qsizetype numNew = this->NewPropertyCount;
+  qsizetype numTotal = props.count();
+  for (qsizetype i = numNew; i < numTotal; i++) {
     oldProps.append(props[i]);
   }
 
@@ -387,15 +357,8 @@ void QCMakeCacheModel::setPropertyData(QModelIndex const& idx1,
   }
 
   if (isNew) {
-#if QT_VERSION >= QT_VERSION_CHECK(5, 9, 0)
     this->setData(idx1, QBrush(QColor(255, 100, 100)), Qt::BackgroundRole);
     this->setData(idx2, QBrush(QColor(255, 100, 100)), Qt::BackgroundRole);
-#else
-    this->setData(idx1, QBrush(QColor(255, 100, 100)),
-                  Qt::BackgroundColorRole);
-    this->setData(idx2, QBrush(QColor(255, 100, 100)),
-                  Qt::BackgroundColorRole);
-#endif
   }
 }
 
@@ -433,7 +396,7 @@ void QCMakeCacheModel::breakProperties(
 {
   QMap<QString, QCMakePropertyList> tmp;
   // return a map of properties grouped by prefixes, and sorted
-  foreach (QCMakeProperty const& p, props) {
+  for (QCMakeProperty const& p : props) {
     QString prefix = QCMakeCacheModel::prefix(p.Key);
     tmp[prefix].append(p);
   }
@@ -445,11 +408,7 @@ void QCMakeCacheModel::breakProperties(
       reorgProps.append((*iter)[0]);
       iter = tmp.erase(iter);
     } else {
-#if QT_VERSION >= QT_VERSION_CHECK(5, 9, 0)
       std::sort(iter->begin(), iter->end());
-#else
-      qSort(*iter);
-#endif
       ++iter;
     }
   }
@@ -486,11 +445,7 @@ QCMakePropertyList QCMakeCacheModel::properties() const
 
       // go to the next in the tree
       while (!idxs.isEmpty() &&
-             (
-#if QT_VERSION < QT_VERSION_CHECK(5, 1, 0)
-               (idxs.last().row() + 1) >= rowCount(idxs.last().parent()) ||
-#endif
-               !idxs.last().sibling(idxs.last().row() + 1, 0).isValid())) {
+             !idxs.last().sibling(idxs.last().row() + 1, 0).isValid()) {
         idxs.remove(idxs.size() - 1);
       }
       if (!idxs.isEmpty()) {
@@ -531,7 +486,7 @@ bool QCMakeCacheModel::editEnabled() const
   return this->EditEnabled;
 }
 
-cm_qsizetype QCMakeCacheModel::newPropertyCount() const
+qsizetype QCMakeCacheModel::newPropertyCount() const
 {
   return this->NewPropertyCount;
 }
@@ -677,15 +632,9 @@ QSize QCMakeCacheModelDelegate::sizeHint(QStyleOptionViewItem const& option,
   // increase to checkbox size
   QStyleOptionButton opt;
   opt.QStyleOption::operator=(option);
-#if QT_VERSION >= QT_VERSION_CHECK(5, 13, 0)
   sz = sz.expandedTo(
     style->subElementRect(QStyle::SE_ItemViewItemCheckIndicator, &opt, nullptr)
       .size());
-#else
-  sz = sz.expandedTo(
-    style->subElementRect(QStyle::SE_ViewItemCheckIndicator, &opt, nullptr)
-      .size());
-#endif
 
   return sz;
 }

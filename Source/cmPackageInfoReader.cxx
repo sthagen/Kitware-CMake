@@ -15,6 +15,7 @@
 #include <cm3p/json/version.h>
 
 #include "cmsys/RegularExpression.hxx"
+#include "cmsys/String.h"
 
 #include "cmCxxModuleMetadata.h"
 #include "cmExecutionStatus.h"
@@ -256,10 +257,10 @@ void AppendProperty(cmMakefile* makefile, cmTarget* target,
                     cm::string_view property, cm::string_view configuration,
                     std::string const& value)
 {
-  std::string const fullprop = cmStrCat("INTERFACE_", property);
+  std::string const fullprop = cmStrCat("INTERFACE_"_s, property);
   if (!configuration.empty()) {
     std::string const genexValue =
-      cmStrCat("$<$<CONFIG:", configuration, ">:", value, '>');
+      cmStrCat("$<$<CONFIG:"_s, configuration, ">:"_s, value, '>');
     target->AppendProperty(fullprop, genexValue, makefile->GetBacktrace());
   } else {
     target->AppendProperty(fullprop, value, makefile->GetBacktrace());
@@ -273,10 +274,10 @@ void AppendImportProperty(cmMakefile* makefile, cmTarget* target,
 {
   if (!configuration.empty()) {
     std::string const fullprop = cmStrCat(
-      "IMPORTED_", property, '_', cmSystemTools::UpperCase(configuration));
+      "IMPORTED_"_s, property, '_', cmSystemTools::UpperCase(configuration));
     target->AppendProperty(fullprop, value, makefile->GetBacktrace());
   } else {
-    std::string const fullprop = cmStrCat("IMPORTED_", property);
+    std::string const fullprop = cmStrCat("IMPORTED_"_s, property);
     target->AppendProperty(fullprop, value, makefile->GetBacktrace());
   }
 }
@@ -437,11 +438,10 @@ cm::optional<cmPackageInfoReader::Pep440Version> ParseSimpleVersion(
     }
 
     // Extract the part as a number.
-    cm::string_view const part = remnant.substr(0, n);
-    std::string::size_type const l = part.size();
-    std::string::size_type p;
-    unsigned long const value = std::stoul(std::string{ part }, &p);
-    if (p != l || value > std::numeric_limits<unsigned>::max()) {
+    unsigned long value;
+    std::string const part = std::string{ remnant.substr(0, n) };
+    if (!cmsysString_isdigit(part[0]) || !cmStrToULong(part, &value) ||
+        value > std::numeric_limits<unsigned>::max()) {
       // The part was not a valid number or is too big.
       return cm::nullopt;
     }
@@ -612,6 +612,9 @@ void cmPackageInfoReader::ReadRequirements()
 
   for (auto ri = requirementObjects.begin(), re = requirementObjects.end();
        ri != re; ++ri) {
+    if (!ri->isObject() && !ri->isNull()) {
+      continue;
+    }
     cmPackageRequirement r{ ri.name(),
                             ToString((*ri)["version"]),
                             ReadList(*ri, "components"),
@@ -745,7 +748,7 @@ void cmPackageInfoReader::SetImportProperty(cmMakefile* makefile,
       makefile->IssueMessage(MessageType::WARNING,
                              cmStrCat("Failed to set property \""_s, property,
                                       "\" on target \""_s, target->GetName(),
-                                      "\": attribute \"", attribute,
+                                      "\": attribute \""_s, attribute,
                                       "\" is not a string."_s));
     }
   }
@@ -764,7 +767,7 @@ void cmPackageInfoReader::SetMetaProperty(
       makefile->IssueMessage(MessageType::WARNING,
                              cmStrCat("Failed to set property \""_s, property,
                                       "\" on target \""_s, target->GetName(),
-                                      "\": attribute \"", attribute,
+                                      "\": attribute \""_s, attribute,
                                       "\" is not a string."_s));
     }
   } else if (!defaultValue.empty()) {
@@ -788,6 +791,15 @@ void cmPackageInfoReader::SetTargetProperties(
 
   for (std::string const& def : ReadList(data, "link_features")) {
     AddLinkFeature(makefile, target, configuration, def);
+  }
+
+  // Add compile and link flags.
+  AppendLanguageProperties(
+    makefile, target, "COMPILE_OPTIONS"_s, configuration, data,
+    "compile_flags", [](std::string flag) -> std::string { return flag; });
+
+  for (std::string const& flag : ReadList(data, "link_flags")) {
+    AppendProperty(makefile, target, "LINK_OPTIONS"_s, configuration, flag);
   }
 
   // Add compile definitions.
@@ -915,8 +927,24 @@ cmTarget* cmPackageInfoReader::AddComponent(
   // Set target properties.
   this->SetTargetProperties(makefile, target, data, package, {});
   auto const& cfgData = data["configurations"];
-  for (auto ci = cfgData.begin(), ce = cfgData.end(); ci != ce; ++ci) {
-    this->SetTargetProperties(makefile, target, *ci, package, IterKey(ci));
+  if (cfgData.isObject()) {
+    for (auto ci = cfgData.begin(), ce = cfgData.end(); ci != ce; ++ci) {
+      cm::string_view const cfgName = IterKey(ci);
+      Json::Value const& cfgObj = *ci;
+      if (cfgObj.isObject()) {
+        this->SetTargetProperties(makefile, target, cfgObj, package, cfgName);
+      } else if (!cfgObj.isNull()) {
+        makefile->IssueMessage(MessageType::WARNING,
+                               cmStrCat("Component \""_s, name,
+                                        "\" configuration \""_s, cfgName,
+                                        "\" is not an object."_s));
+      }
+    }
+  } else if (!cfgData.isNull()) {
+    makefile->IssueMessage(
+      MessageType::WARNING,
+      cmStrCat(R"(Component ")"_s, name,
+               R"(" attribute "configurations" is not an object.)"_s));
   }
 
   // Add target sources.
@@ -1078,6 +1106,12 @@ bool cmPackageInfoReader::ImportTargetConfigurations(
     }
 
     // Read supplemental data for component.
+    if (!ci->isObject()) {
+      makefile->IssueMessage(
+        MessageType::WARNING,
+        cmStrCat("Component \""_s, name, "\" is not an object."_s));
+      continue;
+    }
     this->SetTargetProperties(makefile, ti->second, *ci, package,
                               configuration);
   }

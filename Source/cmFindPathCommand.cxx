@@ -2,9 +2,10 @@
    file LICENSE.rst or https://cmake.org/licensing for details.  */
 #include "cmFindPathCommand.h"
 
+#include <memory>
 #include <utility>
 
-#include <cm/memory>
+#include <cmext/string_view>
 
 #include "cmsys/Glob.hxx"
 
@@ -40,7 +41,7 @@ bool cmFindPathCommand::InitialPass(std::vector<std::string> const& argsIn)
 
   this->FullDebugMode = this->ComputeIfDebugModeWanted(this->VariableName);
   if (this->FullDebugMode || !this->ComputeIfImplicitDebugModeSuppressed()) {
-    this->DebugState = cm::make_unique<cmFindBaseDebugState>(this);
+    this->DebugState = std::make_unique<cmFindBaseDebugState>(this);
   }
 
   if (this->IsFound()) {
@@ -90,8 +91,8 @@ std::string cmFindPathCommand::FindHeaderInFramework(
       frameWorkName.clear();
     }
     if (!frameWorkName.empty()) {
-      std::string fpath = cmStrCat(dir, frameWorkName, ".framework");
-      std::string intPath = cmStrCat(fpath, "/Headers/", fileName);
+      std::string fpath = cmStrCat(dir, frameWorkName, ".framework"_s);
+      std::string intPath = cmStrCat(fpath, "/Headers/"_s, fileName);
       if (cmSystemTools::FileExists(intPath) &&
           this->Validate(this->IncludeFileInPath ? intPath : fpath)) {
         if (this->DebugState) {
@@ -109,23 +110,29 @@ std::string cmFindPathCommand::FindHeaderInFramework(
   }
   // if it is not found yet or not a framework header, then do a glob search
   // for all frameworks in the directory: dir/*.framework/Headers/<file>
-  std::string glob = cmStrCat(dir, "*.framework/Headers/", file);
+  std::string glob = cmStrCat(dir, "*.framework/Headers/"_s, file);
   cmsys::Glob globIt;
   globIt.FindFiles(glob);
   std::vector<std::string> files = globIt.GetFiles();
-  if (!files.empty()) {
-    std::string fheader = cmSystemTools::ToNormalizedPathOnDisk(files[0]);
+  for (std::string const& f : files) {
+    std::string fheader = cmSystemTools::ToNormalizedPathOnDisk(f);
+    std::string fdir = fheader.substr(0, fheader.size() - file.size());
+    if (!this->Validate(this->IncludeFileInPath ? fheader : fdir)) {
+      if (this->DebugState) {
+        this->DebugState->FailedAt(fheader);
+      }
+      continue;
+    }
     if (this->DebugState) {
       this->DebugState->FoundAt(fheader);
     }
     if (this->IncludeFileInPath) {
       return fheader;
     }
-    fheader.resize(fheader.size() - file.size());
-    return fheader;
+    return fdir;
   }
 
-  // No frameworks matched the glob, so nothing more to add to debug.FailedAt()
+  // No framework header matched the glob and passed validation
   return "";
 }
 

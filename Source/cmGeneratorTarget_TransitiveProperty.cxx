@@ -5,12 +5,12 @@
 /* clang-format on */
 
 #include <map>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
-#include <cm/memory>
 #include <cm/optional>
 #include <cm/string_view>
 #include <cmext/string_view>
@@ -126,7 +126,8 @@ std::string cmGeneratorTarget::EvaluateInterfaceProperty(
   switch (dagChecker.Check()) {
     case cmGeneratorExpressionDAGChecker::SELF_REFERENCE:
       dagChecker.ReportError(
-        eval, cmStrCat("$<TARGET_PROPERTY:", this->GetName(), ',', prop, '>'));
+        eval,
+        cmStrCat("$<TARGET_PROPERTY:"_s, this->GetName(), ',', prop, '>'));
       return result;
     case cmGeneratorExpressionDAGChecker::CYCLIC_REFERENCE:
       // No error. We just skip cyclic references.
@@ -231,7 +232,7 @@ cmGeneratorTarget::IsTransitiveProperty(
 cmGeneratorTarget::CustomTransitiveProperty::CustomTransitiveProperty(
   std::string interfaceName, UseTo usage)
   : CustomTransitiveProperty(
-      cm::make_unique<std::string>(std::move(interfaceName)), usage)
+      std::make_unique<std::string>(std::move(interfaceName)), usage)
 {
 }
 cmGeneratorTarget::CustomTransitiveProperty::CustomTransitiveProperty(

@@ -50,7 +50,8 @@ public:
   void RemoveDepfileBinding(cmNinjaVars& vars) const;
 
 protected:
-  bool SetMsvcTargetPdbVariable(cmNinjaVars&, std::string const& config) const;
+  bool SetMsvcTargetPdbVariable(cmNinjaVars&, std::string const& config,
+                                cmSourceFile const* source = nullptr) const;
 
   cmGeneratedFileStream& GetImplFileStream(std::string const& config) const;
   cmGeneratedFileStream& GetCommonFileStream() const;
@@ -155,6 +156,9 @@ protected:
   std::string GetDyndepFilePath(std::string const& lang,
                                 std::string const& config) const;
 
+  /// Whether a C++ module collation rule is generated for this configuration.
+  bool HasCxxModuleDyndep(std::string const& config) const;
+
   /// @return the target dependency scanner info file path
   std::string GetTargetDependInfoPath(std::string const& lang,
                                       std::string const& config) const;
@@ -199,11 +203,11 @@ protected:
   void ExportObjectCompileCommand(
     std::string const& language, std::string const& sourceFileName,
     std::string const& objectDir, std::string const& targetSupportDir,
-    std::string const& objectFileName, std::string const& objectFileDir,
+    std::string const& primaryOutput, std::string const& primaryOutputDir,
     std::string const& flags, std::string const& defines,
     std::string const& includes, std::string const& targetCompilePdb,
     std::string const& targetPdb, std::string const& outputConfig,
-    WithScanning withScanning);
+    WithScanning withScanning, std::string const& modIntfObj = {});
 
   void ExportSwiftObjectCompileCommand(
     std::vector<cmSourceFile const*> const& moduleSourceFiles,
@@ -283,4 +287,5 @@ private:
   };
 
   std::map<std::string, ByConfig> Configs;
+  mutable std::map<std::string, std::string> ObjectFileDirs;
 };

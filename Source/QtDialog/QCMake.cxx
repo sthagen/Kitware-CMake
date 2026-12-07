@@ -3,10 +3,9 @@
 #include "QCMake.h"
 
 #include <algorithm>
+#include <memory>
+#include <utility>
 
-#include <cm/memory>
-
-#include <QCoreApplication>
 #include <QDir>
 #include <QString>
 #include <QVector>
@@ -18,8 +17,6 @@
 #include "cmState.h"
 #include "cmStringAlgorithms.h"
 #include "cmSystemTools.h"
-
-#include "QCMakeSizeType.h"
 
 #ifdef Q_OS_WIN
 #  include "qt_windows.h" // For SetErrorMode
@@ -77,7 +74,7 @@ QCMake::QCMake(QObject* p)
   cmSystemTools::SetStderrCallback(
     [this](std::string const& msg) { this->stderrCallback(msg); });
 
-  this->CMakeInstance = cm::make_unique<cmake>(cmState::Role::Project);
+  this->CMakeInstance = std::make_unique<cmake>(cmState::Role::Project);
   this->CMakeInstance->SetCMakeEditCommand(
     cmSystemTools::GetCMakeGUICommand());
   this->CMakeInstance->SetProgressCallback(
@@ -108,7 +105,7 @@ void QCMake::setSourceDirectory(QString const& _dir)
   QString dir = sanitizedDirPath(_dir);
   if (this->SourceDirectory != dir) {
     this->SourceDirectory = QDir::fromNativeSeparators(dir);
-    emit this->sourceDirChanged(this->SourceDirectory);
+    Q_EMIT this->sourceDirChanged(this->SourceDirectory);
     this->loadPresets();
     this->setPreset(QString{});
     if (!this->MaybeRelativeBinaryDirectory.isEmpty() &&
@@ -138,7 +135,7 @@ void QCMake::setBinaryDirectory(QString const& _dir)
       this->MaybeRelativeBinaryDirectory != dir) {
     this->MaybeRelativeBinaryDirectory = QDir::fromNativeSeparators(dir);
     this->BinaryDirectory = QDir::fromNativeSeparators(absDir);
-    emit this->binaryDirChanged(this->MaybeRelativeBinaryDirectory);
+    Q_EMIT this->binaryDirChanged(this->MaybeRelativeBinaryDirectory);
     cmState* state = this->CMakeInstance->GetState();
     this->setGenerator(QString());
     this->setToolset(QString());
@@ -156,7 +153,7 @@ void QCMake::setBinaryDirectory(QString const& _dir)
 
     QCMakePropertyList props = this->properties();
     if (!this->ApplyingPreset) {
-      emit this->propertiesChanged(props);
+      Q_EMIT this->propertiesChanged(props);
     }
     cmValue homeDir = state->GetCacheEntryValue("CMAKE_HOME_DIRECTORY");
     if (homeDir) {
@@ -191,7 +188,7 @@ void QCMake::setPreset(QString const& name, bool setBinary)
   if (this->PresetName != name) {
     this->PresetName = name;
     if (!this->ApplyingPreset) {
-      emit this->presetChanged(this->PresetName);
+      Q_EMIT this->presetChanged(this->PresetName);
     }
 
     if (!name.isNull()) {
@@ -216,7 +213,7 @@ void QCMake::setPreset(QString const& name, bool setBinary)
       }
     }
     if (!this->ApplyingPreset) {
-      emit this->propertiesChanged(this->properties());
+      Q_EMIT this->propertiesChanged(this->properties());
     }
   }
 }
@@ -230,14 +227,14 @@ void QCMake::applyPreset(QString const& name, bool setBinary,
     ScopedFlag applying(this->ApplyingPreset);
     this->setPreset(name, setBinary);
   }
-  emit this->presetApplied(requestId, this->PresetName, this->properties());
+  Q_EMIT this->presetApplied(requestId, this->PresetName, this->properties());
 }
 
 void QCMake::setGenerator(QString const& gen)
 {
   if (this->Generator != gen) {
     this->Generator = gen;
-    emit this->generatorChanged(this->Generator);
+    Q_EMIT this->generatorChanged(this->Generator);
   }
 }
 
@@ -245,7 +242,7 @@ void QCMake::setPlatform(QString const& platform)
 {
   if (this->Platform != platform) {
     this->Platform = platform;
-    emit this->platformChanged(this->Platform);
+    Q_EMIT this->platformChanged(this->Platform);
   }
 }
 
@@ -253,7 +250,7 @@ void QCMake::setToolset(QString const& toolset)
 {
   if (this->Toolset != toolset) {
     this->Toolset = toolset;
-    emit this->toolsetChanged(this->Toolset);
+    Q_EMIT this->toolsetChanged(this->Toolset);
   }
 }
 
@@ -298,8 +295,8 @@ void QCMake::configure()
 #endif
   }
 
-  emit this->propertiesChanged(this->properties());
-  emit this->configureDone(err);
+  Q_EMIT this->propertiesChanged(this->properties());
+  Q_EMIT this->configureDone(err);
 }
 
 void QCMake::generate()
@@ -323,7 +320,7 @@ void QCMake::generate()
 #endif
   }
 
-  emit this->generateDone(err);
+  Q_EMIT this->generateDone(err);
   checkOpenPossible();
 }
 
@@ -343,7 +340,7 @@ void QCMake::open()
   SetErrorMode(lastErrorMode);
 #endif
 
-  emit this->openDone(successful);
+  Q_EMIT this->openDone(successful);
 }
 
 void QCMake::setProperties(QCMakePropertyList const& newProps)
@@ -363,16 +360,12 @@ void QCMake::setProperties(QCMakePropertyList const& newProps)
 
     QCMakeProperty prop;
     prop.Key = QString::fromStdString(key);
-    cm_qsizetype idx = props.indexOf(prop);
+    qsizetype idx = props.indexOf(prop);
     if (idx == -1) {
       toremove.append(QString::fromStdString(key));
     } else {
       prop = props[idx];
-#if (QT_VERSION < QT_VERSION_CHECK(6, 0, 0))
-      bool const isBool = prop.Value.type() == QVariant::Bool;
-#else
-      bool const isBool = prop.Value.metaType() == QMetaType::fromType<bool>();
-#endif
+      bool const isBool = prop.Value.userType() == QMetaType::Bool;
       if (isBool) {
         state->SetCacheEntryValue(key, prop.Value.toBool() ? "ON" : "OFF");
       } else {
@@ -383,14 +376,14 @@ void QCMake::setProperties(QCMakePropertyList const& newProps)
   }
 
   // remove some properties
-  foreach (QString const& s, toremove) {
+  for (QString const& s : toremove) {
     this->CMakeInstance->UnwatchUnusedCli(s.toStdString());
 
     state->RemoveCacheEntry(s.toStdString());
   }
 
   // add some new properties
-  foreach (QCMakeProperty const& s, props) {
+  for (QCMakeProperty const& s : std::as_const(props)) {
     this->CMakeInstance->WatchUnusedCli(s.Key.toStdString());
 
     if (s.Type == QCMakeProperty::BOOL) {
@@ -422,7 +415,6 @@ QCMakeProperty cache_to_property(T const& v)
   QCMakeProperty prop;
   prop.Key = QString::fromStdString(v.first);
   prop.Value = QString::fromStdString(v.second->Value);
-  prop.Type = QCMakeProperty::STRING;
   if (!v.second->Type.empty()) {
     auto type = cmState::StringToCacheEntryType(v.second->Type);
     switch (type) {
@@ -542,44 +534,36 @@ QCMakePropertyList QCMake::properties() const
 
 void QCMake::interrupt()
 {
-  this->InterruptFlag.ref();
+  ++this->InterruptFlag;
 }
 
 bool QCMake::interruptCallback()
 {
-#if QT_VERSION < QT_VERSION_CHECK(5, 14, 0)
-  return this->InterruptFlag.load();
-#else
-  return this->InterruptFlag.loadRelaxed();
-#endif
+  return this->InterruptFlag.load(std::memory_order_relaxed) != 0;
 }
 
 void QCMake::progressCallback(std::string const& msg, float percent)
 {
   if (percent >= 0) {
-    emit this->progressChanged(QString::fromStdString(msg), percent);
+    Q_EMIT this->progressChanged(QString::fromStdString(msg), percent);
   } else {
-    emit this->outputMessage(QString::fromStdString(msg));
+    Q_EMIT this->outputMessage(QString::fromStdString(msg));
   }
-  QCoreApplication::processEvents();
 }
 
 void QCMake::messageCallback(std::string const& msg, char const* /*title*/)
 {
-  emit this->errorMessage(QString::fromStdString(msg));
-  QCoreApplication::processEvents();
+  Q_EMIT this->errorMessage(QString::fromStdString(msg));
 }
 
 void QCMake::stdoutCallback(std::string const& msg)
 {
-  emit this->outputMessage(QString::fromStdString(msg));
-  QCoreApplication::processEvents();
+  Q_EMIT this->outputMessage(QString::fromStdString(msg));
 }
 
 void QCMake::stderrCallback(std::string const& msg)
 {
-  emit this->outputMessage(QString::fromStdString(msg));
-  QCoreApplication::processEvents();
+  Q_EMIT this->outputMessage(QString::fromStdString(msg));
 }
 
 void QCMake::setUpEnvironment() const
@@ -600,7 +584,7 @@ void QCMake::loadPresets()
     this->SourceDirectory.toStdString(), "",
     cmCMakePresetsGraph::ReadOption::AllowNoFiles);
   if (!result) {
-    emit this->presetLoadError(
+    Q_EMIT this->presetLoadError(
       this->SourceDirectory,
       QString::fromStdString(
         this->CMakePresetsGraph.parseState.GetErrorMessage(false)));
@@ -634,7 +618,7 @@ void QCMake::loadPresets()
                     }) != this->AvailableGenerators.end());
     presets.push_back(preset);
   }
-  emit this->presetsChanged(presets);
+  Q_EMIT this->presetsChanged(presets);
 }
 
 QString QCMake::binaryDirectory() const
@@ -677,26 +661,26 @@ void QCMake::deleteCache()
   this->setGenerator(QString());
   this->setToolset(QString());
   QCMakePropertyList props = this->properties();
-  emit this->propertiesChanged(props);
+  Q_EMIT this->propertiesChanged(props);
 }
 
 void QCMake::reloadCache()
 {
   // emit that the cache was cleaned out
   QCMakePropertyList props;
-  emit this->propertiesChanged(props);
+  Q_EMIT this->propertiesChanged(props);
   // reload
   this->CMakeInstance->LoadCache(this->BinaryDirectory.toStdString());
   // emit new cache properties
   props = this->properties();
-  emit this->propertiesChanged(props);
+  Q_EMIT this->propertiesChanged(props);
 }
 
 void QCMake::setDebugOutput(bool flag)
 {
   if (flag != this->CMakeInstance->GetDebugOutput()) {
     this->CMakeInstance->SetDebugOutputOn(flag);
-    emit this->debugOutputChanged(flag);
+    Q_EMIT this->debugOutputChanged(flag);
   }
 }
 
@@ -722,5 +706,5 @@ void QCMake::checkOpenPossible()
 {
   std::string data = this->BinaryDirectory.toStdString();
   auto possible = this->CMakeInstance->Open(data, cmake::DryRun::Yes);
-  emit openPossible(possible);
+  Q_EMIT openPossible(possible);
 }

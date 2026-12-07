@@ -121,6 +121,8 @@ cm::optional<std::string> cmCurlPrintTLSVersion(int curl_tls_version)
     case CURL_SSLVERSION_TLSv1_3:
       s = "CURL_SSLVERSION_TLSv1_3"_s;
       break;
+    default:
+      break;
   }
   return s;
 }
@@ -128,6 +130,10 @@ cm::optional<std::string> cmCurlPrintTLSVersion(int curl_tls_version)
 std::string cmCurlSetCAInfo(::CURL* curl, std::string const& cafile)
 {
   std::string e;
+  curl_version_info_data* curlVersion = curl_version_info(CURLVERSION_NOW);
+  if (!curlVersion || curlVersion->ssl_version == nullptr) {
+    return e;
+  }
   std::string env_ca;
   if (!cafile.empty()) {
     ::CURLcode res = ::curl_easy_setopt(curl, CURLOPT_CAINFO, cafile.c_str());
@@ -204,7 +210,7 @@ std::string cmCurlSetNETRCOption(::CURL* curl, std::string const& netrc_level,
     } else if (netrc_level == "IGNORED") {
       curl_netrc_level = CURL_NETRC_IGNORED;
     } else {
-      e = cmStrCat("NETRC accepts OPTIONAL, IGNORED or REQUIRED but got: ",
+      e = cmStrCat("NETRC accepts OPTIONAL, IGNORED or REQUIRED but got: "_s,
                    netrc_level);
       return e;
     }

@@ -8,7 +8,6 @@
 #include <QTreeView>
 
 #include "QCMake.h"
-#include "QCMakeSizeType.h"
 
 class QSortFilterProxyModel;
 class QCMakeCacheModel;
@@ -34,7 +33,7 @@ public:
   // be filtered out
   bool setSearchFilter(QString const&);
 
-public slots:
+public Q_SLOTS:
   // set whether to show advanced entries
   void setShowAdvanced(bool);
 
@@ -71,7 +70,7 @@ public:
     GroupView
   };
 
-public slots:
+public Q_SLOTS:
   // set a list of properties.  This list will be sorted and grouped according
   // to prefix.  Any property that existed already and which is found in this
   // list of properties to set will become an old property.  All others will
@@ -101,7 +100,7 @@ public:
   bool editEnabled() const;
 
   // returns how many new properties there are
-  cm_qsizetype newPropertyCount() const;
+  qsizetype newPropertyCount() const;
 
   // return flags (overloaded to modify flag based on EditEnabled flag)
   Qt::ItemFlags flags(QModelIndex const& index) const;
@@ -116,7 +115,7 @@ public:
 
 protected:
   bool EditEnabled;
-  cm_qsizetype NewPropertyCount;
+  qsizetype NewPropertyCount;
   bool ShowNewProperties;
   ViewType View;
 
@@ -155,7 +154,7 @@ public:
   QSet<QCMakeProperty> changes() const;
   void clearChanges();
 
-protected slots:
+protected Q_SLOTS:
   void setFileDialogFlag(bool);
 
 protected:

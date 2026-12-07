@@ -1,0 +1,6 @@
+set(ubsan_flags "-fsanitize=undefined,integer,implicit-conversion,float-divide-by-zero,local-bounds -fsanitize-ignorelist=\"${CMAKE_CURRENT_LIST_DIR}/fedora45_ubsan.ignorelist\" -fno-omit-frame-pointer")
+set(CMAKE_C_FLAGS "${ubsan_flags}" CACHE STRING "")
+set(CMAKE_CXX_FLAGS "${ubsan_flags}" CACHE STRING "")
+unset(ubsan_flags)
+
+include("${CMAKE_CURRENT_LIST_DIR}/configure_fedora45_common.cmake")

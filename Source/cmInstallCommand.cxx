@@ -6,12 +6,13 @@
 #include <cstddef>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <set>
 #include <utility>
 
-#include <cm/memory>
 #include <cm/optional>
 #include <cm/string_view>
+#include <cmext/algorithm>
 #include <cmext/string_view>
 
 #include "cmsys/Glob.hxx"
@@ -149,7 +150,7 @@ void CollectEvaluatedTransitiveSharedModuleTargets(
     }
     cm::TargetType type = dep->GetType();
     if (type == cm::TargetType::SHARED_LIBRARY) {
-      if (rootNameSet.find(dep->GetName()) == rootNameSet.end()) {
+      if (!cm::contains(rootNameSet, dep->GetName())) {
         out.insert(dep->Target);
       }
       stack.push_back(dep);
@@ -278,7 +279,7 @@ std::unique_ptr<cmInstallTargetGenerator> CreateInstallTargetGenerator(
   target.SetHaveInstallRule(true);
   std::string const& component =
     namelink ? args.GetNamelinkComponent() : args.GetComponent();
-  auto g = cm::make_unique<cmInstallTargetGenerator>(
+  auto g = std::make_unique<cmInstallTargetGenerator>(
     target.GetName(), destination, impLib, args.GetPermissions(),
     SelectConfigurations(args, configurations), component, message,
     args.GetExcludeFromAll(), args.GetOptional() || forceOpt,
@@ -300,16 +301,16 @@ std::unique_ptr<cmInstallTargetGenerator> CreateInstallTargetGenerator(
 std::unique_ptr<cmInstallFilesGenerator> CreateInstallFilesGenerator(
   cmMakefile* mf, std::vector<std::string> const& absFiles,
   cmInstallCommandArguments const& args, bool programs,
-  std::string const& destination,
+  std::string const& destination, std::vector<std::string> const& buildDepends,
   cm::optional<std::vector<std::string>> const& configurations = {})
 {
   cmInstallGenerator::MessageLevel message =
     cmInstallGenerator::SelectMessageLevel(mf);
-  return cm::make_unique<cmInstallFilesGenerator>(
+  return std::make_unique<cmInstallFilesGenerator>(
     absFiles, destination, programs, args.GetPermissions(),
-    SelectConfigurations(args, configurations), args.GetComponent(), message,
-    args.GetExcludeFromAll(), args.GetRename(), args.GetOptional(),
-    cmInstallGenerator::CaptureContext(mf));
+    SelectConfigurations(args, configurations), args.GetComponent(),
+    buildDepends, message, args.GetExcludeFromAll(), args.GetRename(),
+    args.GetOptional(), cmInstallGenerator::CaptureContext(mf));
 }
 
 std::unique_ptr<cmInstallFileSetGenerator> CreateInstallFileSetGenerator(
@@ -319,7 +320,7 @@ std::unique_ptr<cmInstallFileSetGenerator> CreateInstallFileSetGenerator(
 {
   cmInstallGenerator::MessageLevel message =
     cmInstallGenerator::SelectMessageLevel(helper.Makefile);
-  return cm::make_unique<cmInstallFileSetGenerator>(
+  return std::make_unique<cmInstallFileSetGenerator>(
     target.GetName(), args.GetFileSet(), args.GetDestination(),
     args.GetPermissions(), SelectConfigurations(args, configurations),
     args.GetComponent(), message, args.GetExcludeFromAll(), args.GetOptional(),
@@ -350,7 +351,7 @@ void AddInstallRuntimeDependenciesGenerator(
 
   // Create file(GET_RUNTIME_DEPENDENCIES) generator.
   auto getRuntimeDependenciesGenerator =
-    cm::make_unique<cmInstallGetRuntimeDependenciesGenerator>(
+    std::make_unique<cmInstallGetRuntimeDependenciesGenerator>(
       runtimeDependencySet, std::move(runtimeDependenciesArgs.Directories),
       std::move(runtimeDependenciesArgs.PreIncludeRegexes),
       std::move(runtimeDependenciesArgs.PreExcludeRegexes),
@@ -371,7 +372,7 @@ void AddInstallRuntimeDependenciesGenerator(
 
   // Create the library dependencies generator.
   auto libraryRuntimeDependenciesGenerator =
-    cm::make_unique<cmInstallRuntimeDependencySetGenerator>(
+    std::make_unique<cmInstallRuntimeDependencySetGenerator>(
       cmInstallRuntimeDependencySetGenerator::DependencyType::Library,
       runtimeDependencySet, std::vector<std::string>{}, true, std::string{},
       true, "_CMAKE_DEPS", "_CMAKE_RPATH", "_CMAKE_TMP",
@@ -393,7 +394,7 @@ void AddInstallRuntimeDependenciesGenerator(
   if (apple) {
     // Create the framework dependencies generator.
     auto frameworkRuntimeDependenciesGenerator =
-      cm::make_unique<cmInstallRuntimeDependencySetGenerator>(
+      std::make_unique<cmInstallRuntimeDependencySetGenerator>(
         cmInstallRuntimeDependencySetGenerator::DependencyType::Framework,
         runtimeDependencySet, std::vector<std::string>{}, true, std::string{},
         true, "_CMAKE_DEPS", "_CMAKE_RPATH", "_CMAKE_TMP",
@@ -542,12 +543,12 @@ bool CreateInstallGeneratorsForTarget(
                 [&](cmInstallCommandFileSetArguments const& fileSetArg)
                   -> bool { return fileSetArg.GetFileSet() == name; });
             })) {
-        return fail(cmStrCat("TARGETS target ", target.GetName(),
+        return fail(cmStrCat("TARGETS target "_s, target.GetName(),
                              " is exported but not all of its interface "
-                             "file sets are installed"));
+                             "file sets are installed"_s));
       }
 
-      auto te = cm::make_unique<cmTargetExport>();
+      auto te = std::make_unique<cmTargetExport>();
       te->TargetName = target.GetName();
       te->ArchiveGenerator = archiveGenerator.get();
       te->BundleGenerator = bundleGenerator.get();
@@ -635,8 +636,8 @@ bool CreateInstallGeneratorsForTarget(
           } else {
             return fail(
               cmStrCat("TARGETS given no FRAMEWORK DESTINATION for shared "
-                       "library FRAMEWORK target \"",
-                       target.GetName(), "\"."));
+                       "library FRAMEWORK target \""_s,
+                       target.GetName(), "\"."_s));
           }
         } else {
           // The shared library uses the LIBRARY properties.
@@ -717,8 +718,8 @@ bool CreateInstallGeneratorsForTarget(
         } else {
           return fail(
             cmStrCat("TARGETS given no FRAMEWORK DESTINATION for static "
-                     "library FRAMEWORK target \"",
-                     target.GetName(), "\"."));
+                     "library FRAMEWORK target \""_s,
+                     target.GetName(), "\"."_s));
         }
       } else {
         // Static libraries use ARCHIVE properties.
@@ -766,8 +767,8 @@ bool CreateInstallGeneratorsForTarget(
         std::string reason;
         if (!target.HasKnownObjectFileLocation(&reason)) {
           return fail(
-            cmStrCat("TARGETS given OBJECT library \"", target.GetName(),
-                     "\" whose objects may not be installed", reason, '.'));
+            cmStrCat("TARGETS given OBJECT library \""_s, target.GetName(),
+                     "\" whose objects may not be installed"_s, reason, '.'));
         }
 
         objectGenerator = CreateInstallTargetGenerator(
@@ -792,8 +793,8 @@ bool CreateInstallGeneratorsForTarget(
         }
         if (!bundleGenerator) {
           return fail(cmStrCat("TARGETS given no BUNDLE DESTINATION for "
-                               "MACOSX_BUNDLE executable target \"",
-                               target.GetName(), "\"."));
+                               "MACOSX_BUNDLE executable target \""_s,
+                               target.GetName(), "\"."_s));
         }
         if (runtimeDependencySet) {
           if (!AddBundleExecutable(helper, runtimeDependencySet,
@@ -865,13 +866,15 @@ bool CreateInstallGeneratorsForTarget(
       if (!artifactsSpecified || !privateHeaderArgs.GetDestination().empty()) {
         privateHeaderGenerator = CreateInstallFilesGenerator(
           helper.Makefile, absFiles, privateHeaderArgs, false,
-          helper.GetIncludeDestination(&privateHeaderArgs), configurations);
+          helper.GetIncludeDestination(&privateHeaderArgs),
+          std::vector<std::string>(), configurations);
+        privateHeaderGenerator->SetOwningTarget(target.GetName());
       } else {
         helper.Makefile->IssueDiagnostic(
           cmDiagnostics::CMD_AUTHOR,
-          cmStrCat("Target ", target.GetName(),
+          cmStrCat("Target "_s, target.GetName(),
                    " has PRIVATE_HEADER files"
-                   " but no PRIVATE_HEADER DESTINATION."));
+                   " but no PRIVATE_HEADER DESTINATION."_s));
       }
     }
 
@@ -888,13 +891,15 @@ bool CreateInstallGeneratorsForTarget(
       if (!artifactsSpecified || !publicHeaderArgs.GetDestination().empty()) {
         publicHeaderGenerator = CreateInstallFilesGenerator(
           helper.Makefile, absFiles, publicHeaderArgs, false,
-          helper.GetIncludeDestination(&publicHeaderArgs), configurations);
+          helper.GetIncludeDestination(&publicHeaderArgs),
+          std::vector<std::string>(), configurations);
+        publicHeaderGenerator->SetOwningTarget(target.GetName());
       } else {
         helper.Makefile->IssueDiagnostic(
           cmDiagnostics::CMD_AUTHOR,
-          cmStrCat("Target ", target.GetName(),
+          cmStrCat("Target "_s, target.GetName(),
                    " has PUBLIC_HEADER files"
-                   " but no PUBLIC_HEADER DESTINATION."));
+                   " but no PUBLIC_HEADER DESTINATION."_s));
       }
     }
 
@@ -911,12 +916,14 @@ bool CreateInstallGeneratorsForTarget(
       if (!resourceArgs.GetDestination().empty()) {
         resourceGenerator = CreateInstallFilesGenerator(
           helper.Makefile, absFiles, resourceArgs, false,
-          resourceArgs.GetDestination(), configurations);
+          resourceArgs.GetDestination(), std::vector<std::string>(),
+          configurations);
+        resourceGenerator->SetOwningTarget(target.GetName());
       } else if (!target.IsAppBundleOnApple()) {
         helper.Makefile->IssueDiagnostic(
           cmDiagnostics::CMD_AUTHOR,
-          cmStrCat("Target ", target.GetName(),
-                   " has RESOURCE files but no RESOURCE DESTINATION."));
+          cmStrCat("Target "_s, target.GetName(),
+                   " has RESOURCE files but no RESOURCE DESTINATION."_s));
       }
     }
   }
@@ -931,7 +938,7 @@ bool CreateInstallGeneratorsForTarget(
 
   if (runtimeOnly == RuntimeOnly::No &&
       !cxxModuleBmiArgs.GetDestination().empty()) {
-    cxxModuleBmiGenerator = cm::make_unique<cmInstallCxxModuleBmiGenerator>(
+    cxxModuleBmiGenerator = std::make_unique<cmInstallCxxModuleBmiGenerator>(
       target.GetName(), helper.GetCxxModulesBmiDestination(&cxxModuleBmiArgs),
       cxxModuleBmiArgs.GetPermissions(),
       SelectConfigurations(cxxModuleBmiArgs, configurations),
@@ -1029,7 +1036,7 @@ bool InstallTargetsGroupedByConfig(
       continue;
     }
     for (cmTarget* dep : it->second) {
-      if (common.find(dep) == common.end()) {
+      if (!cm::contains(common, dep)) {
         configSpecific[dep].push_back(config);
       }
     }
@@ -1048,7 +1055,7 @@ void CheckAbsoluteDestination(Helper& helper, std::string const& destination)
       cmSystemTools::FileIsFullPath(destination)) {
     helper.Makefile->IssueDiagnostic(
       cmDiagnostics::CMD_INSTALL_ABSOLUTE_DESTINATION,
-      cmStrCat("INSTALL command given absolute DESTINATION path:\n  ",
+      cmStrCat("INSTALL command given absolute DESTINATION path:\n  "_s,
                destination));
   }
 }
@@ -1072,7 +1079,8 @@ bool HandleScriptMode(std::vector<std::string> const& args,
     }
 
     std::vector<Script> Scripts;
-    cm::optional<std::string> Component;
+    cm::optional<ArgumentParser::Maybe<std::string>> Component;
+    ArgumentParser::MaybeEmpty<std::vector<std::string>> BuildDepends;
     bool ExcludeFromAll = false;
     bool AllComponents = false;
   };
@@ -1083,6 +1091,7 @@ bool HandleScriptMode(std::vector<std::string> const& args,
       .Bind("CODE"_s, &Arguments::AddScript)
       .Bind("COMPONENT"_s, &Arguments::Component)
       .Bind("EXCLUDE_FROM_ALL"_s, &Arguments::ExcludeFromAll)
+      .Bind("BUILD_DEPENDS"_s, &Arguments::BuildDepends)
       .Bind("ALL_COMPONENTS"_s, &Arguments::AllComponents);
 
   std::vector<std::string> unknownArgs;
@@ -1117,10 +1126,10 @@ bool HandleScriptMode(std::vector<std::string> const& args,
 
   for (Arguments::Script& script : arguments.Scripts) {
     helper.Makefile->AddInstallGenerator(
-      cm::make_unique<cmInstallScriptGenerator>(
+      std::make_unique<cmInstallScriptGenerator>(
         std::move(script.Value), script.IsCode, component,
         arguments.ExcludeFromAll, arguments.AllComponents,
-        helper.Makefile->GetBacktrace()));
+        arguments.BuildDepends, helper.Makefile->GetBacktrace()));
   }
 
   // Tell the global generator about any installation component names
@@ -1251,8 +1260,8 @@ bool HandleTargetsMode(std::vector<std::string> const& args,
 
   if (!unknownArgs.empty()) {
     // Unknown argument.
-    status.SetError(
-      cmStrCat("TARGETS given unknown argument \"", unknownArgs[0], "\"."));
+    status.SetError(cmStrCat("TARGETS given unknown argument \""_s,
+                             unknownArgs[0], "\"."_s));
     return false;
   }
 
@@ -1380,9 +1389,9 @@ bool HandleTargetsMode(std::vector<std::string> const& args,
     auto system = helper.Makefile->GetSafeDefinition("CMAKE_HOST_SYSTEM_NAME");
     if (!cmRuntimeDependencyArchive::PlatformSupportsRuntimeDependencies(
           system)) {
-      status.SetError(
-        cmStrCat("TARGETS RUNTIME_DEPENDENCIES is not supported on system \"",
-                 system, '"'));
+      status.SetError(cmStrCat(
+        "TARGETS RUNTIME_DEPENDENCIES is not supported on system \""_s, system,
+        '"'));
       return false;
     }
     if (helper.Makefile->IsOn("CMAKE_CROSSCOMPILING")) {
@@ -1404,8 +1413,8 @@ bool HandleTargetsMode(std::vector<std::string> const& args,
     if (!cmRuntimeDependencyArchive::PlatformSupportsRuntimeDependencies(
           system)) {
       status.SetError(cmStrCat(
-        "TARGETS RUNTIME_DEPENDENCY_SET is not supported on system \"", system,
-        '"'));
+        "TARGETS RUNTIME_DEPENDENCY_SET is not supported on system \""_s,
+        system, '"'));
       return false;
     }
     runtimeDependencySet =
@@ -1456,43 +1465,43 @@ bool HandleTargetsMode(std::vector<std::string> const& args,
           target->GetType() != cm::TargetType::OBJECT_LIBRARY &&
           target->GetType() != cm::TargetType::INTERFACE_LIBRARY) {
         status.SetError(
-          cmStrCat("TARGETS given target \"", tgt,
-                   "\" which is not an executable, library, or module."));
+          cmStrCat("TARGETS given target \""_s, tgt,
+                   "\" which is not an executable, library, or module."_s));
         return false;
       }
       // Store the target in the list to be installed.
       targets.push_back(target);
     } else {
       // Did not find the target.
-      status.SetError(
-        cmStrCat("TARGETS given target \"", tgt, "\" which does not exist."));
+      status.SetError(cmStrCat("TARGETS given target \""_s, tgt,
+                               "\" which does not exist."_s));
       return false;
     }
   }
 
   auto ctx = std::make_shared<InstallContext>();
   ctx->GenericArgs =
-    cm::make_unique<cmInstallCommandArguments>(std::move(genericArgs));
+    std::make_unique<cmInstallCommandArguments>(std::move(genericArgs));
   ctx->ArchiveArgs =
-    cm::make_unique<cmInstallCommandArguments>(std::move(archiveArgs));
+    std::make_unique<cmInstallCommandArguments>(std::move(archiveArgs));
   ctx->LibraryArgs =
-    cm::make_unique<cmInstallCommandArguments>(std::move(libraryArgs));
+    std::make_unique<cmInstallCommandArguments>(std::move(libraryArgs));
   ctx->RuntimeArgs =
-    cm::make_unique<cmInstallCommandArguments>(std::move(runtimeArgs));
+    std::make_unique<cmInstallCommandArguments>(std::move(runtimeArgs));
   ctx->ObjectArgs =
-    cm::make_unique<cmInstallCommandArguments>(std::move(objectArgs));
+    std::make_unique<cmInstallCommandArguments>(std::move(objectArgs));
   ctx->FrameworkArgs =
-    cm::make_unique<cmInstallCommandArguments>(std::move(frameworkArgs));
+    std::make_unique<cmInstallCommandArguments>(std::move(frameworkArgs));
   ctx->BundleArgs =
-    cm::make_unique<cmInstallCommandArguments>(std::move(bundleArgs));
+    std::make_unique<cmInstallCommandArguments>(std::move(bundleArgs));
   ctx->PrivateHeaderArgs =
-    cm::make_unique<cmInstallCommandArguments>(std::move(privateHeaderArgs));
+    std::make_unique<cmInstallCommandArguments>(std::move(privateHeaderArgs));
   ctx->PublicHeaderArgs =
-    cm::make_unique<cmInstallCommandArguments>(std::move(publicHeaderArgs));
+    std::make_unique<cmInstallCommandArguments>(std::move(publicHeaderArgs));
   ctx->ResourceArgs =
-    cm::make_unique<cmInstallCommandArguments>(std::move(resourceArgs));
+    std::make_unique<cmInstallCommandArguments>(std::move(resourceArgs));
   ctx->CxxModuleBmiArgs =
-    cm::make_unique<cmInstallCommandArguments>(std::move(cxxModuleBmiArgs));
+    std::make_unique<cmInstallCommandArguments>(std::move(cxxModuleBmiArgs));
   ctx->IncludesArgs = std::move(includesArgs);
   ctx->FileSetArgs = std::move(fileSetArgs);
   ctx->NamelinkMode = namelinkMode;
@@ -1614,8 +1623,8 @@ bool HandleImportedRuntimeArtifactsMode(std::vector<std::string> const& args,
   if (!unknownArgs.empty()) {
     // Unknown argument.
     status.SetError(
-      cmStrCat("IMPORTED_RUNTIME_ARTIFACTS given unknown argument \"",
-               unknownArgs[0], "\"."));
+      cmStrCat("IMPORTED_RUNTIME_ARTIFACTS given unknown argument \""_s,
+               unknownArgs[0], "\"."_s));
     return false;
   }
 
@@ -1641,7 +1650,7 @@ bool HandleImportedRuntimeArtifactsMode(std::vector<std::string> const& args,
           system)) {
       status.SetError(
         cmStrCat("IMPORTED_RUNTIME_ARTIFACTS RUNTIME_DEPENDENCY_SET is not "
-                 "supported on system \"",
+                 "supported on system \""_s,
                  system, '"'));
       return false;
     }
@@ -1673,16 +1682,16 @@ bool HandleImportedRuntimeArtifactsMode(std::vector<std::string> const& args,
           target->GetType() != cm::TargetType::SHARED_LIBRARY &&
           target->GetType() != cm::TargetType::MODULE_LIBRARY) {
         status.SetError(
-          cmStrCat("IMPORTED_RUNTIME_ARTIFACTS given target \"", tgt,
-                   "\" which is not an executable, library, or module."));
+          cmStrCat("IMPORTED_RUNTIME_ARTIFACTS given target \""_s, tgt,
+                   "\" which is not an executable, library, or module."_s));
         return false;
       }
       // Store the target in the list to be installed.
       targets.push_back(target);
     } else {
       // Did not find the target.
-      status.SetError(cmStrCat("IMPORTED_RUNTIME_ARTIFACTS given target \"",
-                               tgt, "\" which does not exist."));
+      status.SetError(cmStrCat("IMPORTED_RUNTIME_ARTIFACTS given target \""_s,
+                               tgt, "\" which does not exist."_s));
       return false;
     }
   }
@@ -1698,7 +1707,7 @@ bool HandleImportedRuntimeArtifactsMode(std::vector<std::string> const& args,
     [helper](cmTarget& target, cmInstallCommandArguments const& typeArgs,
              std::string const& destination)
     -> std::unique_ptr<cmInstallImportedRuntimeArtifactsGenerator> {
-    return cm::make_unique<cmInstallImportedRuntimeArtifactsGenerator>(
+    return std::make_unique<cmInstallImportedRuntimeArtifactsGenerator>(
       target.GetName(), destination, typeArgs.GetPermissions(),
       typeArgs.GetConfigurations(), typeArgs.GetComponent(),
       cmInstallGenerator::SelectMessageLevel(helper.Makefile),
@@ -1731,8 +1740,8 @@ bool HandleImportedRuntimeArtifactsMode(std::vector<std::string> const& args,
           if (frameworkArgs.GetDestination().empty()) {
             status.SetError(cmStrCat("IMPORTED_RUNTIME_ARTIFACTS given no "
                                      "FRAMEWORK DESTINATION for shared "
-                                     "library FRAMEWORK target \"",
-                                     target.GetName(), "\"."));
+                                     "library FRAMEWORK target \""_s,
+                                     target.GetName(), "\"."_s));
             return false;
           }
           frameworkGenerator = createInstallGenerator(
@@ -1760,8 +1769,8 @@ bool HandleImportedRuntimeArtifactsMode(std::vector<std::string> const& args,
           if (bundleArgs.GetDestination().empty()) {
             status.SetError(
               cmStrCat("IMPORTED_RUNTIME_ARTIFACTS given no BUNDLE "
-                       "DESTINATION for MACOSX_BUNDLE executable target \"",
-                       target.GetName(), "\"."));
+                       "DESTINATION for MACOSX_BUNDLE executable target \""_s,
+                       target.GetName(), "\"."_s));
             return false;
           }
           bundleGenerator = createInstallGenerator(
@@ -1828,25 +1837,28 @@ bool HandleFilesMode(std::vector<std::string> const& args,
   bool programs = (args[0] == "PROGRAMS");
   cmInstallCommandArguments ica(helper.DefaultComponentName, *helper.Makefile);
   ArgumentParser::MaybeEmpty<std::vector<std::string>> files;
+  ArgumentParser::MaybeEmpty<std::vector<std::string>> depends;
   ica.Bind(programs ? "PROGRAMS"_s : "FILES"_s, files);
+  ica.Bind("BUILD_DEPENDS"_s, depends);
   std::vector<std::string> unknownArgs;
   ica.Parse(args, &unknownArgs);
 
   if (!unknownArgs.empty()) {
     // Unknown argument.
-    status.SetError(
-      cmStrCat(args[0], " given unknown argument \"", unknownArgs[0], "\"."));
+    status.SetError(cmStrCat(args[0], " given unknown argument \""_s,
+                             unknownArgs[0], "\"."_s));
     return false;
   }
 
   std::string type = ica.GetType();
-  if (!type.empty() && allowedTypes.count(type) == 0) {
-    status.SetError(
-      cmStrCat(args[0], " given non-type \"", type, "\" with TYPE argument."));
+  if (!type.empty() && !cm::contains(allowedTypes, type)) {
+    status.SetError(cmStrCat(args[0], " given non-type \""_s, type,
+                             "\" with TYPE argument."_s));
     return false;
   }
 
   std::vector<std::string> const& filesVector = files;
+  std::vector<std::string> const& buildDepends = depends;
 
   // Check if there is something to do.
   if (filesVector.empty()) {
@@ -1856,7 +1868,7 @@ bool HandleFilesMode(std::vector<std::string> const& args,
   if (!ica.GetRename().empty() && filesVector.size() > 1) {
     // The rename option works only with one file.
     status.SetError(
-      cmStrCat(args[0], " given RENAME option with more than one file."));
+      cmStrCat(args[0], " given RENAME option with more than one file."_s));
     return false;
   }
 
@@ -1870,12 +1882,12 @@ bool HandleFilesMode(std::vector<std::string> const& args,
     if (gg->IsExportedTargetsFile(file)) {
       helper.Makefile->IssueMessage(
         MessageType::FATAL_ERROR,
-        cmStrCat("The file\n  ", file,
+        cmStrCat("The file\n  "_s, file,
                  "\n"
                  "was generated by the export() command.  "
-                 "It may not be installed with the install() command.  "
-                 "Use the install(EXPORT) mechanism instead.  "
-                 "See the cmake-packages(7) manual for more."));
+                 "It may not be installed with the install() command.  "_s
+                 "Use the install(EXPORT) mechanism instead.  "_s
+                 "See the cmake-packages(7) manual for more."_s));
       return false;
     }
   }
@@ -1887,20 +1899,20 @@ bool HandleFilesMode(std::vector<std::string> const& args,
   if (!type.empty() && !ica.GetDestination().empty()) {
     status.SetError(cmStrCat(args[0],
                              " given both TYPE and DESTINATION arguments. "
-                             "You may only specify one."));
+                             "You may only specify one."_s));
     return false;
   }
 
   std::string destination = helper.GetDestinationForType(&ica, type);
   if (destination.empty()) {
     // A destination is required.
-    status.SetError(cmStrCat(args[0], " given no DESTINATION!"));
+    status.SetError(cmStrCat(args[0], " given no DESTINATION!"_s));
     return false;
   }
 
   // Create the files install generator.
   helper.Makefile->AddInstallGenerator(CreateInstallFilesGenerator(
-    helper.Makefile, absFiles, ica, programs, destination));
+    helper.Makefile, absFiles, ica, programs, destination, buildDepends));
 
   // Tell the global generator about any installation component names
   // specified.
@@ -1927,6 +1939,7 @@ bool HandleDirectoryMode(std::vector<std::string> const& args,
     DoingPermsMatch,
     DoingConfigurations,
     DoingComponent,
+    DoingBuildDepends,
     DoingType
   };
   Doing doing = DoingDirs;
@@ -1940,13 +1953,14 @@ bool HandleDirectoryMode(std::vector<std::string> const& args,
   std::string permissionsDir;
   std::vector<std::string> configurations;
   std::string component = helper.DefaultComponentName;
+  std::vector<std::string> buildDepends;
   std::string literalArgs;
   std::string type;
   for (unsigned int i = 1; i < args.size(); ++i) {
     if (args[i] == "DESTINATION") {
       if (inMatchMode) {
-        status.SetError(cmStrCat(args[0], " does not allow \"", args[i],
-                                 "\" after PATTERN or REGEX."));
+        status.SetError(cmStrCat(args[0], " does not allow \""_s, args[i],
+                                 "\" after PATTERN or REGEX."_s));
         return false;
       }
 
@@ -1954,8 +1968,8 @@ bool HandleDirectoryMode(std::vector<std::string> const& args,
       doing = DoingDestination;
     } else if (args[i] == "TYPE") {
       if (inMatchMode) {
-        status.SetError(cmStrCat(args[0], " does not allow \"", args[i],
-                                 "\" after PATTERN or REGEX."));
+        status.SetError(cmStrCat(args[0], " does not allow \""_s, args[i],
+                                 "\" after PATTERN or REGEX."_s));
         return false;
       }
 
@@ -1963,8 +1977,8 @@ bool HandleDirectoryMode(std::vector<std::string> const& args,
       doing = DoingType;
     } else if (args[i] == "OPTIONAL") {
       if (inMatchMode) {
-        status.SetError(cmStrCat(args[0], " does not allow \"", args[i],
-                                 "\" after PATTERN or REGEX."));
+        status.SetError(cmStrCat(args[0], " does not allow \""_s, args[i],
+                                 "\" after PATTERN or REGEX."_s));
         return false;
       }
 
@@ -1973,8 +1987,8 @@ bool HandleDirectoryMode(std::vector<std::string> const& args,
       doing = DoingNone;
     } else if (args[i] == "MESSAGE_NEVER") {
       if (inMatchMode) {
-        status.SetError(cmStrCat(args[0], " does not allow \"", args[i],
-                                 "\" after PATTERN or REGEX."));
+        status.SetError(cmStrCat(args[0], " does not allow \""_s, args[i],
+                                 "\" after PATTERN or REGEX."_s));
         return false;
       }
 
@@ -1992,16 +2006,16 @@ bool HandleDirectoryMode(std::vector<std::string> const& args,
     } else if (args[i] == "EXCLUDE") {
       // Add this property to the current match rule.
       if (!inMatchMode || doing == DoingPattern || doing == DoingRegex) {
-        status.SetError(cmStrCat(args[0], " does not allow \"", args[i],
-                                 "\" before a PATTERN or REGEX is given."));
+        status.SetError(cmStrCat(args[0], " does not allow \""_s, args[i],
+                                 "\" before a PATTERN or REGEX is given."_s));
         return false;
       }
       literalArgs += " EXCLUDE";
       doing = DoingNone;
     } else if (args[i] == "PERMISSIONS") {
       if (!inMatchMode) {
-        status.SetError(cmStrCat(args[0], " does not allow \"", args[i],
-                                 "\" before a PATTERN or REGEX is given."));
+        status.SetError(cmStrCat(args[0], " does not allow \""_s, args[i],
+                                 "\" before a PATTERN or REGEX is given."_s));
         return false;
       }
 
@@ -2010,8 +2024,8 @@ bool HandleDirectoryMode(std::vector<std::string> const& args,
       doing = DoingPermsMatch;
     } else if (args[i] == "FILE_PERMISSIONS") {
       if (inMatchMode) {
-        status.SetError(cmStrCat(args[0], " does not allow \"", args[i],
-                                 "\" after PATTERN or REGEX."));
+        status.SetError(cmStrCat(args[0], " does not allow \""_s, args[i],
+                                 "\" after PATTERN or REGEX."_s));
         return false;
       }
 
@@ -2019,8 +2033,8 @@ bool HandleDirectoryMode(std::vector<std::string> const& args,
       doing = DoingPermsFile;
     } else if (args[i] == "DIRECTORY_PERMISSIONS") {
       if (inMatchMode) {
-        status.SetError(cmStrCat(args[0], " does not allow \"", args[i],
-                                 "\" after PATTERN or REGEX."));
+        status.SetError(cmStrCat(args[0], " does not allow \""_s, args[i],
+                                 "\" after PATTERN or REGEX."_s));
         return false;
       }
 
@@ -2028,8 +2042,8 @@ bool HandleDirectoryMode(std::vector<std::string> const& args,
       doing = DoingPermsDir;
     } else if (args[i] == "USE_SOURCE_PERMISSIONS") {
       if (inMatchMode) {
-        status.SetError(cmStrCat(args[0], " does not allow \"", args[i],
-                                 "\" after PATTERN or REGEX."));
+        status.SetError(cmStrCat(args[0], " does not allow \""_s, args[i],
+                                 "\" after PATTERN or REGEX."_s));
         return false;
       }
 
@@ -2038,8 +2052,8 @@ bool HandleDirectoryMode(std::vector<std::string> const& args,
       doing = DoingNone;
     } else if (args[i] == "FILES_MATCHING") {
       if (inMatchMode) {
-        status.SetError(cmStrCat(args[0], " does not allow \"", args[i],
-                                 "\" after PATTERN or REGEX."));
+        status.SetError(cmStrCat(args[0], " does not allow \""_s, args[i],
+                                 "\" after PATTERN or REGEX."_s));
         return false;
       }
 
@@ -2048,8 +2062,8 @@ bool HandleDirectoryMode(std::vector<std::string> const& args,
       doing = DoingNone;
     } else if (args[i] == "CONFIGURATIONS") {
       if (inMatchMode) {
-        status.SetError(cmStrCat(args[0], " does not allow \"", args[i],
-                                 "\" after PATTERN or REGEX."));
+        status.SetError(cmStrCat(args[0], " does not allow \""_s, args[i],
+                                 "\" after PATTERN or REGEX."_s));
         return false;
       }
 
@@ -2057,17 +2071,26 @@ bool HandleDirectoryMode(std::vector<std::string> const& args,
       doing = DoingConfigurations;
     } else if (args[i] == "COMPONENT") {
       if (inMatchMode) {
-        status.SetError(cmStrCat(args[0], " does not allow \"", args[i],
-                                 "\" after PATTERN or REGEX."));
+        status.SetError(cmStrCat(args[0], " does not allow \""_s, args[i],
+                                 "\" after PATTERN or REGEX."_s));
         return false;
       }
 
       // Switch to setting the component property.
       doing = DoingComponent;
+    } else if (args[i] == "BUILD_DEPENDS") {
+      if (inMatchMode) {
+        status.SetError(cmStrCat(args[0], " does not allow \""_s, args[i],
+                                 "\" after PATTERN or REGEX."_s));
+        return false;
+      }
+
+      // Switch to adding build dependencies.
+      doing = DoingBuildDepends;
     } else if (args[i] == "EXCLUDE_FROM_ALL") {
       if (inMatchMode) {
-        status.SetError(cmStrCat(args[0], " does not allow \"", args[i],
-                                 "\" after PATTERN or REGEX."));
+        status.SetError(cmStrCat(args[0], " does not allow \""_s, args[i],
+                                 "\" after PATTERN or REGEX."_s));
         return false;
       }
       excludeFromAll = true;
@@ -2084,8 +2107,8 @@ bool HandleDirectoryMode(std::vector<std::string> const& args,
 
       // Make sure the name is a directory.
       if (cmSystemTools::FileExists(dir, true)) {
-        status.SetError(cmStrCat(args[0], " given non-directory \"", args[i],
-                                 "\" to install."));
+        status.SetError(cmStrCat(args[0], " given non-directory \""_s, args[i],
+                                 "\" to install."_s));
         return false;
       }
 
@@ -2107,16 +2130,16 @@ bool HandleDirectoryMode(std::vector<std::string> const& args,
               args[i] != cmCMakePath(args[i]).Normal().String()) {
             status.GetMakefile().IssuePolicyWarning(cmPolicies::CMP0177);
           }
-          CM_FALLTHROUGH;
+          [[fallthrough]];
         case cmPolicies::OLD:
           destination = args[i];
           break;
       }
       doing = DoingNone;
     } else if (doing == DoingType) {
-      if (allowedTypes.count(args[i]) == 0) {
-        status.SetError(cmStrCat(args[0], " given non-type \"", args[i],
-                                 "\" with TYPE argument."));
+      if (!cm::contains(allowedTypes, args[i])) {
+        status.SetError(cmStrCat(args[0], " given non-type \""_s, args[i],
+                                 "\" with TYPE argument."_s));
         return false;
       }
 
@@ -2148,33 +2171,36 @@ bool HandleDirectoryMode(std::vector<std::string> const& args,
     } else if (doing == DoingComponent) {
       component = args[i];
       doing = DoingNone;
+    } else if (doing == DoingBuildDepends) {
+      buildDepends.push_back(args[i]);
     } else if (doing == DoingPermsFile) {
       // Check the requested permission.
       if (!cmInstallCommandArguments::CheckPermissions(args[i],
                                                        permissionsFile)) {
-        status.SetError(cmStrCat(args[0], " given invalid file permission \"",
-                                 args[i], "\"."));
+        status.SetError(cmStrCat(
+          args[0], " given invalid file permission \""_s, args[i], "\"."_s));
         return false;
       }
     } else if (doing == DoingPermsDir) {
       // Check the requested permission.
       if (!cmInstallCommandArguments::CheckPermissions(args[i],
                                                        permissionsDir)) {
-        status.SetError(cmStrCat(
-          args[0], " given invalid directory permission \"", args[i], "\"."));
+        status.SetError(cmStrCat(args[0],
+                                 " given invalid directory permission \""_s,
+                                 args[i], "\"."_s));
         return false;
       }
     } else if (doing == DoingPermsMatch) {
       // Check the requested permission.
       if (!cmInstallCommandArguments::CheckPermissions(args[i], literalArgs)) {
-        status.SetError(
-          cmStrCat(args[0], " given invalid permission \"", args[i], "\"."));
+        status.SetError(cmStrCat(args[0], " given invalid permission \""_s,
+                                 args[i], "\"."_s));
         return false;
       }
     } else {
       // Unknown argument.
       status.SetError(
-        cmStrCat(args[0], " given unknown argument \"", args[i], "\"."));
+        cmStrCat(args[0], " given unknown argument \""_s, args[i], "\"."_s));
       return false;
     }
   }
@@ -2191,14 +2217,14 @@ bool HandleDirectoryMode(std::vector<std::string> const& args,
   if (!destination.has_value()) {
     if (type.empty()) {
       // A destination is required.
-      status.SetError(cmStrCat(args[0], " given no DESTINATION!"));
+      status.SetError(cmStrCat(args[0], " given no DESTINATION!"_s));
       return false;
     }
     destination = helper.GetDestinationForType(nullptr, type);
   } else if (!type.empty()) {
     status.SetError(cmStrCat(args[0],
                              " given both TYPE and DESTINATION "
-                             "arguments. You may only specify one."));
+                             "arguments. You may only specify one."_s));
     return false;
   }
 
@@ -2210,10 +2236,10 @@ bool HandleDirectoryMode(std::vector<std::string> const& args,
 
   // Create the directory install generator.
   helper.Makefile->AddInstallGenerator(
-    cm::make_unique<cmInstallDirectoryGenerator>(
+    std::make_unique<cmInstallDirectoryGenerator>(
       dirs, *destination, permissionsFile, permissionsDir, configurations,
-      component, message, excludeFromAll, literalArgs, optional,
-      helper.CaptureContext()));
+      component, std::move(buildDepends), message, excludeFromAll, literalArgs,
+      optional, helper.CaptureContext()));
 
   // Tell the global generator about any installation component names
   // specified.
@@ -2246,8 +2272,8 @@ bool HandleExportAndroidMKMode(std::vector<std::string> const& args,
 
   if (!unknownArgs.empty()) {
     // Unknown argument.
-    status.SetError(
-      cmStrCat(args[0], " given unknown argument \"", unknownArgs[0], "\"."));
+    status.SetError(cmStrCat(args[0], " given unknown argument \""_s,
+                             unknownArgs[0], "\"."_s));
     return false;
   }
 
@@ -2258,7 +2284,7 @@ bool HandleExportAndroidMKMode(std::vector<std::string> const& args,
   // Make sure there is a destination.
   if (ica.GetDestination().empty()) {
     // A destination is required.
-    status.SetError(cmStrCat(args[0], " given no DESTINATION!"));
+    status.SetError(cmStrCat(args[0], " given no DESTINATION!"_s));
     return false;
   }
 
@@ -2268,27 +2294,27 @@ bool HandleExportAndroidMKMode(std::vector<std::string> const& args,
   // Check the file name.
   std::string fname = filename;
   if (fname.find_first_of(":/\\") != std::string::npos) {
-    status.SetError(cmStrCat(args[0], " given invalid export file name \"",
-                             fname,
-                             "\".  The FILE argument may not contain a path.  "
-                             "Specify the path in the DESTINATION argument."));
+    status.SetError(
+      cmStrCat(args[0], " given invalid export file name \""_s, fname,
+               "\".  The FILE argument may not contain a path.  "
+               "Specify the path in the DESTINATION argument."_s));
     return false;
   }
 
   // Check the file extension.
   if (!fname.empty() && !cmHasSuffix(fname, ".mk"_s)) {
     status.SetError(cmStrCat(
-      args[0], " given invalid export file name \"", fname,
-      R"(".  The FILE argument must specify a name ending in ".mk".)"));
+      args[0], " given invalid export file name \""_s, fname,
+      R"(".  The FILE argument must specify a name ending in ".mk".)"_s));
     return false;
   }
   if (fname.find_first_of(":/\\") != std::string::npos) {
     status.SetError(
-      cmStrCat(args[0], " given export name \"", exp,
+      cmStrCat(args[0], " given export name \""_s, exp,
                "\".  "
                "This name cannot be safely converted to a file name.  "
                "Specify a different export name or use the FILE option to set "
-               "a file name explicitly."));
+               "a file name explicitly."_s));
     return false;
   }
   // Use the default name
@@ -2309,7 +2335,7 @@ bool HandleExportAndroidMKMode(std::vector<std::string> const& args,
 
   // Create the export install generator.
   helper.Makefile->AddInstallGenerator(
-    cm::make_unique<cmInstallAndroidMKExportGenerator>(
+    std::make_unique<cmInstallAndroidMKExportGenerator>(
       &exportSet, ica.GetDestination(), ica.GetPermissions(),
       ica.GetConfigurations(), ica.GetComponent(), message,
       ica.GetExcludeFromAll(), std::move(fname), std::move(exportNamespace),
@@ -2461,7 +2487,7 @@ bool HandleMappedPackageInfo(
 
   // Create the package info generator.
   helper.Makefile->AddInstallGenerator(
-    cm::make_unique<cmInstallPackageInfoExportGenerator>(
+    std::make_unique<cmInstallPackageInfoExportGenerator>(
       &exportSet, dest, installCommandArgs.GetPermissions(),
       installCommandArgs.GetConfigurations(),
       installCommandArgs.GetComponent(), message,
@@ -2504,8 +2530,8 @@ bool HandleExportMode(std::vector<std::string> const& args,
 
   if (!unknownArgs.empty()) {
     // Unknown argument.
-    status.SetError(
-      cmStrCat(args[0], " given unknown argument \"", unknownArgs[0], "\"."));
+    status.SetError(cmStrCat(args[0], " given unknown argument \""_s,
+                             unknownArgs[0], "\"."_s));
     return false;
   }
 
@@ -2514,48 +2540,48 @@ bool HandleExportMode(std::vector<std::string> const& args,
   }
 
   if (exp.empty()) {
-    status.SetError(cmStrCat(args[0], " missing EXPORT."));
+    status.SetError(cmStrCat(args[0], " missing EXPORT."_s));
     return false;
   }
 
   // Make sure there is a destination.
   if (ica.GetDestination().empty()) {
     // A destination is required.
-    status.SetError(cmStrCat(args[0], " given no DESTINATION!"));
+    status.SetError(cmStrCat(args[0], " given no DESTINATION!"_s));
     return false;
   }
 
   // Check the file name.
   std::string fname = filename;
   if (fname.find_first_of(":/\\") != std::string::npos) {
-    status.SetError(cmStrCat(args[0], " given invalid export file name \"",
-                             fname,
-                             "\".  "
-                             "The FILE argument may not contain a path.  "
-                             "Specify the path in the DESTINATION argument."));
+    status.SetError(
+      cmStrCat(args[0], " given invalid export file name \""_s, fname,
+               "\".  "
+               "The FILE argument may not contain a path.  "
+               "Specify the path in the DESTINATION argument."_s));
     return false;
   }
 
   // Check the file extension.
   if (!fname.empty() && !cmHasSuffix(fname, ".cmake"_s)) {
-    status.SetError(
-      cmStrCat(args[0], " given invalid export file name \"", fname,
-               "\".  "
-               "The FILE argument must specify a name ending in \".cmake\"."));
+    status.SetError(cmStrCat(
+      args[0], " given invalid export file name \""_s, fname,
+      "\".  "
+      "The FILE argument must specify a name ending in \".cmake\"."_s));
     return false;
   }
 
   // Construct the file name.
   if (fname.empty()) {
-    fname = cmStrCat(exp, ".cmake");
+    fname = cmStrCat(exp, ".cmake"_s);
 
     if (fname.find_first_of(":/\\") != std::string::npos) {
       status.SetError(cmStrCat(
-        args[0], " given export name \"", exp,
+        args[0], " given export name \""_s, exp,
         "\".  "
         "This name cannot be safely converted to a file name.  "
         "Specify a different export name or use the FILE option to set "
-        "a file name explicitly."));
+        "a file name explicitly."_s));
       return false;
     }
   }
@@ -2595,7 +2621,7 @@ bool HandleExportMode(std::vector<std::string> const& args,
 
   // Create the export install generator.
   helper.Makefile->AddInstallGenerator(
-    cm::make_unique<cmInstallCMakeConfigExportGenerator>(
+    std::make_unique<cmInstallCMakeConfigExportGenerator>(
       &exportSet, ica.GetDestination(), ica.GetPermissions(),
       ica.GetConfigurations(), ica.GetComponent(), message,
       ica.GetExcludeFromAll(), std::move(fname), std::move(exportNamespace),
@@ -2634,7 +2660,7 @@ bool HandlePackageInfoMode(std::vector<std::string> const& args,
   }
 
   if (exportName.empty()) {
-    status.SetError(cmStrCat(args[0], " missing EXPORT."));
+    status.SetError(cmStrCat(args[0], " missing EXPORT."_s));
     return false;
   }
 
@@ -2669,7 +2695,7 @@ bool HandlePackageInfoMode(std::vector<std::string> const& args,
 
   // Create the export install generator.
   helper.Makefile->AddInstallGenerator(
-    cm::make_unique<cmInstallPackageInfoExportGenerator>(
+    std::make_unique<cmInstallPackageInfoExportGenerator>(
       &exportSet, dest, ica.GetPermissions(), ica.GetConfigurations(),
       ica.GetComponent(), message, ica.GetExcludeFromAll(),
       std::move(arguments), std::move(cxxModulesDirectory),
@@ -2692,7 +2718,7 @@ bool HandleRuntimeDependencySetMode(std::vector<std::string> const& args,
   if (!cmRuntimeDependencyArchive::PlatformSupportsRuntimeDependencies(
         system)) {
     status.SetError(cmStrCat(
-      "RUNTIME_DEPENDENCY_SET is not supported on system \"", system, '"'));
+      "RUNTIME_DEPENDENCY_SET is not supported on system \""_s, system, '"'));
     return false;
   }
 
@@ -2757,8 +2783,8 @@ bool HandleRuntimeDependencySetMode(std::vector<std::string> const& args,
 
   if (!unknownArgs.empty()) {
     helper.SetError(
-      cmStrCat("RUNTIME_DEPENDENCY_SET given unknown argument \"",
-               unknownArgs.front(), "\"."));
+      cmStrCat("RUNTIME_DEPENDENCY_SET given unknown argument \""_s,
+               unknownArgs.front(), "\"."_s));
     return false;
   }
 
@@ -2825,12 +2851,12 @@ bool HandleSbomMode(std::vector<std::string> const& args,
 
   if (arguments.PackageName.empty()) {
     // TODO: Fix our use of the parser to enforce this.
-    status.SetError(cmStrCat(args[0], " missing SBOM name."));
+    status.SetError(cmStrCat(args[0], " missing SBOM name."_s));
     return false;
   }
 
   if (exportNames.empty()) {
-    status.SetError(cmStrCat(args[0], " missing EXPORTS."));
+    status.SetError(cmStrCat(args[0], " missing EXPORTS."_s));
     return false;
   }
 
@@ -2873,9 +2899,9 @@ bool HandleSbomMode(std::vector<std::string> const& args,
     ica.GetComponent());
 
   // Create the SBOM install generator.
-  auto sbomGen = cm::make_unique<cmInstallSbomGenerator>(
-    std::move(sets), dest, ica.GetPermissions(), ica.GetConfigurations(),
-    ica.GetComponent(), message, ica.GetExcludeFromAll(), std::move(arguments),
+  auto sbomGen = std::make_unique<cmInstallSbomGenerator>(
+    sets, std::move(dest), ica.GetPermissions(), ica.GetConfigurations(),
+    ica.GetComponent(), message, ica.GetExcludeFromAll(), arguments,
     helper.CaptureContext());
   cmInstallSbomGenerator const* rawPtr = sbomGen.get();
   helper.Makefile->AddInstallGenerator(std::move(sbomGen));
@@ -2912,8 +2938,8 @@ bool Helper::MakeFilesFullPath(char const* modeName,
     // Make sure the file is not a directory.
     if (gpos == std::string::npos && !cmSystemTools::FileIsSymlink(file) &&
         cmSystemTools::FileIsDirectory(file)) {
-      this->SetError(
-        cmStrCat(modeName, " given directory \"", relFile, "\" to install."));
+      this->SetError(cmStrCat(modeName, " given directory \""_s, relFile,
+                              "\" to install."_s));
       return false;
     }
     // Store the file for installation.

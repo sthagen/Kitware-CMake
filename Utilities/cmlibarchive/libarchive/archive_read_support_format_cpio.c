@@ -173,9 +173,7 @@ struct links_entry {
         char                    *name;
 };
 
-#define	CPIO_MAGIC   0x13141516
 struct cpio {
-	int			  magic;
 	int			(*read_header)(struct archive_read *, struct cpio *,
 				     struct archive_entry *, size_t *, size_t *);
 	struct links_entry	 *links_head;
@@ -203,7 +201,8 @@ static int	archive_read_format_cpio_read_data(struct archive_read *,
 static int	archive_read_format_cpio_read_header(struct archive_read *,
 		    struct archive_entry *);
 static int	archive_read_format_cpio_skip(struct archive_read *);
-static int64_t	be32dec(const unsigned char *);
+static int64_t	cpio_be32dec(const unsigned char *);
+static int64_t	cpio_le32dec(const unsigned char *);
 static int	find_odc_header(struct archive_read *);
 static int	find_newc_header(struct archive_read *);
 static int	header_bin_be(struct archive_read *, struct cpio *,
@@ -218,7 +217,6 @@ static int	header_afiol(struct archive_read *, struct cpio *,
 		    struct archive_entry *, size_t *, size_t *);
 static int	is_octal(const char *, size_t);
 static int	is_hex(const char *, size_t);
-static int64_t	le32dec(const unsigned char *);
 static int	record_hardlink(struct archive_read *a,
 		    struct cpio *cpio, struct archive_entry *entry);
 
@@ -234,10 +232,9 @@ archive_read_support_format_cpio(struct archive *_a)
 
 	cpio = calloc(1, sizeof(*cpio));
 	if (cpio == NULL) {
-		archive_set_error(&a->archive, ENOMEM, "Can't allocate cpio data");
+		archive_set_error(_a, ENOMEM, "Can't allocate cpio data");
 		return (ARCHIVE_FATAL);
 	}
-	cpio->magic = CPIO_MAGIC;
 
 	r = __archive_read_register_format(a,
 	    cpio,
@@ -254,7 +251,7 @@ archive_read_support_format_cpio(struct archive *_a)
 
 	if (r != ARCHIVE_OK)
 		free(cpio);
-	return (ARCHIVE_OK);
+	return (r);
 }
 
 
@@ -262,16 +259,16 @@ static int
 archive_read_format_cpio_bid(struct archive_read *a, int best_bid)
 {
 	struct cpio *cpio = a->format->data;
-	const unsigned char *p;
+	const void *h;
 	int bid;
 
 	(void)best_bid; /* UNUSED */
 
-	if ((p = __archive_read_ahead(a, 6, NULL)) == NULL)
+	if ((h = __archive_read_ahead(a, 6, NULL)) == NULL)
 		return (-1);
 
 	bid = 0;
-	if (memcmp(p, "070707", 6) == 0) {
+	if (memcmp(h, "070707", 6) == 0) {
 		/* ASCII cpio archive (odc, POSIX.1) */
 		cpio->read_header = header_odc;
 		bid += 48;
@@ -279,7 +276,7 @@ archive_read_format_cpio_bid(struct archive_read *a, int best_bid)
 		 * XXX TODO:  More verification; Could check that only octal
 		 * digits appear in appropriate header locations. XXX
 		 */
-	} else if (memcmp(p, "070727", 6) == 0) {
+	} else if (memcmp(h, "070727", 6) == 0) {
 		/* afio large ASCII cpio archive */
 		cpio->read_header = header_odc;
 		bid += 48;
@@ -287,7 +284,7 @@ archive_read_format_cpio_bid(struct archive_read *a, int best_bid)
 		 * XXX TODO:  More verification; Could check that almost hex
 		 * digits appear in appropriate header locations. XXX
 		 */
-	} else if (memcmp(p, "070701", 6) == 0) {
+	} else if (memcmp(h, "070701", 6) == 0) {
 		/* ASCII cpio archive (SVR4 without CRC) */
 		cpio->read_header = header_newc;
 		bid += 48;
@@ -295,7 +292,7 @@ archive_read_format_cpio_bid(struct archive_read *a, int best_bid)
 		 * XXX TODO:  More verification; Could check that only hex
 		 * digits appear in appropriate header locations. XXX
 		 */
-	} else if (memcmp(p, "070702", 6) == 0) {
+	} else if (memcmp(h, "070702", 6) == 0) {
 		/* ASCII cpio archive (SVR4 with CRC) */
 		/* XXX TODO: Flag that we should check the CRC. XXX */
 		cpio->read_header = header_newc;
@@ -304,12 +301,12 @@ archive_read_format_cpio_bid(struct archive_read *a, int best_bid)
 		 * XXX TODO:  More verification; Could check that only hex
 		 * digits appear in appropriate header locations. XXX
 		 */
-	} else if (archive_be16dec(p) == 070707) {
+	} else if (archive_be16dec(h) == 070707) {
 		/* big-endian binary cpio archives */
 		cpio->read_header = header_bin_be;
 		bid += 16;
 		/* Is more verification possible here? */
-	} else if (archive_le16dec(p) == 070707) {
+	} else if (archive_le16dec(h) == 070707) {
 		/* little-endian binary cpio archives */
 		cpio->read_header = header_bin_le;
 		bid += 16;
@@ -582,6 +579,10 @@ find_newc_header(struct archive_read *a)
 					}
 					return (ARCHIVE_OK);
 				}
+				p += 2;
+				break;
+			case '7':
+				/* A header may start two bytes on. */
 				p += 2;
 				break;
 			case '0':
@@ -939,11 +940,11 @@ header_bin_le(struct archive_read *a, struct cpio *cpio,
 	archive_entry_set_gid(entry, archive_le16dec(header + bin_gid_offset));
 	archive_entry_set_nlink(entry, archive_le16dec(header + bin_nlink_offset));
 	archive_entry_set_rdev(entry, archive_le16dec(header + bin_rdev_offset));
-	archive_entry_set_mtime(entry, le32dec(header + bin_mtime_offset), 0);
+	archive_entry_set_mtime(entry, cpio_le32dec(header + bin_mtime_offset), 0);
 	*namelength = archive_le16dec(header + bin_namesize_offset);
 	*name_pad = *namelength & 1; /* Pad to even. */
 
-	cpio->entry_bytes_remaining = le32dec(header + bin_filesize_offset);
+	cpio->entry_bytes_remaining = cpio_le32dec(header + bin_filesize_offset);
 	archive_entry_set_size(entry, cpio->entry_bytes_remaining);
 	cpio->entry_padding = cpio->entry_bytes_remaining & 1; /* Pad to even. */
 	__archive_read_consume(a, bin_header_size);
@@ -984,11 +985,11 @@ header_bin_be(struct archive_read *a, struct cpio *cpio,
 	archive_entry_set_gid(entry, archive_be16dec(header + bin_gid_offset));
 	archive_entry_set_nlink(entry, archive_be16dec(header + bin_nlink_offset));
 	archive_entry_set_rdev(entry, archive_be16dec(header + bin_rdev_offset));
-	archive_entry_set_mtime(entry, be32dec(header + bin_mtime_offset), 0);
+	archive_entry_set_mtime(entry, cpio_be32dec(header + bin_mtime_offset), 0);
 	*namelength = archive_be16dec(header + bin_namesize_offset);
 	*name_pad = *namelength & 1; /* Pad to even. */
 
-	cpio->entry_bytes_remaining = be32dec(header + bin_filesize_offset);
+	cpio->entry_bytes_remaining = cpio_be32dec(header + bin_filesize_offset);
 	archive_entry_set_size(entry, cpio->entry_bytes_remaining);
 	cpio->entry_padding = cpio->entry_bytes_remaining & 1; /* Pad to even. */
 	    __archive_read_consume(a, bin_header_size);
@@ -1014,13 +1015,13 @@ archive_read_format_cpio_cleanup(struct archive_read *a)
 }
 
 static int64_t
-le32dec(const unsigned char *p)
+cpio_le32dec(const unsigned char *p)
 {
 	return ((int64_t)archive_le16dec(p) << 16) | archive_le16dec(p + 2);
 }
 
 static int64_t
-be32dec(const unsigned char *p)
+cpio_be32dec(const unsigned char *p)
 {
 	return ((int64_t)archive_be16dec(p) << 16) | archive_be16dec(p + 2);
 }

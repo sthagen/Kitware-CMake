@@ -7,6 +7,8 @@
 #include <cstddef>
 #include <string>
 
+#include <cmext/string_view>
+
 #include "cmDiagnostics.h"
 #include "cmGlobalGenerator.h"
 #include "cmMakefile.h"
@@ -48,7 +50,7 @@ cmExperimental::FeatureData const LookupTable[] = {
     cmExperimental::TryCompileCondition::Never },
   // Rust support
   { "Rust",
-    "b6fdddce-bf66-41a5-bc5f-077f6fa4d2a1",
+    "628f8f9f-d7dc-4a06-9aaf-d4ede4426ddf",
     "CMAKE_EXPERIMENTAL_RUST",
     "CMake's support for the Rust programming language is experimental. "
     "It is meant only for experimentation and feedback to CMake developers.",
@@ -108,13 +110,13 @@ bool cmExperimental::HasSupportEnabled(cmMakefile const& mf, Feature f)
         mf.IssueDiagnostic(
           cmDiagnostics::CMD_EXPERIMENTAL,
           cmStrCat(
-            data.Variable, " is set to incorrect value\n  ", value,
+            data.Variable, " is set to incorrect value\n  "_s, value,
             "\n"
             "See 'Help/dev/experimental.rst' in the source tree of this "
             "version of CMake for documentation of the experimental feature "
             "and the corresponding activation value.  This project's code "
             "may require changes to work with this CMake's version of the "
-            "feature."));
+            "feature."_s));
       }
     }
   }

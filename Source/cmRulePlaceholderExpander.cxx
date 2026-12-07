@@ -4,18 +4,20 @@
 
 #include <utility>
 
+#include <cmext/string_view>
+
 #include "cmOutputConverter.h"
 #include "cmStringAlgorithms.h"
 #include "cmSystemTools.h"
 
 cmRulePlaceholderExpander::cmRulePlaceholderExpander(
-  cmBuildStep buildStep, std::map<std::string, std::string> compilers,
-  std::map<std::string, std::string> variableMappings,
+  cmBuildStep buildStep, std::map<std::string, std::string> const& compilers,
+  std::map<std::string, std::string> const& variableMappings,
   std::string compilerSysroot, std::string linkerSysroot,
   UseShortPaths useShortPaths)
   : BuildStep(buildStep)
-  , Compilers(std::move(compilers))
-  , VariableMappings(std::move(variableMappings))
+  , Compilers(compilers)
+  , VariableMappings(variableMappings)
   , CompilerSysroot(std::move(compilerSysroot))
   , LinkerSysroot(std::move(linkerSysroot))
 {
@@ -57,8 +59,8 @@ std::string cmRulePlaceholderExpander::ExpandVariable(
   }
   if (this->ReplaceValues->Language && this->ReplaceValues->Launcher &&
       variable ==
-        cmStrCat("CMAKE_", this->ReplaceValues->Language,
-                 "_HOST_LINK_LAUNCHER")) {
+        cmStrCat("CMAKE_"_s, this->ReplaceValues->Language,
+                 "_HOST_LINK_LAUNCHER"_s)) {
     auto mapIt = this->VariableMappings.find(variable);
     std::string result = mapIt != this->VariableMappings.end()
       ? this->ConvertToOutputForExisting(mapIt->second)
@@ -341,23 +343,22 @@ std::string cmRulePlaceholderExpander::ExpandVariable(
   auto compIt = this->Compilers.find(variable);
 
   if (compIt != this->Compilers.end()) {
-    std::string const& compilerPath =
-      this->VariableMappings[cmStrCat("CMAKE_", compIt->second, "_COMPILER")];
+    std::string const& compilerPath = this->VariableMappings.at(
+      cmStrCat("CMAKE_"_s, compIt->second, "_COMPILER"_s));
     std::string ret = this->ConvertToOutputForExisting(compilerPath);
-    std::string const& compilerArg1 = this->VariableMappings[cmStrCat(
-      "CMAKE_", compIt->second, "_COMPILER_ARG1")];
-    std::string const& compilerTarget = this->VariableMappings[cmStrCat(
-      "CMAKE_", compIt->second, "_COMPILER_TARGET")];
-    std::string const& compilerOptionTarget = this->VariableMappings[cmStrCat(
-      "CMAKE_", compIt->second, "_COMPILE_OPTIONS_TARGET")];
-    std::string const& compilerExternalToolchain =
-      this->VariableMappings[cmStrCat("CMAKE_", compIt->second,
-                                      "_COMPILER_EXTERNAL_TOOLCHAIN")];
+    std::string const& compilerArg1 = this->VariableMappings.at(
+      cmStrCat("CMAKE_"_s, compIt->second, "_COMPILER_ARG1"_s));
+    std::string const& compilerTarget = this->VariableMappings.at(
+      cmStrCat("CMAKE_"_s, compIt->second, "_COMPILER_TARGET"_s));
+    std::string const& compilerOptionTarget = this->VariableMappings.at(
+      cmStrCat("CMAKE_"_s, compIt->second, "_COMPILE_OPTIONS_TARGET"_s));
+    std::string const& compilerExternalToolchain = this->VariableMappings.at(
+      cmStrCat("CMAKE_"_s, compIt->second, "_COMPILER_EXTERNAL_TOOLCHAIN"_s));
     std::string const& compilerOptionExternalToolchain =
-      this->VariableMappings[cmStrCat("CMAKE_", compIt->second,
-                                      "_COMPILE_OPTIONS_EXTERNAL_TOOLCHAIN")];
-    std::string const& compilerOptionSysroot = this->VariableMappings[cmStrCat(
-      "CMAKE_", compIt->second, "_COMPILE_OPTIONS_SYSROOT")];
+      this->VariableMappings.at(cmStrCat(
+        "CMAKE_"_s, compIt->second, "_COMPILE_OPTIONS_EXTERNAL_TOOLCHAIN"_s));
+    std::string const& compilerOptionSysroot = this->VariableMappings.at(
+      cmStrCat("CMAKE_"_s, compIt->second, "_COMPILE_OPTIONS_SYSROOT"_s));
 
     if (compIt->second == this->ReplaceValues->Language &&
         this->ReplaceValues->Launcher) {

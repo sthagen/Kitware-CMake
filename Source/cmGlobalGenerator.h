@@ -26,8 +26,9 @@
 #include "cmDuration.h"
 #include "cmExportFileGenerator.h"
 #include "cmExportSet.h"
+#include "cmFileTime.h"
+#include "cmInstallGenerator.h"
 #include "cmLocalGenerator.h"
-#include "cmSbomBuilder.h"
 #include "cmStateSnapshot.h"
 #include "cmStateTypes.h"
 #include "cmStringAlgorithms.h"
@@ -137,6 +138,52 @@ public:
     std::string const& config,
     cmTestGenerator::BuildDependencies const& deps) const;
 
+  struct InstallPrepTargets
+  {
+    struct TargetRequirements
+    {
+      bool Normal = false;
+      bool InstallArtifact = false;
+      std::set<std::string> GeneratedFiles;
+    };
+
+    using TargetMap = std::map<cmGeneratorTarget const*, TargetRequirements>;
+
+    TargetMap All;
+    std::map<std::string, TargetMap> Components;
+
+    // Generated files that no target prepares, such as byproducts installed
+    // by install(FILES).  Only generators that support depending on them
+    // prepare these files.
+    std::set<std::string> AllFiles;
+    std::map<std::string, std::set<std::string>> ComponentFiles;
+  };
+
+  InstallPrepTargets GetInstallPrepTargets(std::string const& config);
+
+  // Whether install preparation targets can depend on a generated file that
+  // is not the unique output of a target.
+  virtual bool SupportsInstallPrepFileDependencies() const { return false; }
+
+  // Whether the name of an install component can be used in the name of its
+  // install preparation target.
+  virtual bool IsInstallPrepComponentRepresentable(
+    std::string const& component) const;
+
+  // Diagnose install rules that no install preparation target prepares.
+  // Generators that write install preparation targets call this once.
+  void CheckInstallPrepTargets();
+
+  // Whether a generated file to be prepared for installation is the unique
+  // output of a target.  Generators that cannot depend on a file with no such
+  // owner build its installing target instead, and call this to diagnose it
+  // once per file.
+  bool CheckInstallPrepGeneratedFile(cmGeneratorTarget const* target,
+                                     std::string const& file,
+                                     std::set<std::string>& diagnosed);
+
+  bool AreInstallPrepTargetsEnabled() const;
+
   /** Check whether the given name matches the current generator.  */
   virtual bool MatchesGeneratorName(std::string const& name) const
   {
@@ -179,9 +226,6 @@ public:
   virtual void Configure();
 
   virtual bool InspectConfigTypeVariables() { return true; }
-
-  // Produce custom commands for file sets attached to a custom rule
-  void CreateCustomCommandsFromRules();
 
   enum class CxxModuleSupportQuery
   {
@@ -327,6 +371,23 @@ public:
   // primary custom-command output, or nullptr if there is none or more than
   // one.  Used to resolve file-level test build dependencies.
   cmGeneratorTarget* FindOutputOwningTarget(std::string const& output);
+
+  // Whether the build generates the file, as the output or byproduct of a
+  // custom command or custom target.
+  bool IsGeneratedByBuild(std::string const& file);
+
+  // Called by local generators when they record a new output or byproduct,
+  // so that IsGeneratedByBuild rebuilds its index before its next lookup.
+  void InvalidateGeneratedByBuildIndex()
+  {
+    this->GeneratedByBuildIndexComputed = false;
+  }
+
+  // Find the single build-system target whose build produces the given path
+  // as a linked artifact for the given configuration, or nullptr if there is
+  // none or more than one.
+  cmGeneratorTarget* FindArtifactOwningTarget(std::string const& artifact,
+                                              std::string const& config);
 
   cmMakefile* GetCurrentMakefile() const
   {
@@ -520,6 +581,15 @@ public:
   std::set<std::string> const& GetDirectoryContent(std::string const& dir,
                                                    bool needDisk = true);
 
+  /** Check whether a file exists for the purpose of resolving the
+      location of a source file.  Files found to exist are remembered until
+      the next configure, or until cmake::InvalidateFileSystemCaches,
+      because the same source file is typically looked up many times.
+      Missing files are always checked again so that files created later
+      are still found.  */
+  bool SourceFileExists(std::string const& path);
+  void ClearSourceFileExistsCache() { this->ExistingSourceFiles.clear(); }
+
   void IndexTarget(cmTarget* t);
   void IndexGeneratorTarget(cmGeneratorTarget* gt);
 
@@ -670,11 +740,11 @@ public:
     cmGeneratorTarget const* target) const;
 
   /** Scan all build-tree SBOMs and report which of them cover `target`. */
-  cmSbomBuilder::SbomInfo FindBuildSbomInfo(
+  std::vector<std::string> FindBuildSbomPackages(
     cmGeneratorTarget const* target) const;
 
-  /** Same as FindBuildSbomInfo, but searches install-tree SBOMs. */
-  cmSbomBuilder::SbomInfo FindInstallSbomInfo(
+  /** Same as FindBuildSbomPackages, but searches install-tree SBOMs. */
+  std::vector<std::string> FindInstallSbomPackages(
     cmGeneratorTarget const* target) const;
   void AddBuildExportSet(cmExportBuildFileGenerator* gen);
   void AddBuildExportExportSet(cmExportBuildFileGenerator* gen);
@@ -876,6 +946,10 @@ protected:
 
   void ReserveGlobalTargetCodegen();
 
+  // Execute user's callbacks and produce custom commands for file sets
+  // attached to a custom rule
+  void ConfigureRules();
+
   std::string FindMakeProgramFile;
   std::string ConfiguredFilesPath;
   cmake* CMakeInstance;
@@ -958,11 +1032,7 @@ private:
   std::map<std::string, std::string> OutputExtensions;
   std::map<std::string, std::string> LanguageToOutputExtension;
   std::map<std::string, std::string> RustEmitToOutputExtension;
-#if __cplusplus >= 201402L || defined(_MSVC_LANG) && _MSVC_LANG >= 201402L
   std::map<std::string, std::string, std::less<void>> ExtensionToLanguage;
-#else
-  std::map<std::string, std::string> ExtensionToLanguage;
-#endif
   std::map<std::string, int> LanguageToLinkerPreference;
 
 #if !defined(CMAKE_BOOTSTRAP)
@@ -1020,6 +1090,28 @@ private:
   bool OutputOwnerIndexComputed = false;
   void ComputeOutputOwnerIndex();
 
+  // Map from a configuration to a map from a linked artifact (collapsed full
+  // path) to the build-system target(s) that produce it.  Built lazily for
+  // each configuration and cleared with the other generator members.
+  std::map<std::string, std::map<std::string, std::vector<cmGeneratorTarget*>>>
+    ArtifactOwnerIndex;
+
+  // Every output and byproduct path recorded by any local generator, keyed
+  // as for cmLocalGenerator::GetSourcesWithOutput.  Built lazily on first use
+  // and invalidated whenever a local generator records a new path.
+  std::unordered_set<std::string> GeneratedByBuildIndex;
+  bool GeneratedByBuildIndexComputed = false;
+
+  // The build dependencies of each install rule for each configuration,
+  // computed once and shared by CheckInstallPrepTargets and
+  // GetInstallPrepTargets.
+  std::map<std::pair<cmInstallGenerator const*, std::string>,
+           std::vector<cmInstallGenerator::BuildDependency>>
+    InstallPrepDependencies;
+  std::vector<cmInstallGenerator::BuildDependency> const&
+  GetInstallPrepDependencies(cmInstallGenerator const* installer,
+                             std::string const& config);
+
   friend class cmake;
   void CreateGeneratorTargets(
     TargetTypes targetTypes, cmMakefile* mf, cmLocalGenerator* lg,
@@ -1044,11 +1136,16 @@ private:
   // Cache directory content and target files to be built.
   struct DirectoryContent
   {
-    long LastDiskTime = -1;
+    // Directory modification time when All was loaded from disk,
+    // or empty if All must be reloaded on next access.
+    cm::optional<cmFileTime> LastDiskTime;
     std::set<std::string> All;
     std::set<std::string> Generated;
   };
   std::map<std::string, DirectoryContent> DirectoryContentMap;
+
+  // Files known to exist, see SourceFileExists.
+  std::unordered_set<std::string> ExistingSourceFiles;
 
   // Cache parsed PList files
   std::map<std::string, cmXcFrameworkPlist> XcFrameworkPListContentMap;

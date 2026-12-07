@@ -19,10 +19,6 @@ class CMakeCacheModel;
 class QProgressBar;
 class QToolButton;
 
-#ifdef QT_WINEXTRAS
-class QWinTaskbarButton;
-#endif
-
 /// Qt user interface for CMake
 class CMakeSetupDialog
   : public QMainWindow
@@ -33,13 +29,13 @@ public:
   CMakeSetupDialog();
   ~CMakeSetupDialog();
 
-public slots:
+public Q_SLOTS:
   void setBinaryDirectory(QString const& dir);
   void setSourceDirectory(QString const& dir);
   void setDeferredPreset(QString const& preset);
   void setStartupBinaryDirectory(bool startup);
 
-protected slots:
+protected Q_SLOTS:
   void initialize();
   void doConfigure();
   void doGenerate();
@@ -142,10 +138,6 @@ protected:
 
   QEventLoop LocalLoop;
 
-#ifdef QT_WINEXTRAS
-  QWinTaskbarButton* TaskbarButton;
-#endif
-
   float ProgressOffset;
   float ProgressFactor;
 };
@@ -158,7 +150,7 @@ public:
   QCMakeThread(QObject* p);
   QCMake* cmakeInstance() const;
 
-signals:
+Q_SIGNALS:
   void cmakeInitialized();
 
 protected:

@@ -2,7 +2,7 @@
    file LICENSE.rst or https://cmake.org/licensing for details.  */
 #include "CMakeSetupDialog.h"
 
-#include <cm/memory>
+#include <memory>
 
 #include <QCloseEvent>
 #include <QCoreApplication>
@@ -25,11 +25,6 @@
 #include <QUrl>
 #include <QVector>
 
-#ifdef QT_WINEXTRAS
-#  include <QWinTaskbarButton>
-#  include <QWinTaskbarProgress>
-#endif
-
 #include "cmSystemTools.h"
 #include "cmVersion.h"
 
@@ -38,7 +33,6 @@
 #include "FirstConfigure.h"
 #include "QCMake.h"
 #include "QCMakeCacheView.h"
-#include "QCMakeSizeType.h"
 #include "RegexExplorer.h"
 #include "WarningMessagesDialog.h"
 
@@ -75,9 +69,9 @@ QCMake* QCMakeThread::cmakeInstance() const
 
 void QCMakeThread::run()
 {
-  this->CMakeInstance = cm::make_unique<QCMake>();
+  this->CMakeInstance = std::make_unique<QCMake>();
   // emit that this cmake thread is ready for use
-  emit this->cmakeInitialized();
+  Q_EMIT this->cmakeInitialized();
   this->exec();
   this->CMakeInstance.reset();
 }
@@ -178,11 +172,8 @@ CMakeSetupDialog::CMakeSetupDialog()
                    &CMakeSetupDialog::doOutputErrorNext);
   a->setShortcut(QKeySequence(Qt::Key_F8));
   auto* s = new QShortcut(this);
-#if (QT_VERSION < QT_VERSION_CHECK(6, 0, 0))
-  s->setKey(QKeySequence(Qt::CTRL + Qt::Key_Period));
-#else
-  s->setKey(QKeySequence(Qt::CTRL | Qt::Key_Period));
-#endif
+  s->setKey(QKeySequence(static_cast<int>(Qt::CTRL) |
+                         static_cast<int>(Qt::Key_Period)));
   QObject::connect(s, &QShortcut::activated, this,
                    &CMakeSetupDialog::doOutputErrorNext); // in Eclipse
 
@@ -366,11 +357,6 @@ void CMakeSetupDialog::initialize()
   } else {
     this->onBinaryDirectoryChanged(this->BinaryDirectory->lineEdit()->text());
   }
-
-#ifdef QT_WINEXTRAS
-  this->TaskbarButton = new QWinTaskbarButton(this);
-  this->TaskbarButton->setWindow(this->windowHandle());
-#endif
 }
 
 CMakeSetupDialog::~CMakeSetupDialog()
@@ -468,10 +454,6 @@ void CMakeSetupDialog::doConfigure()
     this->CacheValues->scrollToTop();
   }
   this->ProgressBar->reset();
-
-#ifdef QT_WINEXTRAS
-  this->TaskbarButton->progress()->reset();
-#endif
 }
 
 bool CMakeSetupDialog::doConfigureInternal()
@@ -593,9 +575,6 @@ void CMakeSetupDialog::doGenerate()
 
   this->enterState(ReadyConfigure);
   this->ProgressBar->reset();
-#ifdef QT_WINEXTRAS
-  this->TaskbarButton->progress()->reset();
-#endif
 
   this->ConfigureNeeded = true;
 }
@@ -677,11 +656,7 @@ void CMakeSetupDialog::doHelp()
 
   QDialog dialog;
   QFontMetrics met(this->font());
-#if QT_VERSION >= QT_VERSION_CHECK(5, 11, 0)
   int msgWidth = met.horizontalAdvance(msg);
-#else
-  int msgWidth = met.width(msg);
-#endif
   dialog.setMinimumSize(msgWidth / 15, 20);
   dialog.setWindowTitle(tr("Help"));
   QVBoxLayout* l = new QVBoxLayout(&dialog);
@@ -880,12 +855,6 @@ void CMakeSetupDialog::showProgress(QString const& /*msg*/, float percent)
 {
   percent = (percent * ProgressFactor) + ProgressOffset;
   this->ProgressBar->setValue(qRound(percent * 100));
-
-#ifdef QT_WINEXTRAS
-  QWinTaskbarProgress* progress = this->TaskbarButton->progress();
-  progress->setVisible(true);
-  progress->setValue(qRound(percent * 100));
-#endif
 }
 
 void CMakeSetupDialog::error(QString const& msg)
@@ -1192,12 +1161,12 @@ void CMakeSetupDialog::saveBuildPaths(QStringList const& paths)
   QSettings settings;
   settings.beginGroup("Settings/StartPath");
 
-  cm_qsizetype num = paths.count();
+  qsizetype num = paths.count();
   if (num > 10) {
     num = 10;
   }
 
-  for (cm_qsizetype i = 0; i < num; i++) {
+  for (qsizetype i = 0; i < num; i++) {
     settings.setValue(QString("WhereBuild%1").arg(i), paths[i]);
   }
 }
@@ -1211,12 +1180,13 @@ void CMakeSetupDialog::setCacheModified()
 
 void CMakeSetupDialog::removeSelectedCacheEntries()
 {
-  QModelIndexList idxs = this->CacheValues->selectionModel()->selectedRows();
+  QModelIndexList const idxs =
+    this->CacheValues->selectionModel()->selectedRows();
   QList<QPersistentModelIndex> pidxs;
-  foreach (QModelIndex const& i, idxs) {
+  for (QModelIndex const& i : idxs) {
     pidxs.append(i);
   }
-  foreach (QPersistentModelIndex const& pi, pidxs) {
+  for (QPersistentModelIndex const& pi : pidxs) {
     this->CacheValues->model()->removeRow(pi.row(), pi.parent());
   }
 }
@@ -1412,7 +1382,7 @@ void CMakeSetupDialog::setAdvancedView(bool v)
 
 void CMakeSetupDialog::showUserChanges()
 {
-  QSet<QCMakeProperty> changes =
+  QSet<QCMakeProperty> const changes =
     qobject_cast<QCMakeCacheModelDelegate*>(this->CacheValues->itemDelegate())
       ->changes();
 
@@ -1432,7 +1402,7 @@ void CMakeSetupDialog::showUserChanges()
   QString command;
   QString cache;
 
-  foreach (QCMakeProperty const& prop, changes) {
+  for (QCMakeProperty const& prop : changes) {
     QString type;
     switch (prop.Type) {
       case QCMakeProperty::BOOL:

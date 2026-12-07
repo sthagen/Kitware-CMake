@@ -78,10 +78,6 @@ Commands
 Variables
 ---------
 
-* The :variable:`CMAKE_CXX_STDLIB_MODULES_JSON` variable was added to set
-  the path to the ``import std`` metadata file for the standard library
-  rather than using the compiler to discover its location.
-
 * The :variable:`CMAKE_INTERMEDIATE_DIR_STRATEGY` variable and corresponding
   :envvar:`CMAKE_INTERMEDIATE_DIR_STRATEGY` environment variable were added
   to change the strategy used to name intermediate directories used for
@@ -241,7 +237,7 @@ Changes made since CMake 4.2.0 include the following.
 -----
 
 * Policy :policy:`CMP0199`'s NEW behavior has been partially reverted.
-  In 4.2.0 and 4.2.1, ``$<CONFIG:cfgs>`` only matched the configuration
+  In 4.2.0 and 4.2.1, :genex:`$<CONFIG:cfgs>` only matched the configuration
   of the consumed target.  This broke existing use cases that rely on
   matching the configuration of the consuming target, and so has been
   partially reverted to match either as CMake 4.1 and below did.

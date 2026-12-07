@@ -101,7 +101,7 @@ void cmConfigureLog::EnsureInit()
   }
   assert(!this->Stream.is_open());
 
-  std::string name = cmStrCat(this->LogDir, "/CMakeConfigureLog.yaml");
+  std::string name = cmStrCat(this->LogDir, "/CMakeConfigureLog.yaml"_s);
   this->Stream.open(name.c_str(), std::ios::out | std::ios::app);
 
   this->Opened = true;
@@ -287,7 +287,8 @@ void cmConfigureLog::WriteLiteralTextBlock(cm::string_view key,
             this->Stream.put(text[i]);
             ++i;
             break;
-          } else if (c > 127) {
+          }
+          if (c > 127) {
             // Decode a UTF-8 sequence.
             unsigned int c32;
             auto const* const s = text.data() + i;

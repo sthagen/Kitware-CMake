@@ -13,10 +13,10 @@
 #  pragma warning(disable : 4512)
 #endif
 
+#include <atomic>
 #include <memory>
 #include <vector>
 
-#include <QAtomicInt>
 #include <QList>
 #include <QMetaType>
 #include <QObject>
@@ -43,8 +43,8 @@ struct QCMakeProperty
   QVariant Value;
   QStringList Strings;
   QString Help;
-  PropertyType Type;
-  bool Advanced;
+  PropertyType Type = STRING;
+  bool Advanced = false;
   bool operator==(QCMakeProperty const& other) const
   {
     return this->Key == other.Key;
@@ -72,7 +72,7 @@ class QCMake : public QObject
 public:
   QCMake(QObject* p = nullptr);
   ~QCMake();
-public slots:
+public Q_SLOTS:
   /// load the cache file in a directory
   void loadCache(QString const& dir);
   /// set the source directory containing the source
@@ -136,7 +136,7 @@ public:
   /// get diagnostic action
   cmDiagnosticAction getDiagnosticAction(cmDiagnosticCategory) const;
 
-signals:
+Q_SIGNALS:
   /// signal when properties change (during read from disk or configure
   /// process)
   void propertiesChanged(QCMakePropertyList const& vars);
@@ -197,7 +197,7 @@ protected:
   cmCMakePresetsGraph CMakePresetsGraph;
   QString PresetName;
   QString CMakeExecutable;
-  QAtomicInt InterruptFlag;
+  std::atomic<int> InterruptFlag{ 0 };
   QProcessEnvironment StartEnvironment;
   QProcessEnvironment Environment;
   bool ApplyingPreset = false;

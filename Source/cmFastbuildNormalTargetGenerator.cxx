@@ -9,14 +9,15 @@
 #include <functional>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
-#include <cm/memory>
 #include <cm/optional>
 #include <cm/string_view>
+#include <cmext/algorithm>
 #include <cmext/string_view>
 
 #include "cmsys/FStream.hxx"
@@ -120,8 +121,8 @@ cmFastbuildNormalTargetGenerator::cmFastbuildNormalTargetGenerator(
   , CudaCompileMode(this->GetCudaCompileMode())
 {
 
-  LogMessage(cmStrCat("objectOutDir: ", ObjectOutDir));
-  this->OSXBundleGenerator = cm::make_unique<cmOSXBundleGenerator>(gt);
+  LogMessage(cmStrCat("objectOutDir: "_s, ObjectOutDir));
+  this->OSXBundleGenerator = std::make_unique<cmOSXBundleGenerator>(gt);
   this->OSXBundleGenerator->SetMacContentFolders(&this->MacContentFolders);
 
   // Quotes to account for potential spaces.
@@ -129,7 +130,7 @@ cmFastbuildNormalTargetGenerator::cmFastbuildNormalTargetGenerator(
     "\"" FASTBUILD_DOLLAR_TAG "TargetOutputImplib" FASTBUILD_DOLLAR_TAG "\"");
   for (auto const& lang : Languages) {
     TargetIncludesByLanguage[lang] = this->GetIncludes(lang, Config);
-    LogMessage(cmStrCat("targetIncludes for lang ", lang, " = ",
+    LogMessage(cmStrCat("targetIncludes for lang "_s, lang, " = "_s,
                         TargetIncludesByLanguage[lang]));
 
     for (auto const& arch : this->GetArches()) {
@@ -137,7 +138,7 @@ cmFastbuildNormalTargetGenerator::cmFastbuildNormalTargetGenerator(
       this->LocalCommonGenerator->GetTargetCompileFlags(
         this->GeneratorTarget, Config, lang, flags, arch);
       LogMessage(
-        cmStrCat("Lang: ", lang, ", arch: ", arch, ", flags: ", flags));
+        cmStrCat("Lang: "_s, lang, ", arch: "_s, arch, ", flags: "_s, flags));
     }
   }
 }
@@ -158,7 +159,8 @@ std::string cmFastbuildNormalTargetGenerator::DetectCompilerFlags(
   if (fileSet) {
     auto fsIncludes = fileSet->BelongsTo(this->GeneratorTarget)
       ? fileSet->GetIncludeDirectories(this->Config, language)
-      : fileSet->GetInterfaceIncludeDirectories(this->Config, language);
+      : fileSet->GetInterfaceIncludeDirectories(this->Config, language,
+                                                this->GeneratorTarget);
     if (!fsIncludes.empty()) {
       this->LocalGenerator->AppendIncludeDirectories(
         sourceIncludesVec, cm::remove_BT(fsIncludes), srcFile);
@@ -171,7 +173,7 @@ std::string cmFastbuildNormalTargetGenerator::DetectCompilerFlags(
   }
   std::string sourceIncludesStr = this->LocalGenerator->GetIncludeFlags(
     sourceIncludesVec, this->GeneratorTarget, language, Config, false);
-  LogMessage(cmStrCat("sourceIncludes = ", sourceIncludesStr));
+  LogMessage(cmStrCat("sourceIncludes = "_s, sourceIncludesStr));
 
   std::string compileFlags =
     CompileFlagsByLangAndArch[std::make_pair(language, arch)];
@@ -191,7 +193,8 @@ std::string cmFastbuildNormalTargetGenerator::DetectCompilerFlags(
   if (fileSet) {
     auto options = fileSet->BelongsTo(this->GeneratorTarget)
       ? fileSet->GetCompileOptions(this->Config, language)
-      : fileSet->GetInterfaceCompileOptions(this->Config, language);
+      : fileSet->GetInterfaceCompileOptions(this->Config, language,
+                                            this->GeneratorTarget);
     if (!options.empty()) {
       this->LocalGenerator->AppendCompileOptions(compileFlags,
                                                  cm::remove_BT(options));
@@ -208,7 +211,7 @@ std::string cmFastbuildNormalTargetGenerator::DetectCompilerFlags(
     this->AppendFortranPreprocessFlags(compileFlags, srcFile);
   }
 
-  LogMessage(cmStrCat("compileFlags = ", compileFlags));
+  LogMessage(cmStrCat("compileFlags = "_s, compileFlags));
   return compileFlags;
 }
 
@@ -317,9 +320,12 @@ bool cmFastbuildNormalTargetGenerator::DetectBaseLinkerCommand(
   linkFlags += cmJoin({ rpath, frameworkPath, linkPath }, " ");
 
   cm::TargetType const targetType = this->GeneratorTarget->GetType();
-  // Add OS X version flags, if any.
+  std::string languageCompileFlags;
   if (targetType == cm::TargetType::SHARED_LIBRARY ||
       targetType == cm::TargetType::MODULE_LIBRARY) {
+    this->LocalCommonGenerator->AddLanguageFlagsForLinking(
+      languageCompileFlags, this->GeneratorTarget, linkLanguage, Config);
+    // Add OS X version flags, if any.
     this->AppendOSXVerFlag(linkFlags, linkLanguage, "COMPATIBILITY", true);
     this->AppendOSXVerFlag(linkFlags, linkLanguage, "CURRENT", false);
   }
@@ -342,9 +348,9 @@ bool cmFastbuildNormalTargetGenerator::DetectBaseLinkerCommand(
   vars.Manifests = manifests.c_str();
 
   std::string const stdLibString = this->Makefile->GetSafeDefinition(
-    cmStrCat("CMAKE_", linkLanguage, "_STANDARD_LIBRARIES"));
+    cmStrCat("CMAKE_"_s, linkLanguage, "_STANDARD_LIBRARIES"_s));
 
-  LogMessage(cmStrCat("Target type: ",
+  LogMessage(cmStrCat("Target type: "_s,
                       static_cast<int>(this->GeneratorTarget->GetType())));
   if (this->GeneratorTarget->GetType() == cm::TargetType::EXECUTABLE ||
       this->GeneratorTarget->GetType() == cm::TargetType::SHARED_LIBRARY ||
@@ -394,7 +400,7 @@ bool cmFastbuildNormalTargetGenerator::DetectBaseLinkerCommand(
     FASTBUILD_DOLLAR_TAG "CompileDefineFlags" FASTBUILD_DOLLAR_TAG;
   vars.Flags = targetFlags.c_str();
   vars.LinkFlags = linkFlags.c_str();
-  vars.LanguageCompileFlags = "";
+  vars.LanguageCompileFlags = languageCompileFlags.c_str();
   std::string const linker = this->GeneratorTarget->GetLinkerTool(Config);
   vars.Linker = linker.c_str();
   std::string const targetSupportPath = this->ConvertToFastbuildPath(
@@ -411,7 +417,7 @@ bool cmFastbuildNormalTargetGenerator::DetectBaseLinkerCommand(
     linkRule, vars);
 
   command = std::move(linkRule);
-  LogMessage(cmStrCat("Expanded link command: ", command));
+  LogMessage(cmStrCat("Expanded link command: "_s, command));
   return true;
 }
 
@@ -437,10 +443,10 @@ void cmFastbuildNormalTargetGenerator::ApplyLWYUToLinkerCommand(
     args += this->GetLocalGenerator()->EscapeForShell(*lwyuCheck);
 
     args = cmStrCat(
-      std::move(args), " --source=",
+      std::move(args), " --source="_s,
       this->ConvertToFastbuildPath(this->GetGeneratorTarget()->GetFullPath(
         Config, cmStateEnums::RuntimeBinaryArtifact,
-        /*realname=*/true)));
+        cmGeneratorTarget::NameType::Real)));
 
     LogMessage("LWUY args: " + args);
     linkerNode.LinkerStampExe = cmSystemTools::GetCMakeCommand();
@@ -475,17 +481,18 @@ std::string cmFastbuildNormalTargetGenerator::ComputeDefines(
           this->Config, &srcFile)) {
     auto fsDefines = fileSet->BelongsTo(this->GeneratorTarget)
       ? fileSet->GetCompileDefinitions(this->Config, language)
-      : fileSet->GetInterfaceCompileDefinitions(this->Config, language);
+      : fileSet->GetInterfaceCompileDefinitions(this->Config, language,
+                                                this->GeneratorTarget);
     if (!fsDefines.empty()) {
       this->LocalGenerator->AppendDefines(defines, fsDefines);
     }
   }
 
   std::string definesString = this->GetDefines(language, Config);
-  LogMessage(cmStrCat("TARGET DEFINES = ", definesString));
+  LogMessage(cmStrCat("TARGET DEFINES = "_s, definesString));
   this->GetLocalGenerator()->JoinDefines(defines, definesString, language);
 
-  LogMessage(cmStrCat("DEFINES = ", definesString));
+  LogMessage(cmStrCat("DEFINES = "_s, definesString));
   return definesString;
 }
 
@@ -540,7 +547,7 @@ void cmFastbuildNormalTargetGenerator::ComputePCH(
   // Tell the ObjectList how to use PCH.
   std::string const pchUseOption =
     this->GeneratorTarget->GetPchUseCompileOptions(Config, language);
-  LogMessage(cmStrCat("pchUseOption: ", pchUseOption));
+  LogMessage(cmStrCat("pchUseOption: "_s, pchUseOption));
 
   std::string origCompileOptions = node.CompilerOptions;
   for (auto const& opt :
@@ -557,8 +564,8 @@ void cmFastbuildNormalTargetGenerator::ComputePCH(
   // Short circuit if the PCH has already been created by another target.
   if (!this->GeneratorTarget->GetSafeProperty("PRECOMPILE_HEADERS_REUSE_FROM")
          .empty()) {
-    LogMessage(cmStrCat("PCH: ", node.PCHOutputFile,
-                        " already created by another target"));
+    LogMessage(cmStrCat("PCH: "_s, node.PCHOutputFile,
+                        " already created by another target"_s));
     return;
   }
 
@@ -567,7 +574,7 @@ void cmFastbuildNormalTargetGenerator::ComputePCH(
 
   std::string const pchCreateOptions =
     this->GeneratorTarget->GetPchCreateCompileOptions(Config, language);
-  LogMessage(cmStrCat("pchCreateOptions: ", pchCreateOptions));
+  LogMessage(cmStrCat("pchCreateOptions: "_s, pchCreateOptions));
   char const* sep = "";
   for (auto const& opt : cmList{
          genexInterpreter.Evaluate(pchCreateOptions, COMPILE_OPTIONS) }) {
@@ -578,8 +585,16 @@ void cmFastbuildNormalTargetGenerator::ComputePCH(
 
   // Reuse compiler options for PCH options.
   node.PCHOptions += origCompileOptions;
-  if (this->Makefile->GetSafeDefinition(
-        cmStrCat("CMAKE_", language, "_COMPILER_ID")) == "MSVC") {
+  // For the MSVC-like compiler families (MSVC and clang-cl), FASTBuild takes
+  // the object file of the PCH compile from its object output option, which
+  // must name %3: %2 is the PCH itself, which an object written there would
+  // overwrite.
+  auto const& compilers = this->GetGlobalGenerator()->Compilers;
+  auto const compilerIter =
+    compilers.find(FASTBUILD_COMPILER_PREFIX + language);
+  if (compilerIter != compilers.end() &&
+      (compilerIter->second.CompilerFamily == "msvc" ||
+       compilerIter->second.CompilerFamily == "clang-cl")) {
     cmSystemTools::ReplaceString(node.PCHOptions,
                                  FASTBUILD_2_INPUT_PLACEHOLDER,
                                  FASTBUILD_3_INPUT_PLACEHOLDER);
@@ -639,7 +654,7 @@ void cmFastbuildNormalTargetGenerator::GenerateModuleDefinitionInfo(
     execNode.Name = target.Name + "-def-files";
     execNode.ExecExecutable = cmSystemTools::GetCMakeCommand();
     execNode.ExecArguments =
-      cmStrCat("-E __create_def ", FASTBUILD_2_INPUT_PLACEHOLDER, ' ',
+      cmStrCat("-E __create_def "_s, FASTBUILD_2_INPUT_PLACEHOLDER, ' ',
                FASTBUILD_1_INPUT_PLACEHOLDER);
     std::string const obj_list_file = mdi->DefFile + ".objs";
 
@@ -772,7 +787,7 @@ cmFastbuildNormalTargetGenerator::GetCompileObjectCommand() const
 }
 std::string cmFastbuildNormalTargetGenerator::GetCudaCompileMode() const
 {
-  if (Languages.find("CUDA") == Languages.end()) {
+  if (!cm::contains(Languages, "CUDA")) {
     return {};
   }
   // TODO: unify it with makefile / ninja generators.
@@ -782,13 +797,13 @@ std::string cmFastbuildNormalTargetGenerator::GetCudaCompileMode() const
       this->Makefile->GetRequiredDefinition("_CMAKE_CUDA_RDC_FLAG");
     cudaCompileMode = cmStrCat(std::move(cudaCompileMode), rdcFlag, ' ');
   }
-  static std::array<cm::string_view, 4> const compileModes{
+  static constexpr std::array<cm::static_string_view, 4> compileModes{
     { "PTX"_s, "CUBIN"_s, "FATBIN"_s, "OPTIX"_s }
   };
   bool useNormalCompileMode = true;
   for (cm::string_view mode : compileModes) {
-    auto propName = cmStrCat("CUDA_", mode, "_COMPILATION");
-    auto defName = cmStrCat("_CMAKE_CUDA_", mode, "_FLAG");
+    auto propName = cmStrCat("CUDA_"_s, mode, "_COMPILATION"_s);
+    auto defName = cmStrCat("_CMAKE_CUDA_"_s, mode, "_FLAG"_s);
     if (this->GeneratorTarget->GetPropertyAsBool(propName)) {
       std::string const& flag = this->Makefile->GetRequiredDefinition(defName);
       cudaCompileMode = cmStrCat(std::move(cudaCompileMode), flag);
@@ -813,10 +828,10 @@ std::string cmFastbuildNormalTargetGenerator::GetLinkCommand() const
   if (res.empty() &&
       this->GeneratorTarget->GetType() == cm::TargetType::STATIC_LIBRARY) {
     linkCmdVar = linkCmdVar =
-      cmStrCat("CMAKE_", linkLanguage, "_ARCHIVE_CREATE");
+      cmStrCat("CMAKE_"_s, linkLanguage, "_ARCHIVE_CREATE"_s);
     res = this->Makefile->GetSafeDefinition(linkCmdVar);
   }
-  LogMessage("Link rule: " + cmStrCat(linkCmdVar, " = ", res));
+  LogMessage("Link rule: " + cmStrCat(linkCmdVar, " = "_s, res));
   return res;
 }
 
@@ -1104,7 +1119,7 @@ void cmFastbuildNormalTargetGenerator::AddStampExeIfApplicable(
   // the compilation.
   if (!fastbuildTarget.PostBuildExecNodes.Nodes.empty()) {
     std::string const AllPostBuildExecsScriptFile =
-      cmStrCat(this->Makefile->GetHomeOutputDirectory(), "/CMakeFiles/",
+      cmStrCat(this->Makefile->GetHomeOutputDirectory(), "/CMakeFiles/"_s,
                fastbuildTarget.Name,
                "-all-postbuild-commands" FASTBUILD_SCRIPT_FILE_EXTENSION);
 
@@ -1155,7 +1170,6 @@ void cmFastbuildNormalTargetGenerator::CollapseAllExecsIntoOneScriptfile(
     return;
   }
   LogMessage("Writing collapsed Execs to " + scriptFileName);
-  auto const shell = cmGlobalFastbuildGenerator::GetExternalShellExecutable();
   char const* suffix = "\n";
 #if !defined(_WIN32) && !defined(CMAKE_BOOTSTRAP)
   cmInstrumentation* instrumentation =
@@ -1177,6 +1191,8 @@ void cmFastbuildNormalTargetGenerator::CollapseAllExecsIntoOneScriptfile(
                  << cmSystemTools::ConvertToWindowsOutputPath(exec.ScriptFile)
                  << suffix;
 #else
+      std::string const shell =
+        cmGlobalFastbuildGenerator::GetExternalShellExecutable();
       scriptFile << cmSystemTools::ConvertToOutputPath(shell) << " "
                  << cmSystemTools::ConvertToOutputPath(exec.ScriptFile)
                  << suffix;
@@ -1205,7 +1221,7 @@ std::string cmFastbuildNormalTargetGenerator::ComputeCodeCheckOptions(
   std::vector<std::string> compilerLauncher;
   std::string staticCheckRule = this->GenerateCodeCheckRules(
     srcFile, compilerLauncher, "", Config, nullptr);
-  LogMessage(cmStrCat("CodeCheck: ", staticCheckRule));
+  LogMessage(cmStrCat("CodeCheck: "_s, staticCheckRule));
   return staticCheckRule;
 }
 
@@ -1259,8 +1275,8 @@ void cmFastbuildNormalTargetGenerator::ComputeCompilerAndOptions(
     outObjectList.Compiler = "." + compilerIter->first;
     outObjectList.CompilerOptions = compilerOptions;
   }
-  LogMessage(cmStrCat(".Compiler = ", outObjectList.Compiler));
-  LogMessage(cmStrCat(".CompilerOptions = ", outObjectList.CompilerOptions));
+  LogMessage(cmStrCat(".Compiler = "_s, outObjectList.Compiler));
+  LogMessage(cmStrCat(".CompilerOptions = "_s, outObjectList.CompilerOptions));
 }
 
 cmRulePlaceholderExpander::RuleVariables
@@ -1352,7 +1368,8 @@ std::string cmFastbuildNormalTargetGenerator::GetCompileOptions(
   std::string options;
   if (!cmSystemTools::SplitProgramFromArgs(rule, compilerExecutable,
                                            options)) {
-    cmSystemTools::Error(cmStrCat("Failed to split compiler options: ", rule));
+    cmSystemTools::Error(
+      cmStrCat("Failed to split compiler options: "_s, rule));
   }
   LogMessage("Expanded compile options = " + options);
   LogMessage("Compiler executable = " + compilerExecutable);
@@ -1376,7 +1393,7 @@ void cmFastbuildNormalTargetGenerator::GetDeviceLinkLinkerAndArgs(
   this->GeneratorTarget->GetLinkInformation(this->Config);
   cmGeneratorTarget::DeviceLinkSetter deviceLink(*this->GeneratorTarget);
   std::string linkCmd = this->GetMakefile()->GetSafeDefinition(
-    cmStrCat("CMAKE_", language, "_DEVICE_LINK_LIBRARY"));
+    cmStrCat("CMAKE_"_s, language, "_DEVICE_LINK_LIBRARY"_s));
   auto vars = ComputeRuleVariables();
   vars.Language = language.c_str();
   // Libraries2 tracks archive changes; the computed link line already contains
@@ -1429,7 +1446,7 @@ void cmFastbuildNormalTargetGenerator::GenerateDeviceLink(
     GetDeviceLinkLinkerAndArgs(language, linker, args);
 
     FastbuildLinkerNode deviceLinkNode;
-    deviceLinkNode.Name = cmStrCat(target.Name, "_device_link");
+    deviceLinkNode.Name = cmStrCat(target.Name, "_device_link"_s);
     deviceLinkNode.Type = FastbuildLinkerNode::SHARED_LIBRARY;
     deviceLinkNode.Linker = std::move(linker);
     deviceLinkNode.LinkerOptions = std::move(args);
@@ -1437,9 +1454,9 @@ void cmFastbuildNormalTargetGenerator::GenerateDeviceLink(
     deviceLinkNode.LinkerOutput = this->ConvertToFastbuildPath(cmStrCat(
       FASTBUILD_DOLLAR_TAG "TargetOutDi"
                            "r" FASTBUILD_DOLLAR_TAG "/cmake_device_link",
-      (args.empty() ? "" : "_" + arch),
+      (arch.empty() ? "" : "_" + arch),
       this->Makefile->GetSafeDefinition(
-        cmStrCat("CMAKE_", language, "_OUTPUT_EXTENSION"))));
+        cmStrCat("CMAKE_"_s, language, "_OUTPUT_EXTENSION"_s))));
 
     // Input
     for (auto const& objList : target.ObjectListNodes) {
@@ -1462,9 +1479,9 @@ void cmFastbuildNormalTargetGenerator::GenerateDeviceLink(
     }
     this->GetGlobalGenerator()->AddFileToClean(
       cmStrCat(this->GeneratorTarget->GetObjectDirectory(this->Config),
-               "cmake_device_link", (args.empty() ? "" : "_" + arch),
+               "cmake_device_link"_s, (arch.empty() ? "" : "_" + arch),
                this->Makefile->GetSafeDefinition(
-                 cmStrCat("CMAKE_", language, "_OUTPUT_EXTENSION"))));
+                 cmStrCat("CMAKE_"_s, language, "_OUTPUT_EXTENSION"_s))));
     target.DeviceLinkNodes.emplace_back(std::move(deviceLinkNode));
   }
   LogMessage("GenerateDeviceLink end");
@@ -1531,7 +1548,7 @@ void cmFastbuildNormalTargetGenerator::GenerateObjects(FastbuildTarget& target)
     }
 
     LogMessage(
-      cmStrCat("Source file: ", this->ConvertToFastbuildPath(pathToFile)));
+      cmStrCat("Source file: "_s, this->ConvertToFastbuildPath(pathToFile)));
     LogMessage("Language: " + language);
 
     std::string const staticCheckOptions = ComputeCodeCheckOptions(srcFile);
@@ -1599,13 +1616,24 @@ void cmFastbuildNormalTargetGenerator::GenerateObjects(FastbuildTarget& target)
       }
 
       objectListNode.CompilerOutputPath = objOutDirWithPossibleSubdir;
-      LogMessage(cmStrCat("Output path: ", objectListNode.CompilerOutputPath));
+      LogMessage(
+        cmStrCat("Output path: "_s, objectListNode.CompilerOutputPath));
 
       ComputeCompilerAndOptions(compileOptions, staticCheckOptions, language,
                                 objectListNode);
       ComputePCH(*source, objectListNode, createdPCH);
+      if (!objectListNode.PCHOutputFile.empty()) {
+        std::string const pdb =
+          this->GeneratorTarget->GetPchReuseCompilePDBPath(Config, language);
+        if (!pdb.empty()) {
+          this->EnsureParentDirectoryExists(pdb);
+          objectListNode.CompilerPDB = cmSystemTools::ConvertToOutputPath(
+            this->ConvertToFastbuildPath(pdb));
+        }
+      }
 
-      objectListNode.Name = cmStrCat(this->GetName(), '_', language, "_Objs");
+      objectListNode.Name =
+        cmStrCat(this->GetName(), '_', language, "_Objs"_s);
       // TODO: Ask cmake the output objects and group by extension instead
       // of doing this
       if (language == "RC") {
@@ -1620,7 +1648,7 @@ void cmFastbuildNormalTargetGenerator::GenerateObjects(FastbuildTarget& target)
 
         objectListNode.CompilerOutputExtension +=
           this->GetMakefile()->GetSafeDefinition(
-            cmStrCat("CMAKE_", language, "_OUTPUT_EXTENSION"));
+            cmStrCat("CMAKE_"_s, language, "_OUTPUT_EXTENSION"_s));
         // Tested in "CudaOnly.ExportPTX" test.
         if (customExt) {
           objectListNode.CompilerOutputExtension += customExt;
@@ -1634,7 +1662,7 @@ void cmFastbuildNormalTargetGenerator::GenerateObjects(FastbuildTarget& target)
   for (auto& val : nodesPermutations) {
     auto& objectListNode = val.second;
     objectListNode.Name = cmStrCat(objectListNode.Name, '_', ++groupNameCount);
-    LogMessage(cmStrCat("ObjectList name: ", objectListNode.Name));
+    LogMessage(cmStrCat("ObjectList name: "_s, objectListNode.Name));
   }
   std::vector<FastbuildObjectListNode>& objects = target.ObjectListNodes;
   objects.reserve(nodesPermutations.size());
@@ -1664,7 +1692,7 @@ FastbuildUnityNode cmFastbuildNormalTargetGenerator::GetOneUnity(
     std::string pathToFile = std::move(*iter);
     iter = files.erase(iter);
     // This source must be excluded from the generated unity file.
-    if (excludedFiles.find(pathToFile) != excludedFiles.end()) {
+    if (cm::contains(excludedFiles, pathToFile)) {
       result.UnityInputFiles.emplace_back(pathToFile);
       result.UnityInputExcludedFiles.emplace_back(std::move(pathToFile));
     } else {
@@ -1724,29 +1752,30 @@ cmFastbuildNormalTargetGenerator::GenerateUnity(
     // Process groups.
     auto groupedNode = GenerateGroupedUnityNode(
       obj.CompilerInputFiles, sourcesWithGroups, unityGroupNumber);
+    std::string singleGroupedSource;
     // We have at least 2 sources in the group.
     if (groupedNode.UnityInputFiles.size() > 1) {
       groupedNode.UnityOutputPath = obj.CompilerOutputPath;
       obj.CompilerInputUnity.emplace_back(groupedNode.Name);
       groupedNode.UnityOutputPattern = cmStrCat(groupedNode.Name, ext);
       result.emplace_back(std::move(groupedNode));
+    } else if (groupedNode.UnityInputFiles.size() == 1) {
+      singleGroupedSource = std::move(groupedNode.UnityInputFiles[0]);
     }
     // General unity batching of the remaining (non-grouped) sources.
     while (!obj.CompilerInputFiles.empty()) {
       FastbuildUnityNode node =
         GetOneUnity(excludedSources, obj.CompilerInputFiles, unitySize);
-      node.Name = cmStrCat(this->GetName(), "_Unity_", ++unityNumber);
+      node.Name = cmStrCat(this->GetName(), "_Unity_"_s, ++unityNumber);
       node.UnityOutputPath = obj.CompilerOutputPath;
       node.UnityOutputPattern = cmStrCat(node.Name, ext);
 
       // Unity group of size 1 doesn't make sense - just exclude the source.
-      if (groupedNode.UnityInputFiles.size() == 1) {
-        node.UnityInputExcludedFiles.emplace_back(
-          groupedNode.UnityInputFiles[0]);
-        node.UnityInputFiles.emplace_back(
-          std::move(groupedNode.UnityInputFiles[0]));
+      if (!singleGroupedSource.empty()) {
+        node.UnityInputExcludedFiles.emplace_back(singleGroupedSource);
+        node.UnityInputFiles.emplace_back(std::move(singleGroupedSource));
         // Clear so we don't enter here on the next iteration.
-        groupedNode.UnityInputFiles.clear();
+        singleGroupedSource.clear();
       }
 
       // We've got only 1 file left. No need to create a Unity node for it,
@@ -1782,7 +1811,7 @@ FastbuildUnityNode cmFastbuildNormalTargetGenerator::GenerateGroupedUnityNode(
         continue;
       }
       node.Name =
-        cmStrCat(this->GetName(), "_Unity_Group_", group, '_', ++groupId);
+        cmStrCat(this->GetName(), "_Unity_Group_"_s, group, '_', ++groupId);
       node.UnityInputFiles.emplace_back(source);
 
       // Remove from the general batching.
@@ -1840,7 +1869,7 @@ void cmFastbuildNormalTargetGenerator::AppendExternalObject(
     else if (target) {
       if (!linkedDeps.emplace(objLibName + FASTBUILD_OBJECTS_ALIAS_POSTFIX)
              .second) {
-        LogMessage(cmStrCat("Object Target: ", objLibName,
+        LogMessage(cmStrCat("Object Target: "_s, objLibName,
                             FASTBUILD_OBJECTS_ALIAS_POSTFIX
                             " already linked"));
         continue;
@@ -1877,8 +1906,9 @@ std::string cmFastbuildNormalTargetGenerator::GetImportedLoc(
     ? cmStateEnums::ImportLibraryArtifact
     : cmStateEnums::RuntimeBinaryArtifact;
 
-  std::string importedLoc = this->ConvertToFastbuildPath(
-    item.Target->GetFullPath(Config, artifact, true));
+  std::string importedLoc =
+    this->ConvertToFastbuildPath(item.Target->GetFullPath(
+      Config, artifact, cmGeneratorTarget::NameType::Real));
   LogMessage("ImportedGetLocation: " + importedLoc);
   return importedLoc;
 }
@@ -1907,8 +1937,8 @@ void cmFastbuildNormalTargetGenerator::AppendTargetDep(
       // Tested in "RunCMake.Framework - ImportedFrameworkConsumption".
       std::string const decorated =
         item.GetFormattedItem(item.Value.Value).Value;
-      LogMessage(
-        cmStrCat("Adding framework dep <", decorated, "> to command line"));
+      LogMessage(cmStrCat("Adding framework dep <"_s, decorated,
+                          "> to command line"_s));
       linkerNode.LinkerOptions += (" " + decorated);
       return;
     }
@@ -1930,8 +1960,8 @@ void cmFastbuildNormalTargetGenerator::AppendTargetDep(
     // Skip exported objects.
     // Tested in "ExportImport" test.
     if (depType == cm::TargetType::OBJECT_LIBRARY) {
-      LogMessage(cmStrCat("target : ", item.Target->GetName(),
-                          " already linked... Skipping"));
+      LogMessage(cmStrCat("target : "_s, item.Target->GetName(),
+                          " already linked... Skipping"_s));
       return;
     }
     if (UsingCommandLine || feature != "DEFAULT") {
@@ -1950,8 +1980,8 @@ void cmFastbuildNormalTargetGenerator::AppendTargetDep(
       // be re-built if the shared lib has changed.
       // Tested in "BuildDepends" test.
       LogMessage(
-        cmStrCat("LINK_DEPENDS_NO_SHARED is set on the target, adding dep",
-                 item.Value.Value, " as is"));
+        cmStrCat("LINK_DEPENDS_NO_SHARED is set on the target, adding dep"_s,
+                 item.Value.Value, " as is"_s));
       linkerNode.LinkerOptions +=
         (" " + cmGlobalFastbuildGenerator::QuoteIfHasSpaces(item.Value.Value));
       return;
@@ -1989,7 +2019,7 @@ void cmFastbuildNormalTargetGenerator::AppendTargetDep(
     // inject any properties in between). Tested in
     // "RunCMake.target_link_libraries-LINK_LIBRARY" test.
     if (isFeature) {
-      LogMessage(cmStrCat("AppendTargetDep: ", dep, " as prebuild"));
+      LogMessage(cmStrCat("AppendTargetDep: "_s, dep, " as prebuild"_s));
       linkerNode.PreBuildDependencies.emplace(dep);
       return;
     }
@@ -2030,7 +2060,7 @@ void cmFastbuildNormalTargetGenerator::AppendPrebuildDeps(
       linkerNode.PreBuildDependencies.insert(std::move(fastbuildTargetName));
     } else {
       if (!cmIsNOTFOUND(linkDep)) {
-        LogMessage(cmStrCat("Adding dep ", linkDep, " for sorting"));
+        LogMessage(cmStrCat("Adding dep "_s, linkDep, " for sorting"_s));
         linkerNode.PreBuildDependencies.insert(linkDep);
       }
     }
@@ -2079,7 +2109,7 @@ void cmFastbuildNormalTargetGenerator::AppendCommandLineDep(
   formatted = this->ConvertToFastbuildPath(formatted);
 
   LogMessage(
-    cmStrCat("Unknown link dep: ", formatted, ", adding to command line"));
+    cmStrCat("Unknown link dep: "_s, formatted, ", adding to command line"_s));
 
   // Only add real artifacts to .Libraries2, otherwise Fastbuild will always
   // consider the target out-of-date (since its input doesn't exist).
@@ -2105,7 +2135,7 @@ void cmFastbuildNormalTargetGenerator::AppendToLibraries2IfApplicable(
   // target out-of-date (since it never exists).
   if (this->GeneratorTarget->IsApple() &&
       cmSystemTools::StringStartsWith(dep, "-framework")) {
-    LogMessage(cmStrCat("Not adding framework: ", dep, " to .Libraries2"));
+    LogMessage(cmStrCat("Not adding framework: "_s, dep, " to .Libraries2"_s));
     return;
   }
 
@@ -2115,13 +2145,13 @@ void cmFastbuildNormalTargetGenerator::AppendToLibraries2IfApplicable(
   if (this->GeneratorTarget->IsApple() && target &&
       !target->LinkerNode.empty() &&
       target->LinkerNode[0].Type == FastbuildLinkerNode::EXECUTABLE) {
-    LogMessage(cmStrCat("Not adding DLL/Executable(", linkerNode.Name,
-                        " to .Libraries2"));
+    LogMessage(cmStrCat("Not adding DLL/Executable("_s, linkerNode.Name,
+                        " to .Libraries2"_s));
     return;
   }
 
   // Adding to .Libraries2 for tracking.
-  LogMessage(cmStrCat("Adding ", dep, " .Libraries2"));
+  LogMessage(cmStrCat("Adding "_s, dep, " .Libraries2"_s));
   linkerNode.Libraries2.emplace_back(std::move(dep));
 }
 
@@ -2145,8 +2175,8 @@ void cmFastbuildNormalTargetGenerator::AppendLINK_DEPENDS(
 void cmFastbuildNormalTargetGenerator::AppendLinkDep(
   FastbuildLinkerNode& linkerNode, std::string dep) const
 {
-  LogMessage(cmStrCat("AppendLinkDep: ", dep,
-                      " to .LibrarianAdditionalInputs/.Libraries"));
+  LogMessage(cmStrCat("AppendLinkDep: "_s, dep,
+                      " to .LibrarianAdditionalInputs/.Libraries"_s));
   linkerNode.LibrarianAdditionalInputs.emplace_back(std::move(dep));
 }
 
@@ -2212,7 +2242,7 @@ void cmFastbuildNormalTargetGenerator::AppendLinkDeps(
   // target_link_libraries.
   cmComputeLinkInformation::ItemVector const items = linkInfo->GetItems();
 
-  LogMessage(cmStrCat("Link items size: ", items.size()));
+  LogMessage(cmStrCat("Link items size: "_s, items.size()));
   for (cmComputeLinkInformation::Item const& item : items) {
     std::string const feature = item.GetFeatureName();
     LogMessage("GetFeatureName: " + feature);
@@ -2240,17 +2270,17 @@ void cmFastbuildNormalTargetGenerator::AppendLinkDeps(
         // Add direct path to the object for imported target
         // since such targets are not defined in fbuild.bff file.
         if (importedTarget) {
-          LogMessage(
-            cmStrCat("Adding ", formatted, " to LibrarianAdditionalInputs"));
+          LogMessage(cmStrCat("Adding "_s, formatted,
+                              " to LibrarianAdditionalInputs"_s));
           linkerNode.LibrarianAdditionalInputs.emplace_back(formatted);
         } else {
           LogMessage(
-            cmStrCat("Adding ", dep, " to LibrarianAdditionalInputs"));
+            cmStrCat("Adding "_s, dep, " to LibrarianAdditionalInputs"_s));
           linkerNode.LibrarianAdditionalInputs.emplace_back(std::move(dep));
         }
       }
     } else if (linkerNode.Type == FastbuildLinkerNode::STATIC_LIBRARY) {
-      LogMessage(cmStrCat("Skipping linking to STATIC_LIBRARY (",
+      LogMessage(cmStrCat("Skipping linking to STATIC_LIBRARY ("_s,
                           linkerNode.Name, ')'));
       continue;
     }
@@ -2289,7 +2319,7 @@ void cmFastbuildNormalTargetGenerator::AddLipoCommand(FastbuildTarget& target)
     exec.ExecInput.emplace_back(ArchSpecificTarget.LinkerOutput);
   }
   exec.ExecArguments =
-    cmStrCat(std::move(exec.ExecArguments), "-create -output ",
+    cmStrCat(std::move(exec.ExecArguments), "-create -output "_s,
              target.RealOutput, ' ', cmJoin(exec.ExecInput, " "));
   target.PostBuildExecNodes.Alias.PreBuildDependencies.emplace(
     exec.ExecOutput);
@@ -2356,12 +2386,10 @@ void cmFastbuildNormalTargetGenerator::GenerateLink(
       ConvertToFastbuildPath(GeneratorTarget->GetFullPath(Config));
     std::string targetOutputReal = ConvertToFastbuildPath(
       GeneratorTarget->GetFullPath(Config, cmStateEnums::RuntimeBinaryArtifact,
-                                   /*realname=*/true));
+                                   cmGeneratorTarget::NameType::Real));
     LogMessage("targetOutput: " + targetOutput);
     LogMessage("targetOutputReal: " + targetOutputReal);
 
-    std::string const output =
-      cmSystemTools::GetFilenameName(targetNames.Output);
     std::string const outputReal =
       cmSystemTools::GetFilenameName(targetNames.Real);
     // Generate "Copy" nodes for copying Framework / Bundle resources.
@@ -2461,7 +2489,7 @@ cmFastbuildNormalTargetGenerator::GetSymlinkExecs() const
     ConvertToFastbuildPath(GeneratorTarget->GetFullPath(Config));
   std::string const targetOutputReal = ConvertToFastbuildPath(
     GeneratorTarget->GetFullPath(Config, cmStateEnums::RuntimeBinaryArtifact,
-                                 /*realname=*/true));
+                                 cmGeneratorTarget::NameType::Real));
   LogMessage("targetOutput: " + targetOutput);
 
   LogMessage("targetOutputReal: " + targetOutputReal);
@@ -2473,20 +2501,26 @@ cmFastbuildNormalTargetGenerator::GetSymlinkExecs() const
       if (from.empty() || to.empty() || from == to) {
         return;
       }
-      LogMessage(cmStrCat("Symlinking ", from, " -> ", to));
+      LogMessage(cmStrCat("Symlinking "_s, from, " -> "_s, to));
       FastbuildExecNode postBuildExecNode;
       postBuildExecNode.Name = "cmake_symlink_" + to;
       postBuildExecNode.ExecOutput =
         cmJoin({ GeneratorTarget->GetDirectory(Config), to }, "/");
       postBuildExecNode.ExecExecutable = cmSystemTools::GetCMakeCommand();
       postBuildExecNode.ExecArguments = cmStrCat(
-        "-E cmake_symlink_executable ",
+        "-E cmake_symlink_executable "_s,
         cmGlobalFastbuildGenerator::QuoteIfHasSpaces(from), ' ',
         cmGlobalFastbuildGenerator::QuoteIfHasSpaces(
           this->ConvertToFastbuildPath(postBuildExecNode.ExecOutput)));
       res.emplace_back(std::move(postBuildExecNode));
     };
-    generateSymlinkCommand(targetNames.Real, targetNames.Output);
+    // name -> soname -> realname
+    std::string const& outputLinkTarget =
+      (targetNames.SharedObject.empty() ||
+       targetNames.SharedObject == targetNames.Output)
+      ? targetNames.Real
+      : targetNames.SharedObject;
+    generateSymlinkCommand(outputLinkTarget, targetNames.Output);
     generateSymlinkCommand(targetNames.Real, targetNames.SharedObject);
     generateSymlinkCommand(targetNames.ImportReal, targetNames.ImportOutput);
   }

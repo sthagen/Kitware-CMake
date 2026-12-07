@@ -1,6 +1,8 @@
 
 #include "FirstConfigure.h"
 
+#include <cmext/string_view>
+
 #include <QComboBox>
 #include <QRadioButton>
 #include <QSettings>
@@ -9,7 +11,6 @@
 #include "cmStringAlgorithms.h"
 
 #include "Compilers.h"
-#include "QCMakeSizeType.h"
 
 StartCompilerSetup::StartCompilerSetup(QString defaultGeneratorPlatform,
                                        QString defaultGeneratorToolset,
@@ -56,10 +57,8 @@ StartCompilerSetup::StartCompilerSetup(QString defaultGeneratorPlatform,
                    &StartCompilerSetup::onSelectionChanged);
   QObject::connect(this->CompilerSetupOptions[3], &QRadioButton::toggled, this,
                    &StartCompilerSetup::onSelectionChanged);
-  QObject::connect(
-    this->GeneratorOptions,
-    static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
-    this, &StartCompilerSetup::onGeneratorChanged);
+  QObject::connect(this->GeneratorOptions, &QComboBox::currentIndexChanged,
+                   this, &StartCompilerSetup::onGeneratorChanged);
 }
 
 QFrame* StartCompilerSetup::CreateToolsetWidgets()
@@ -162,7 +161,7 @@ void StartCompilerSetup::setCompilerOption(CompilerOption option)
     case CompilerOption::DefaultPreset:
       this->CompilerSetupOptions[0]->setText(
         tr("Use default preset compilers"));
-      CM_FALLTHROUGH;
+      [[fallthrough]];
     case CompilerOption::DefaultNative:
       index = 0;
       break;
@@ -217,7 +216,7 @@ bool StartCompilerSetup::crossCompilerSetup() const
 void StartCompilerSetup::onSelectionChanged(bool on)
 {
   if (on) {
-    emit selectionChanged();
+    Q_EMIT selectionChanged();
   }
 }
 
@@ -230,7 +229,7 @@ void StartCompilerSetup::onGeneratorChanged(int index)
 
     // Change the label title to include the default platform
     std::string label =
-      cmStrCat("Optional platform for generator(if empty, generator uses: ",
+      cmStrCat("Optional platform for generator(if empty, generator uses: "_s,
                this->GeneratorDefaultPlatform[name].toStdString(), ')');
     this->PlatformLabel->setText(tr(label.c_str()));
 
@@ -247,8 +246,7 @@ void StartCompilerSetup::onGeneratorChanged(int index)
 
     // Default to generator platform from environment
     if (!DefaultGeneratorPlatform.isEmpty()) {
-      cm_qsizetype platform_index =
-        platforms.indexOf(DefaultGeneratorPlatform);
+      qsizetype platform_index = platforms.indexOf(DefaultGeneratorPlatform);
       if (platform_index != -1) {
         // The index is off-by-one due to the first empty item added above.
         this->PlatformOptions->setCurrentIndex(

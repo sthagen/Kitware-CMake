@@ -8,15 +8,16 @@
 #include <array>
 #include <initializer_list>
 #include <map>
+#include <memory>
 #include <ostream>
 #include <set>
 #include <string>
 #include <utility>
 #include <vector>
 
-#include <cm/memory>
 #include <cm/optional>
 #include <cm/string_view>
+#include <cmext/algorithm>
 #include <cmext/string_view>
 
 #include "cmFileSetMetadata.h"
@@ -88,7 +89,7 @@ bool cmGeneratorTarget::AddHeaderSetVerification()
 
     std::set<cmGeneratorFileSet const*> fileSets;
     for (auto const& fileSet : fileSetEntries) {
-      if (all || verifySet.count(fileSet->GetName())) {
+      if (all || cm::contains(verifySet, fileSet->GetName())) {
         verifySet.erase(fileSet->GetName());
         if (fileSet->GetProperty("SKIP_LINTING").IsOn()) {
           continue;
@@ -117,11 +118,11 @@ bool cmGeneratorTarget::AddHeaderSetVerification()
     if (!verifySet.empty()) {
       this->Makefile->IssueMessage(
         MessageType::FATAL_ERROR,
-        cmStrCat("Property ", headerSetsProperty, " of target \"",
+        cmStrCat("Property "_s, headerSetsProperty, " of target \""_s,
                  this->GetName(),
                  "\" contained the following header sets that are nonexistent "
-                 "or not ",
-                 isInterface ? "INTERFACE" : "PRIVATE", ":\n  ",
+                 "or not "_s,
+                 isInterface ? "INTERFACE" : "PRIVATE", ":\n  "_s,
                  cmJoin(verifySet, "\n  ")));
       return false;
     }
@@ -176,8 +177,8 @@ bool cmGeneratorTarget::AddHeaderSetVerification()
             std::string filename = *filenameOpt;
 
             if (fileCgesContextSensitive) {
-              filename = cmStrCat("$<$<CONFIG:", config,
-                                  ">:", std::move(filename), '>');
+              filename = cmStrCat("$<$<CONFIG:"_s, config, ">:"_s,
+                                  std::move(filename), '>');
             }
             stubSources.emplace_back(std::move(filename));
           }
@@ -297,7 +298,7 @@ bool cmGeneratorTarget::AddHeaderSetVerification()
     allVerifyTarget->AddUtility(verifyTargetName, false);
 
     this->LocalGenerator->AddGeneratorTarget(
-      cm::make_unique<cmGeneratorTarget>(verifyTarget, this->LocalGenerator));
+      std::make_unique<cmGeneratorTarget>(verifyTarget, this->LocalGenerator));
   }
   return true;
 }
@@ -331,12 +332,12 @@ cm::optional<std::string> cmGeneratorTarget::ResolveHeaderLanguage(
   cmSourceFile& source,
   cm::optional<cm::optional<std::string>>& defaultLanguage) const
 {
-  static std::array<cm::string_view, 5> const supportedLangs{ {
-    "C",
-    "CXX",
-    "OBJC",
-    "OBJCXX",
-    "SYCL",
+  static constexpr std::array<cm::static_string_view, 5> supportedLangs{ {
+    "C"_s,
+    "CXX"_s,
+    "OBJC"_s,
+    "OBJCXX"_s,
+    "SYCL"_s,
   } };
   auto isSupported = [](cm::string_view lang) -> bool {
     return std::find(supportedLangs.begin(), supportedLangs.end(), lang) !=
@@ -379,16 +380,17 @@ cm::optional<std::string> cmGeneratorTarget::ResolveHeaderLanguage(
     }
 
     cm::optional<std::string> resolved;
-    if (langs.count("OBJCXX") ||
-        ((langs.count("CXX") || langs.count("SYCL")) && langs.count("OBJC"))) {
+    if (cm::contains(langs, "OBJCXX") ||
+        ((cm::contains(langs, "CXX") || cm::contains(langs, "SYCL")) &&
+         cm::contains(langs, "OBJC"))) {
       resolved = "OBJCXX"; // promote
-    } else if (langs.count("SYCL")) {
+    } else if (cm::contains(langs, "SYCL")) {
       resolved = "SYCL";
-    } else if (langs.count("CXX")) {
+    } else if (cm::contains(langs, "CXX")) {
       resolved = "CXX";
-    } else if (langs.count("OBJC")) {
+    } else if (cm::contains(langs, "OBJC")) {
       resolved = "OBJC";
-    } else if (langs.count("C")) {
+    } else if (cm::contains(langs, "C")) {
       resolved = "C";
     }
     defaultLanguage = resolved;

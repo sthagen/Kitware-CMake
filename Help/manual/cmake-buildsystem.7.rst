@@ -37,6 +37,50 @@ is defined as an executable formed by compiling and linking ``zipapp.cpp``.
 When linking the ``zipapp`` executable, the ``archive`` static library is
 linked in.
 
+.. _`Target Names`:
+
+Target Names
+------------
+
+Targets are addressed by name throughout the buildsystem.  A target name
+must be non-empty and contain only ASCII letters, digits, ``_``, ``.``, ``+``,
+and ``-``.  As a special case, ``ALIAS`` and :prop_tgt:`IMPORTED`
+targets may also contain ``:``.  By convention, a double colon (``::``) is used
+as a namespace separator, such as ``Upstream::lib1``, to distinguish
+``ALIAS`` and ``IMPORTED`` targets from targets of other types, and to reduce
+the likelihood of naming collisions.  See the :manual:`cmake-packages(7)`
+manual for more details.
+
+Target names must be globally unique.  Non-``GLOBAL`` :prop_tgt:`IMPORTED`
+targets are visible only in the directory that defines them and their
+subdirectories.
+
+CMake reserves some names for special targets created by the build tools and
+project-wide convenience targets.
+
+* The names ``all``, ``ALL_BUILD``, ``help``, ``install``, ``INSTALL``,
+  ``preinstall``, ``clean``, ``edit_cache``, ``rebuild_cache``, and
+  ``ZERO_CHECK`` are always reserved.
+* Some modules reserve additional names: e.g., ``test`` when :module:`CTest`
+  is enabled, and ``package`` when :module:`CPack` is enabled.
+  The :module:`CTest` module also reserves the names of its
+  :ref:`dashboard targets <CTest Dashboard Targets>`, such as
+  ``Experimental`` and ``NightlyTest``.
+* Generators may also create their own convenience targets, such as
+  ``install/parallel`` with the :ref:`Ninja Generators`.  See the
+  :manual:`cmake-generators(7)` manual for the target names documented by
+  each generator.
+
+Some convenience targets derive their names from other names in the project:
+
+* The ``test_prep/<name>`` targets use test names, which have their own
+  representability rules beyond those above.  The :ref:`Makefile Generators` do
+  not allow ``:``.  See also :ref:`Test Preparation Targets`.
+* The ``install_prep/<component>`` targets use install component names.
+  A component name may contain the characters allowed in target names above,
+  plus ``:`` and ``/``.  The :ref:`Makefile Generators` do not allow ``:``.
+  See also :ref:`Install Preparation Targets`.
+
 .. _`Executables`:
 
 Executables
@@ -239,7 +283,7 @@ See :ref:`Linking Object Libraries`.
 Object libraries may not be used as the ``TARGET`` in a use of the
 :command:`add_custom_command(TARGET)` command signature.  However,
 the list of objects can be used by :command:`add_custom_command(OUTPUT)`
-or :command:`file(GENERATE)` by using ``$<TARGET_OBJECTS:objlib>``.
+or :command:`file(GENERATE)` by using :genex:`$<TARGET_OBJECTS:objlib>`.
 
 Build Specification and Usage Requirements
 ==========================================
@@ -1737,3 +1781,191 @@ target properties with a limited set of names:
 * .. versionadded:: 3.11
     Properties named with a leading underscore (``_``)
     or lowercase ASCII character.
+
+Preparation Targets
+===================
+
+The :ref:`Ninja Generators`, :ref:`Makefile Generators`, and
+:generator:`FASTBuild` generator provide convenience targets that build only
+the prerequisites of a later step, such as running tests or installing.
+
+.. _`Test Preparation Targets`:
+
+Test Preparation Targets
+------------------------
+
+.. versionadded:: 4.4
+
+The generators which support preparation targets provide convenience build
+targets that build the known prerequisites of tests before running the tests,
+unless :variable:`CMAKE_SKIP_TEST_PREP_TARGETS` is enabled:
+
+``test_prep/all``
+  Prepare to run all tests.
+
+``test_prep/<name>``
+  Prepare to run the test ``<name>``.  If multiple tests in different
+  directories share the same name, their dependencies are merged into a single
+  ``test_prep/<name>`` target.
+
+Building a test preparation target ensures that the test executable is
+up-to-date before the test runs.
+
+A test preparation target is generated only when its name can be represented
+safely by the native build tool, as described under :ref:`Target Names`.
+CMake warns about a test that has build dependencies but whose name cannot be
+represented.
+
+CMake infers dependencies associated with tests from the test executable, as
+well as any targets referenced by the test command via generator expressions.
+The ``BUILD_DEPENDS`` option of the :command:`add_test` command can be used to
+add explicit build dependencies.
+
+How file dependencies are prepared depends on how the file is produced.  See
+:ref:`Preparation Target File Dependencies`.
+
+.. versionadded:: 4.5
+
+  Modules may also extend ``test_prep/all`` with directory-scoped dependencies
+  via the :prop_dir:`CMAKE_TEST_BUILD_DEPENDS` directory property.
+
+.. versionchanged:: 4.5
+
+  Test preparation targets are enabled by default.  :generator:`FASTBuild` and
+  the :ref:`Makefile Generators` gained support for test preparation targets.
+  Previously, test preparation targets were only enabled if the
+  :variable:`CMAKE_TEST_BUILD_DEPENDS` variable was enabled.
+
+.. _`Install Preparation Targets`:
+
+Install Preparation Targets
+---------------------------
+
+.. versionadded:: 4.5
+
+If the project has install rules, the generators which support preparation
+targets provide convenience build targets that build the known prerequisites
+of an installation before running the installation, unless
+:variable:`CMAKE_SKIP_INSTALL_PREP_TARGETS` or
+:variable:`CMAKE_SKIP_INSTALL_RULES` is enabled:
+
+``install_prep/all``
+  Prepare for an installation that does not select a component, such as
+  :option:`cmake --install \<build-dir\> <cmake --install>` without
+  :cmake-install-option:`--component`.  This includes rules of every component,
+  but omits :command:`install` rules using the ``EXCLUDE_FROM_ALL`` option.
+
+``install_prep/<component>``
+  Prepare to install ``<component>``.  Rules for that component are included
+  even when they use the ``EXCLUDE_FROM_ALL`` option.
+
+Building ``install_prep/all`` does not necessarily prepare the installation
+of a particular component, because installing a component also runs that
+component's ``EXCLUDE_FROM_ALL`` rules.  Build the matching
+``install_prep/<component>`` target before installing a specific component.
+
+For example:
+
+.. code-block:: console
+
+  cmake --build <build-dir> --config Release --target install_prep/Runtime
+  cmake --install <build-dir> --config Release --component Runtime
+
+Only install rules active for the selected configuration contribute build
+dependencies.  For multi-config generators, the same configuration should
+be used for the preparation and installation steps.
+
+A component preparation target is generated only when its name can be
+represented safely by the native build tool, as described under
+:ref:`Target Names`.  CMake warns about a component that has build
+dependencies but whose name cannot be represented.
+
+.. note::
+  A component named ``all`` does not get its own target because its name would
+  conflict with ``install_prep/all``.  Its rules contribute to
+  ``install_prep/all`` only when they do not use the ``EXCLUDE_FROM_ALL``
+  option.
+
+CMake infers dependencies associated with installed target artifacts,
+imported runtime artifacts, runtime dependency sets, C++ module BMIs, and
+C++ module export metadata.  Preparing BMIs or module export metadata builds
+the targets that produce them.
+
+Installing files with the ``FILES`` or ``PROGRAMS`` signatures of the
+:command:`install` command, or a target's file sets or its
+:prop_tgt:`PUBLIC_HEADER`, :prop_tgt:`PRIVATE_HEADER`, or :prop_tgt:`RESOURCE`
+files, implies build dependencies only for files that the build produces,
+i.e., target output artifacts, and outputs and byproducts of custom commands
+and custom targets.  How such a file is prepared depends on how it is produced.
+See :ref:`Preparation Target File Dependencies`.
+
+.. _`Preparation Target File Dependencies`:
+
+Preparation Target File Dependencies
+------------------------------------
+
+The manner in which a file dependency of a test or install preparation target
+is prepared depends on how it is produced:
+
+* A target's output artifact, such as one named by :genex:`TARGET_FILE`, is
+  prepared by building that target.
+
+* A file that is the output of a custom command attached to exactly one
+  target is prepared by running that custom command.  The
+  :ref:`Makefile Generators` cannot depend on individual files, so they build
+  the target owning the custom command instead.
+
+  The target which installs the file (or the file set to which the file
+  belongs), if any, is not built by installation preparation targets.
+
+* Any other generated file, such as a byproduct or the output of a custom
+  command attached to more than one target, is prepared by depending on the
+  file itself, which runs whatever produces it.  The
+  :ref:`Makefile Generators` and :generator:`FASTBuild` cannot do so, so they
+  warn.
+
+  For install preparation targets, if a target installs the file (or the file
+  set to which the file belongs), the preparation target will build that target
+  instead, which must therefore depend on the producer, e.g., through
+  :command:`add_dependencies`.  Otherwise, the preparation target does not
+  prepare the file.
+
+For example:
+
+.. code-block:: cmake
+
+  # Preparation which depends on `generated.h` runs only the custom command,
+  # not the library build.
+  add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated.h"
+    COMMAND ...)
+  add_library(A a.c "${CMAKE_CURRENT_BINARY_DIR}/generated.h")
+  set_property(TARGET A PROPERTY PUBLIC_HEADER
+    "${CMAKE_CURRENT_BINARY_DIR}/generated.h")
+
+  # Preparation which depends on `byproduct.h` runs `gen`, or with some
+  # generators builds `B` instead, so `B` must depend on the producer of its
+  # byproduct.
+  add_custom_target(gen COMMAND ...
+    BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/byproduct.h")
+  add_library(B b.c)
+  add_dependencies(B gen)
+
+  # The preparation target for an install which installs `B` will implicitly
+  # depend on `byproduct.h` when it appears in an associated file set.
+  set_property(TARGET B PROPERTY PUBLIC_HEADER
+    "${CMAKE_CURRENT_BINARY_DIR}/byproduct.h")
+
+  # A test depending on `byproduct.h` needs to express that dependency
+  # explicitly using `BUILD_DEPENDS`.
+  add_test(test_B COMMAND test_B BUILD_DEPENDS
+    "${CMAKE_CURRENT_BINARY_DIR}/byproduct.h")
+
+The ``BUILD_DEPENDS`` option of the ``FILES``, ``PROGRAMS``, ``DIRECTORY``,
+``SCRIPT``, and ``CODE`` signatures of the :command:`install` command can
+be used to specify targets or files that CMake cannot infer.  ``DIRECTORY``,
+``SCRIPT``, and ``CODE`` rules do not imply build dependencies without
+``BUILD_DEPENDS``.  The deprecated :command:`install_targets` command does not
+contribute dependencies.
+
+Install rules below a directory added with :prop_dir:`EXCLUDE_FROM_ALL` are
+ignored, matching installation from the parent directory.

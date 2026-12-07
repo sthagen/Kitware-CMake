@@ -10,6 +10,9 @@
 #include <stdexcept>
 #include <utility>
 
+#include <cmext/algorithm>
+#include <cmext/string_view>
+
 #include "cmsys/Glob.hxx"
 
 #include "cm_sys_stat.h"
@@ -55,6 +58,7 @@ private:
   std::string const OutputName;
   std::string const WorkDir;
   std::string CompressionSuffix;
+  std::string ControlCompressionSuffix;
   std::string const TopLevelDir;
   std::string const TemporaryDir;
   std::string const DebianArchiveType;
@@ -72,6 +76,7 @@ private:
   bool const PermissionStrictPolicy;
   std::vector<std::string> const PackageFiles;
   cmArchiveWrite::Compress TarCompressionType;
+  cmArchiveWrite::Compress ControlTarCompressionType;
   int CompressionLevel = 0;
 };
 
@@ -111,21 +116,35 @@ DebGenerator::DebGenerator(
   if (debianCompressionType == "lzma") {
     this->CompressionSuffix = ".lzma";
     this->TarCompressionType = cmArchiveWrite::CompressLZMA;
+    // deb(5) does not allow lzma for control.tar.
+    this->ControlCompressionSuffix = ".gz";
+    this->ControlTarCompressionType = cmArchiveWrite::CompressGZip;
   } else if (debianCompressionType == "xz") {
     this->CompressionSuffix = ".xz";
     this->TarCompressionType = cmArchiveWrite::CompressXZ;
+    this->ControlCompressionSuffix = this->CompressionSuffix;
+    this->ControlTarCompressionType = this->TarCompressionType;
   } else if (debianCompressionType == "bzip2") {
     this->CompressionSuffix = ".bz2";
     this->TarCompressionType = cmArchiveWrite::CompressBZip2;
+    // deb(5) does not allow bzip2 for control.tar.
+    this->ControlCompressionSuffix = ".gz";
+    this->ControlTarCompressionType = cmArchiveWrite::CompressGZip;
   } else if (debianCompressionType == "gzip") {
     this->CompressionSuffix = ".gz";
     this->TarCompressionType = cmArchiveWrite::CompressGZip;
+    this->ControlCompressionSuffix = this->CompressionSuffix;
+    this->ControlTarCompressionType = this->TarCompressionType;
   } else if (debianCompressionType == "zstd") {
     this->CompressionSuffix = ".zst";
     this->TarCompressionType = cmArchiveWrite::CompressZstd;
+    this->ControlCompressionSuffix = this->CompressionSuffix;
+    this->ControlTarCompressionType = this->TarCompressionType;
   } else if (debianCompressionType == "none") {
     this->CompressionSuffix.clear();
     this->TarCompressionType = cmArchiveWrite::CompressNone;
+    this->ControlCompressionSuffix.clear();
+    this->ControlTarCompressionType = cmArchiveWrite::CompressNone;
   } else {
     cmCPackLogger(cmCPackLog::LOG_ERROR,
                   "Error unrecognized compression type: "
@@ -202,7 +221,7 @@ void DebGenerator::generateControlFile() const
 bool DebGenerator::generateDataTar() const
 {
   std::string filename_data_tar =
-    cmStrCat(this->WorkDir, "/data.tar", this->CompressionSuffix);
+    cmStrCat(this->WorkDir, "/data.tar"_s, this->CompressionSuffix);
   cmGeneratedFileStream fileStream_data_tar;
   fileStream_data_tar.Open(filename_data_tar, false, true);
   if (!fileStream_data_tar) {
@@ -317,7 +336,7 @@ std::string DebGenerator::generateMD5File() const
                     "Problem computing the md5 of " << file << std::endl);
     }
 
-    output = cmStrCat(std::move(output), "  ", file, '\n');
+    output = cmStrCat(std::move(output), "  "_s, file, '\n');
     // debian md5sums entries are like this:
     // 014f3604694729f3bf19263bac599765  usr/bin/ccmake
     // thus strip the full path (with the trailing slash)
@@ -333,7 +352,7 @@ std::string DebGenerator::generateMD5File() const
 bool DebGenerator::generateControlTar(std::string const& md5Filename) const
 {
   std::string filename_control_tar =
-    cmStrCat(this->WorkDir, "/control.tar", this->CompressionSuffix);
+    cmStrCat(this->WorkDir, "/control.tar"_s, this->ControlCompressionSuffix);
 
   cmGeneratedFileStream fileStream_control_tar;
   fileStream_control_tar.Open(filename_control_tar, false, true);
@@ -343,9 +362,9 @@ bool DebGenerator::generateControlTar(std::string const& md5Filename) const
                     << filename_control_tar << "\" for writing" << std::endl);
     return false;
   }
-  cmArchiveWrite control_tar(fileStream_control_tar, this->TarCompressionType,
-                             this->DebianArchiveType, "UTF-8",
-                             this->CompressionLevel);
+  cmArchiveWrite control_tar(
+    fileStream_control_tar, this->ControlTarCompressionType,
+    this->DebianArchiveType, "UTF-8", this->CompressionLevel);
   if (!control_tar.Open()) {
     cmCPackLogger(cmCPackLog::LOG_ERROR,
                   "Error opening the archive \""
@@ -469,8 +488,9 @@ bool DebGenerator::generateControlTar(std::string const& md5Filename) const
       std::string localcopy = cmStrCat(this->WorkDir, '/', filenamename);
 
       if (this->PermissionStrictPolicy) {
-        control_tar.SetPermissions(
-          setStrictFiles.count(filenamename) ? permission755 : permission644);
+        control_tar.SetPermissions(cm::contains(setStrictFiles, filenamename)
+                                     ? permission755
+                                     : permission644);
       }
 
       // if we can copy the file, it means it does exist, let's add it:
@@ -520,9 +540,10 @@ bool DebGenerator::generateDeb() const
   deb.SetUNAMEAndGNAME("root", "root");
 
   if (!deb.Add(tlDir + "debian-binary", tlDir.length()) ||
-      !deb.Add(cmStrCat(tlDir, "control.tar", this->CompressionSuffix),
-               tlDir.length()) ||
-      !deb.Add(cmStrCat(tlDir, "data.tar", this->CompressionSuffix),
+      !deb.Add(
+        cmStrCat(tlDir, "control.tar"_s, this->ControlCompressionSuffix),
+        tlDir.length()) ||
+      !deb.Add(cmStrCat(tlDir, "data.tar"_s, this->CompressionSuffix),
                tlDir.length())) {
     cmCPackLogger(cmCPackLog::LOG_ERROR,
                   "Error creating debian package:\n"
@@ -920,8 +941,8 @@ bool cmCPackDebGenerator::createDbgsymDDeb()
   controlValues["Version"] = *debian_pkg_version;
   controlValues["Auto-Built-Package"] = "debug-symbols";
   controlValues["Depends"] =
-    cmStrCat(*this->GetOption("GEN_CPACK_DEBIAN_PACKAGE_NAME"),
-             " (= ", *debian_pkg_version, ')');
+    cmStrCat(*this->GetOption("GEN_CPACK_DEBIAN_PACKAGE_NAME"), " (= "_s,
+             *debian_pkg_version, ')');
   controlValues["Section"] = "debug";
   controlValues["Priority"] = "optional";
   controlValues["Architecture"] =
@@ -975,7 +996,7 @@ std::string cmCPackDebGenerator::GetComponentInstallSuffix(
   // We have to find the name of the COMPONENT GROUP
   // the current COMPONENT belongs to.
   std::string groupVar = cmStrCat(
-    "CPACK_COMPONENT_", cmSystemTools::UpperCase(componentName), "_GROUP");
+    "CPACK_COMPONENT_"_s, cmSystemTools::UpperCase(componentName), "_GROUP"_s);
   if (cmValue v = this->GetOption(groupVar)) {
     return *v;
   }

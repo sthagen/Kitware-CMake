@@ -70,8 +70,7 @@ int main(int argc, char const* const* argv)
   argc = encoding_args.argc();
   argv = encoding_args.argv();
 
-  cmSystemTools::InitializeLibUV();
-  cmSystemTools::FindCMakeResources(argv[0]);
+  cmSystemTools::InitializeCMake(argv[0]);
   cmDocumentation doc;
   doc.addCMakeStandardDocSections();
   if (doc.CheckOptions(argc, argv)) {
@@ -187,8 +186,8 @@ int main(int argc, char const* const* argv)
   clear();
   touchwin(stdscr);
   endwin();
-  delete cmCursesForm::CurrentForm;
   cmCursesForm::CurrentForm = nullptr;
+  delete myform;
 
   std::cout << std::endl << std::endl;
 

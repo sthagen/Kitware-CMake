@@ -5,6 +5,7 @@
 
 #include <stdlib.h>
 
+#include "libattributes.h"
 #include "libshared.h"
 #include "libstatic.h"
 
@@ -13,6 +14,15 @@ static void rtrim(std::string& str, char byte)
   size_t const size = str.size();
   if (size && str[size - 1] == byte) {
     str.resize(size - 1);
+  }
+}
+
+static void replace(std::string& str, std::string const& from,
+                    std::string const& to)
+{
+  std::string::size_type const pos = str.find(from);
+  if (pos != std::string::npos) {
+    str.replace(pos, from.size(), to);
   }
 }
 
@@ -47,6 +57,11 @@ void compare(char const* refName, char const* testName)
     // on some platforms.
     rtrim(refLine, '\r');
     rtrim(testLine, '\r');
+#ifdef DEPRECATED_WITHOUT_MSG
+    // Compilers without deprecation messages get the spelling without one.
+    replace(refLine, "__deprecated__(msg)", "__deprecated__");
+    replace(refLine, "__declspec(deprecated(msg))", "__declspec(deprecated)");
+#endif
     if (refLine != testLine) {
       std::cout << "Ref and test are not the same:\n  Ref:  \"" << refLine
                 << "\"\n  Test: \"" << testLine << "\"\n";
@@ -109,6 +124,9 @@ int main()
   libshared::function_exported();
   // libshared::function_deprecated(); LINK ERROR
   libshared::function_deprecated_exported();
+  // libshared::function_deprecated_msg(); LINK ERROR
+  libshared::function_deprecated_exported_msg();
+  // libshared::function_deprecated_excluded_msg(); LINK ERROR
   // libshared::function_excluded(); LINK ERROR
 
   // use_int(libshared::data); LINK ERROR
@@ -158,17 +176,64 @@ int main()
   libstatic::function_exported();
   libstatic::function_deprecated();
   libstatic::function_deprecated_exported();
+  libstatic::function_deprecated_exported_msg();
   libstatic::function_excluded();
 
   use_int(libstatic::data);
   use_int(libstatic::data_exported);
   use_int(libstatic::data_excluded);
 
+  {
+    libattributes::Class l;
+    // l.method(); LINK ERROR
+    l.method_exported();
+    l.method_deprecated_exported();
+    // l.method_excluded(); LINK ERROR
+
+    // use_int(l.data); LINK ERROR
+    use_int(l.data_exported);
+    // use_int(l.data_excluded); LINK ERROR
+  }
+
+  {
+    libattributes::ExportedClass l;
+    l.method();
+#if defined(_WIN32) || defined(__CYGWIN__)
+    l.method_excluded();
+#else
+// l.method_excluded(); LINK ERROR (NOT WIN32 AND NOT CYGWIN)
+#endif
+  }
+
+  // libattributes::function(); LINK ERROR
+  libattributes::function_exported();
+  libattributes::function_deprecated_exported();
+  // libattributes::function_excluded(); LINK ERROR
+  // libattributes::function_deprecated_msg(); LINK ERROR
+  libattributes::function_deprecated_exported_msg();
+  // libattributes::function_deprecated_excluded_msg(); LINK ERROR
+
+  // OrangeC cannot declare the deprecated class.
+#ifndef __ORANGEC__
+  {
+    libattributes::DeprecatedClass l;
+    l.method();
+  }
+#endif
+
+  // use_int(libattributes::data); LINK ERROR
+  use_int(libattributes::data_exported);
+  // use_int(libattributes::data_excluded); LINK ERROR
+
+  libattributes_function_c();
+
 #if defined(SRC_DIR) && defined(BIN_DIR)
   compare(SRC_DIR "/libshared_export.h",
           BIN_DIR "/libshared/libshared_export.h");
   compare(SRC_DIR "/libstatic_export.h",
           BIN_DIR "/libstatic/libstatic_export.h");
+  compare(SRC_DIR "/libattributes_export.h",
+          BIN_DIR "/libattributes/libattributes_export.h");
 #endif
 
   return 0;

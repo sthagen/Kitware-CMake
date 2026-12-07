@@ -380,6 +380,20 @@ function(_ep_get_netrc_file name netrc_file_var)
 endfunction()
 
 
+function(_ep_get_git_hash_algorithm git_tag out_var)
+  set(algorithm "")
+  if(git_tag MATCHES "^[0-9a-fA-F]+$")
+    string(LENGTH "${git_tag}" length)
+    if(length EQUAL 40)
+      set(algorithm sha1)
+    elseif(length EQUAL 64)
+      set(algorithm sha256)
+    endif()
+  endif()
+  set(${out_var} "${algorithm}" PARENT_SCOPE)
+endfunction()
+
+
 function(_ep_write_gitclone_script
   script_filename
   source_dir
@@ -422,7 +436,15 @@ function(_ep_write_gitclone_script
   else()
     set(git_clone_options)
   endif()
+  _ep_get_git_hash_algorithm("${git_tag}" git_hash_algorithm)
+  set(git_clone_commit_only FALSE)
   if(git_shallow)
+    # A clone of only a commit has no branches, and so no directory of
+    # reflogs for its refs. The update step runs git stash when the checkout
+    # has local changes, and before git 2.6 that fails without the directory.
+    if(git_hash_algorithm AND NOT Git_VERSION VERSION_LESS 2.6)
+      set(git_clone_commit_only TRUE)
+    endif()
     if(NOT Git_VERSION VERSION_LESS 1.7.10)
       list(APPEND git_clone_options "--depth 1 --no-single-branch")
     else()
@@ -435,9 +457,9 @@ function(_ep_write_gitclone_script
   foreach(config IN LISTS git_config)
     list(APPEND git_clone_options --config \"${config}\")
   endforeach()
-  if(NOT ${git_remote_name} STREQUAL "origin")
-    list(APPEND git_clone_options --origin \"${git_remote_name}\")
-  endif()
+  # Name the remote even if it is "origin", which the update step fetches
+  # from: git's clone.defaultRemoteName setting may name it otherwise.
+  list(APPEND git_clone_options --origin \"${git_remote_name}\")
 
   # The clone config option is sticky, it will apply to all subsequent git
   # update operations. The submodules config option is not sticky, because
@@ -463,6 +485,16 @@ function(_ep_write_gitclone_script
   endif()
 
   string (REPLACE ";" " " git_clone_options "${git_clone_options}")
+
+  # What git clone would configure, for a clone of only a commit. The TLS
+  # settings are those given to the submodules.
+  set(git_commit_only_config
+    "remote.${git_remote_name}.url=${git_repository}"
+    "remote.${git_remote_name}.fetch=+refs/heads/*:refs/remotes/${git_remote_name}/*"
+    ${git_config}
+    ${git_submodules_config_options}
+  )
+  list(REMOVE_ITEM git_commit_only_config -c)
 
   configure_file(
     ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/gitclone.cmake.in
@@ -514,6 +546,14 @@ function(_ep_write_gitupdate_script
   if("${git_tag}" STREQUAL "")
     message(FATAL_ERROR "Tag for git checkout should not be empty.")
   endif()
+  if(NOT Git_VERSION VERSION_LESS 1.8.5)
+    # Use `git checkout <tree-ish> --` as the download step does, so that a
+    # tag that isn't a ref is an error, not a path whose files are restored.
+    set(git_checkout_explicit-- "--")
+  else()
+    set(git_checkout_explicit-- "")
+  endif()
+  _ep_get_git_hash_algorithm("${git_tag}" git_hash_algorithm)
   set(git_stash_save_options --quiet)
   if(Git_VERSION VERSION_GREATER_EQUAL 1.7.7)
     # This avoids stashing files covered by .gitignore
@@ -1347,6 +1387,11 @@ hash=${hash}
     endif()
   endif()
 
+  if(arg_SCRIPT_FILE)
+    # FetchContent tracks the generated script it runs for this step.
+    set(cmd "")
+  endif()
+
   # We use configure_file() to write the repo_info_file so that the file's
   # timestamp is not updated if we don't change the contents
 
@@ -1664,7 +1709,10 @@ Update to Mercurial >= 2.1.1.
 
   # We use configure_file() to write the update_info_file so that the file's
   # timestamp is not updated if we don't change the contents
-  if(NOT DEFINED cmd_disconnected)
+  if(arg_SCRIPT_FILE)
+    set(cmd "")
+    set(cmd_disconnected "")
+  elseif(NOT DEFINED cmd_disconnected)
     set(cmd_disconnected "${cmd}")
   endif()
   set(update_info_file ${stamp_dir}/${name}-update-info.txt)

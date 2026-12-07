@@ -30,30 +30,44 @@ public:
   bool Load(std::string const& fileName);
 
   /**
+   * @brief Return the current time on the same scale as file times
+   */
+  static cmFileTime Now();
+
+  /**
    * @brief Return true if this is older than ftm
    */
-  bool Older(cmFileTime ftm) const { return (this->Time - ftm.Time) < 0; }
+  constexpr bool Older(cmFileTime ftm) const
+  {
+    return (this->Time - ftm.Time) < 0;
+  }
 
   /**
    * @brief Return true if this is newer than ftm
    */
-  bool Newer(cmFileTime ftm) const { return (ftm.Time - this->Time) < 0; }
+  constexpr bool Newer(cmFileTime ftm) const
+  {
+    return (ftm.Time - this->Time) < 0;
+  }
 
   /**
    * @brief Return true if this is the same as ftm
    */
-  bool Equal(cmFileTime ftm) const { return this->Time == ftm.Time; }
+  constexpr bool Equal(cmFileTime ftm) const { return this->Time == ftm.Time; }
 
   /**
    * @brief Return true if this is not the same as ftm
    */
-  bool Differ(cmFileTime ftm) const { return this->Time != ftm.Time; }
+  constexpr bool Differ(cmFileTime ftm) const
+  {
+    return this->Time != ftm.Time;
+  }
 
   /**
    * @brief Compare file modification times.
    * @return -1, 0, +1 for this older, same, or newer than ftm.
    */
-  int Compare(cmFileTime ftm) const
+  constexpr int Compare(cmFileTime ftm) const
   {
     TimeType const diff = this->Time - ftm.Time;
     if (diff == 0) {
@@ -67,7 +81,7 @@ public:
   /**
    * @brief Return true if this is at least a second older than ftm
    */
-  bool OlderS(cmFileTime ftm) const
+  constexpr bool OlderS(cmFileTime ftm) const
   {
     return (ftm.Time - this->Time) >= cmFileTime::UtPerS;
   }
@@ -75,7 +89,7 @@ public:
   /**
    * @brief Return true if this is at least a second newer than ftm
    */
-  bool NewerS(cmFileTime ftm) const
+  constexpr bool NewerS(cmFileTime ftm) const
   {
     return (this->Time - ftm.Time) >= cmFileTime::UtPerS;
   }
@@ -83,7 +97,7 @@ public:
   /**
    * @brief Return true if this is within the same second as ftm
    */
-  bool EqualS(cmFileTime ftm) const
+  constexpr bool EqualS(cmFileTime ftm) const
   {
     TimeType diff = this->Time - ftm.Time;
     if (diff < 0) {
@@ -95,7 +109,7 @@ public:
   /**
    * @brief Return true if this is older or newer than ftm by at least a second
    */
-  bool DifferS(cmFileTime ftm) const
+  constexpr bool DifferS(cmFileTime ftm) const
   {
     TimeType diff = this->Time - ftm.Time;
     if (diff < 0) {
@@ -109,7 +123,7 @@ public:
    * @return -1: this at least a second older, 0: this within the same second
    *         as ftm, +1: this at least a second newer than ftm.
    */
-  int CompareS(cmFileTime ftm) const
+  constexpr int CompareS(cmFileTime ftm) const
   {
     TimeType const diff = this->Time - ftm.Time;
     if (diff <= -cmFileTime::UtPerS) {
@@ -124,7 +138,7 @@ public:
   /**
    * @brief The file modification time in unit time per second
    */
-  TimeType GetTime() const { return this->Time; }
+  constexpr TimeType GetTime() const { return this->Time; }
 
 private:
   TimeType Time = 0;

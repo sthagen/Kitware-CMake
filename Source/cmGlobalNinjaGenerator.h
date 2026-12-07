@@ -15,6 +15,7 @@
 #include <vector>
 
 #include <cm/optional>
+#include <cmext/algorithm>
 
 #include "cm_codecvt_Encoding.hxx"
 
@@ -102,6 +103,8 @@ public:
   static bool SupportsPlatform() { return false; }
 
   bool IsIPOSupported() const override { return true; }
+
+  bool SupportsInstallPrepFileDependencies() const override { return true; }
 
   /**
    * Write a build statement @a build to @a os.
@@ -318,8 +321,7 @@ public:
 
   bool HasCustomCommandOutput(std::string const& output)
   {
-    return this->CustomCommandOutputs.find(output) !=
-      this->CustomCommandOutputs.end();
+    return cm::contains(this->CustomCommandOutputs, output);
   }
 
   /// Called when we have seen the given custom command.  Returns true
@@ -365,7 +367,10 @@ public:
                                   std::unordered_set<std::string>& outputs,
                                   std::string const& config,
                                   std::string const& fileConfig,
-                                  bool genexOutput, bool omit_self = true);
+                                  bool genexOutput);
+  std::string const& GetTargetDependsClosurePhony(
+    cmGeneratorTarget const* target, std::string const& config,
+    std::string const& fileConfig, bool genexOutput);
 
   void AppendDirectoryForConfig(std::string const& prefix,
                                 std::string const& config,
@@ -429,6 +434,10 @@ public:
   std::string NinjaOutputPath(std::string const& path) const;
   bool HasOutputPathPrefix() const { return !this->OutputPathPrefix.empty(); }
   void StripNinjaOutputPathPrefixAsSuffix(std::string& path);
+
+  /// Create a directory unless it was already created or found to exist
+  /// during this generation.
+  void EnsureDirectoryExists(std::string const& path);
 
   bool WriteDyndepFile(
     std::string const& dir_top_src, std::string const& dir_top_bld,
@@ -524,15 +533,23 @@ private:
   void CloseRulesFileStream();
   void CleanMetaData();
 
+  void AppendCodegenOutputs(cmGeneratorTarget const* target, cmNinjaDeps& deps,
+                            std::string const& config);
   void AppendCodegenTargetDepends(cmGeneratorTarget const* target,
-                                  cmNinjaDeps& deps,
-                                  std::string const& config) const;
+                                  cmNinjaDeps& deps, std::string const& config,
+                                  std::set<cmGeneratorTarget const*>& visited);
 
   /// Write the common disclaimer text at the top of each build file.
   void WriteDisclaimer(std::ostream& os) const;
 
   void WriteAssumedSourceDependencies();
+  void WriteInstallPrepTargets();
   void WriteTestPrepTargets();
+
+  void WritePerConfigPhony(std::string const& config,
+                           cmNinjaBuild const& build);
+  void WritePerConfigPhonyAliases(
+    std::map<std::string, std::set<std::string>> const& configsByName);
 
   void WriteTargetAliases(std::ostream& os);
   void WriteFolderTargets(std::ostream& os);
@@ -572,6 +589,9 @@ private:
 
   /// The set of custom command outputs we have seen.
   std::set<std::string> CustomCommandOutputs;
+
+  /// Directories known to exist, see EnsureDirectoryExists.
+  std::unordered_set<std::string> ExistingDirectories;
 
   /// The mapping from source file to assumed dependencies.
   std::map<std::string, std::set<std::string>> AssumedSourceDependencies;
@@ -621,6 +641,16 @@ private:
   std::string TargetAll;
   std::string CMakeCacheFile;
 
+  using TargetDependsClosureEntry =
+    std::pair<cmGeneratorTarget const*, std::string const*>;
+  std::set<std::string> TargetDependsClosureConfigs;
+  std::vector<TargetDependsClosureEntry> GetTargetDependsClosureDirectDepends(
+    cmGeneratorTarget const* target, std::string const& config,
+    std::string const& fileConfig, bool genexOutput);
+  std::vector<TargetDependsClosureEntry> const& GetTargetDependsClosureTargets(
+    cmGeneratorTarget const* target, std::string const& config,
+    std::string const& fileConfig, bool genexOutput);
+
   struct ByConfig
   {
     std::set<std::string> AdditionalCleanFiles;
@@ -635,8 +665,9 @@ private:
       bool GenexOutput;
     };
 
-    std::map<TargetDependsClosureKey, std::unordered_set<std::string>>
+    std::map<TargetDependsClosureKey, std::vector<TargetDependsClosureEntry>>
       TargetDependsClosures;
+    std::map<TargetDependsClosureKey, std::string> TargetDependsClosurePhonies;
 
     TargetAliasMap TargetAliases;
 

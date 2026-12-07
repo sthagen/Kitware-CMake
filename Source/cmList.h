@@ -13,11 +13,11 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 #include <cm/string_view>
-#include <cm/type_traits>
 #include <cmext/iterator>
 
 #include "cmValue.h"
@@ -1160,7 +1160,7 @@ public:
   }
 
   template <typename Range,
-            cm::enable_if_t<cm::is_range<Range>::value, int> = 0>
+            std::enable_if_t<cm::is_range<Range>::value, int> = 0>
   static std::string to_string(Range const& r)
   {
     return cmList::Join(r, cmList::element_separator);
@@ -1242,7 +1242,7 @@ private:
   template <typename Range>
   static std::string Join(Range const& r, cm::string_view glue)
   {
-    if (cm::size(r) == 0) {
+    if (std::size(r) == 0) {
       return std::string{};
     }
 
@@ -1369,29 +1369,10 @@ inline void erase_if(cmList& list, Predicate pred)
 // Provide a special implementation of cm::append because, in this case,
 // expansion must not be applied to the inserted elements
 //
-#if defined(__SUNPRO_CC) && defined(__sparc)
-// Oracle DeveloperStudio C++ compiler on Solaris/Sparc fails to compile
-// templates with constraints.
-// So, on this platform, use only simple templates.
-template <typename InputIt,
-          cm::enable_if_t<cm::is_input_iterator<InputIt>::value, int> = 0>
-void append(cmList& v, InputIt first, InputIt last)
-{
-  v.append(first, last, cmList::ExpandElements::No);
-}
-
-template <typename Range,
-          cm::enable_if_t<cm::is_input_range<Range>::value, int> = 0>
-void append(cmList& v, Range const& r)
-{
-  v.append(r.begin(), r.end(), cmList::ExpandElements::No);
-}
-
-#else
 
 template <
   typename InputIt,
-  cm::enable_if_t<
+  std::enable_if_t<
     cm::is_input_iterator<InputIt>::value &&
       std::is_convertible<typename std::iterator_traits<InputIt>::value_type,
                           cmList::value_type>::value,
@@ -1402,15 +1383,14 @@ void append(cmList& v, InputIt first, InputIt last)
 }
 
 template <typename Range,
-          cm::enable_if_t<cm::is_input_range<Range>::value &&
-                            std::is_convertible<typename Range::value_type,
-                                                cmList::value_type>::value,
-                          int> = 0>
+          std::enable_if_t<cm::is_input_range<Range>::value &&
+                             std::is_convertible<typename Range::value_type,
+                                                 cmList::value_type>::value,
+                           int> = 0>
 void append(cmList& v, Range const& r)
 {
   v.append(r.begin(), r.end(), cmList::ExpandElements::No);
 }
-#endif
 
 } // namespace cm
 

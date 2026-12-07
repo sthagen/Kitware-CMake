@@ -7,6 +7,7 @@
 #include <utility>
 
 #include <cm/string_view>
+#include <cmext/algorithm>
 #include <cmext/string_view>
 
 #include <sys/types.h>
@@ -34,9 +35,9 @@ bool cmConfigureFileCommand(std::vector<std::string> const& args,
 
   // If the input location is a directory, error out.
   if (cmSystemTools::FileIsDirectory(inputFile)) {
-    status.SetError(cmStrCat("input location\n  ", inputFile,
+    status.SetError(cmStrCat("input location\n  "_s, inputFile,
                              "\n"
-                             "is a directory but a file was expected."));
+                             "is a directory but a file was expected."_s));
     return false;
   }
 
@@ -51,9 +52,9 @@ bool cmConfigureFileCommand(std::vector<std::string> const& args,
   }
 
   if (!status.GetMakefile().CanIWriteThisFile(outputFile)) {
-    status.SetError(
-      cmStrCat("attempted to configure a file: ", std::move(outputFile),
-               " into a source directory."));
+    status.SetError(cmStrCat("attempted to configure a file: "_s,
+                             std::move(outputFile),
+                             " into a source directory."_s));
     cmSystemTools::SetFatalErrorOccurred();
     return false;
   }
@@ -144,7 +145,7 @@ bool cmConfigureFileCommand(std::vector<std::string> const& args,
         doing = Doing::DoingFilePermissions;
         filePermissions = true;
       }
-    } else if (noopOptions.find(args[i]) != noopOptions.end()) {
+    } else if (cm::contains(noopOptions, args[i])) {
       /* Ignore no-op options.  */
     } else if (doing == Doing::DoingFilePermissions) {
       filePermissionOptions.push_back(args[i]);
@@ -155,7 +156,7 @@ bool cmConfigureFileCommand(std::vector<std::string> const& args,
   if (!unknown_args.empty()) {
     status.GetMakefile().IssueDiagnostic(
       cmDiagnostics::CMD_AUTHOR,
-      cmStrCat("configure_file called with unknown argument(s):\n",
+      cmStrCat("configure_file called with unknown argument(s):\n"_s,
                unknown_args));
   }
 

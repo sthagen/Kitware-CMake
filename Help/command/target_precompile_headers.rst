@@ -74,16 +74,15 @@ included by absolute path.  For example:
   )
 
 .. |command_name| replace:: ``target_precompile_headers``
-.. |more_see_also| replace:: The :genex:`$<COMPILE_LANGUAGE:...>
-   <COMPILE_LANGUAGE:languages>` generator
-   expression is particularly useful for specifying a language-specific header
-   to precompile for only one language (e.g. ``CXX`` and not ``C``).  In this
-   case, header file names that are not explicitly in double quotes or angle
-   brackets must be specified by absolute path.  Also, when specifying angle
-   brackets inside a generator expression, be sure to encode the closing
-   ``>`` as :genex:`$<ANGLE-R>`.  For example:
 .. include:: include/GENEX_NOTE.rst
-   :start-line: 2
+
+The :genex:`$<COMPILE_LANGUAGE:...> <COMPILE_LANGUAGE:languages>` generator
+expression is particularly useful for specifying a language-specific header
+to precompile for only one language (e.g. ``CXX`` and not ``C``).  In this
+case, header file names that are not explicitly in double quotes or angle
+brackets must be specified by absolute path.  Also, when specifying angle
+brackets inside a generator expression, be sure to encode the closing
+``>`` as :genex:`$<ANGLE-R>`.  For example:
 
 .. code-block:: cmake
 
@@ -111,6 +110,20 @@ on ``<other_target>``.  CMake will halt with an error if the
 :prop_tgt:`PRECOMPILE_HEADERS` property of ``<target>`` is already set when
 the ``REUSE_FROM`` form is used.
 
+``<other_target>`` must build a precompiled header for each language in
+which ``<target>`` compiles sources with one.  It builds one for each language
+of its sources that are not marked :prop_sf:`SKIP_PRECOMPILE_HEADERS`, when
+its precompiled headers apply to that language.
+
+With MSVC and a separate program database (``/Zi`` or ``/ZI``, see
+:prop_tgt:`MSVC_DEBUG_INFORMATION_FORMAT`), sources of ``<target>`` compiled
+with the precompiled header write their debug information to a copy of the
+compiler ``.pdb`` file of ``<other_target>``.  Policy :policy:`CMP0235`
+decides where its other sources, such as those with
+:prop_sf:`SKIP_PRECOMPILE_HEADERS`, write theirs.  The ``Embedded`` format
+(``/Z7``) needs no compiler ``.pdb`` files and is recommended with
+``REUSE_FROM``.
+
 .. note::
 
   The ``REUSE_FROM`` form requires the same set of compiler options,
@@ -126,6 +139,9 @@ See Also
 
 * To prevent precompile headers from being used when compiling a specific
   source file, see the :prop_sf:`SKIP_PRECOMPILE_HEADERS` source file property.
+
+* To get compiler warnings for the precompiled headers themselves, which are
+  suppressed by default, see the :prop_tgt:`PCH_WARNINGS` target property.
 
 * :command:`target_compile_definitions`
 * :command:`target_compile_features`

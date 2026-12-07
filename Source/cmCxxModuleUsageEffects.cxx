@@ -3,11 +3,12 @@
 #include "cmCxxModuleUsageEffects.h"
 
 #include <algorithm>
-#include <set>
+#include <array>
 #include <utility>
 #include <vector>
 
 #include <cm/string_view>
+#include <cmext/algorithm>
 #include <cmext/string_view>
 
 #include "cmCryptoHash.h"
@@ -64,12 +65,15 @@ bool IsGNUWarning(cm::string_view flag)
     flag.remove_prefix(1);
   }
 
-  static std::set<cm::string_view> const long_names{
-    "pedantic", "pedantic-errors", "all-warnings", "extra-warnings",
-    "no-warnings"
-  };
+  static constexpr std::array<cm::static_string_view, 5> LONG_NAMES{ {
+    "all-warnings"_s,
+    "extra-warnings"_s,
+    "no-warnings"_s,
+    "pedantic-errors"_s,
+    "pedantic"_s,
+  } };
 
-  return long_names.find(flag) != long_names.end();
+  return cm::contains(LONG_NAMES, flag);
 }
 
 void AppendUsage(std::string& usageHashInput, std::string const& entry)
@@ -311,13 +315,13 @@ cmCxxModuleUsageEffects::cmCxxModuleUsageEffects(cmGeneratorTarget const* gt,
       langStd = gt->Makefile->GetDefinition("CMAKE_CXX_STANDARD_DEFAULT");
     }
     AppendUsage(usageHashInput,
-                cmStrCat("CXX_STANDARD:", langStd ? *langStd : "20"));
+                cmStrCat("CXX_STANDARD:"_s, langStd ? *langStd : "20"));
     AppendUsage(
       usageHashInput,
-      cmStrCat("CXX_EXTENSIONS:", *gt->GetLanguageExtensions("CXX")));
+      cmStrCat("CXX_EXTENSIONS:"_s, *gt->GetLanguageExtensions("CXX")));
     AppendUsage(
       usageHashInput,
-      cmStrCat("CXX_STANDARD_REQUIRED:",
+      cmStrCat("CXX_STANDARD_REQUIRED:"_s,
                gt->GetLanguageStandardRequired("CXX") ? "TRUE" : "FALSE"));
   }
 
@@ -329,7 +333,7 @@ cmCxxModuleUsageEffects::cmCxxModuleUsageEffects(cmGeneratorTarget const* gt,
       cmGeneratorExpression::Evaluate(runtime ? *runtime : *runtimeDefault,
                                       gt->GetLocalGenerator(), config, gt);
     AppendUsage(usageHashInput,
-                cmStrCat("MSVC_RUNTIME_LIBRARY:", this->MsvcRuntimeLibrary));
+                cmStrCat("MSVC_RUNTIME_LIBRARY:"_s, this->MsvcRuntimeLibrary));
   }
 
   cmCryptoHash hasher(cmCryptoHash::AlgoSHA3_512);

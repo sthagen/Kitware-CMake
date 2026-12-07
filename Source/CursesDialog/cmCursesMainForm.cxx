@@ -5,9 +5,10 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <utility>
 
-#include <cm/memory>
+#include <cmext/string_view>
 
 #include "cmCursesCacheEntryComposite.h"
 #include "cmCursesDummyWidget.h"
@@ -39,13 +40,13 @@ cmCursesMainForm::cmCursesMainForm(std::vector<std::string> args,
     "Welcome to ccmake, curses based user interface for CMake.");
   this->HelpMessage.emplace_back();
   this->HelpMessage.emplace_back(s_ConstHelpMessage);
-  this->CMakeInstance = cm::make_unique<cmake>(cmState::Role::Project);
+  this->CMakeInstance = std::make_unique<cmake>(cmState::Role::Project);
   this->CMakeInstance->SetCMakeEditCommand(
     cmSystemTools::GetCMakeCursesCommand());
 
   // create the arguments for the cmake object
   std::string whereCMake =
-    cmStrCat(cmSystemTools::GetProgramPath(this->Args[0]), "/cmake");
+    cmStrCat(cmSystemTools::GetProgramPath(this->Args[0]), "/cmake"_s);
   this->Args[0] = whereCMake;
   this->CMakeInstance->SetArgs(this->Args);
 }
@@ -74,6 +75,13 @@ void cmCursesMainForm::InitializeUI()
   // Hide the cursor by default
   curs_set(0);
 
+  // Free the form before destroying the fields it references
+  if (this->Form) {
+    unpost_form(this->Form);
+    free_form(this->Form);
+    this->Form = nullptr;
+  }
+
   // Create a vector of cmCursesCacheEntryComposite's
   // which contain labels, entries and new entry markers
   std::vector<cmCursesCacheEntryComposite> newEntries;
@@ -98,9 +106,9 @@ void cmCursesMainForm::InitializeUI()
   // Add a label to display when cache is empty
   // dummy entry widget (does not respond to input)
   this->EmptyCacheEntry =
-    cm::make_unique<cmCursesCacheEntryComposite>("EMPTY CACHE", 30, 30);
+    std::make_unique<cmCursesCacheEntryComposite>("EMPTY CACHE", 30, 30);
   this->EmptyCacheEntry->Entry =
-    cm::make_unique<cmCursesDummyWidget>(1, 1, 1, 1);
+    std::make_unique<cmCursesDummyWidget>(1, 1, 1, 1);
 
   if (count > 0) {
     // Create the composites.
@@ -457,10 +465,10 @@ void cmCursesMainForm::UpdateProgress(std::string const& msg, float prog)
     this->LastProgress = (percentCompleted < 100 ? " " : "");
     this->LastProgress += (percentCompleted < 10 ? " " : "");
     this->LastProgress =
-      cmStrCat(this->LastProgress, std::to_string(percentCompleted), "% [");
+      cmStrCat(this->LastProgress, std::to_string(percentCompleted), "% ["_s);
     this->LastProgress.append(progressBarCompleted, '#');
     this->LastProgress.append(progressBarWidth - progressBarCompleted, ' ');
-    this->LastProgress = cmStrCat(this->LastProgress, "] ", msg, "...");
+    this->LastProgress = cmStrCat(this->LastProgress, "] "_s, msg, "..."_s);
     this->DisplayOutputs(std::string());
   } else {
     this->Outputs.emplace_back(msg);
@@ -519,14 +527,15 @@ int cmCursesMainForm::Configure(int noconfigure)
     if (cmSystemTools::GetErrorOccurredFlag()) {
       title = "Configure failed with the following output";
     }
-    cmCursesLongMessageForm* msgs = new cmCursesLongMessageForm(
+    cmCursesLongMessageForm msgs(
       this->Outputs, title,
       cmCursesLongMessageForm::ScrollBehavior::ScrollDown);
     // reset error condition
     cmSystemTools::ResetErrorOccurredFlag();
-    CurrentForm = msgs;
-    msgs->Render(1, 1, xx, yy);
-    msgs->HandleInput();
+    CurrentForm = &msgs;
+    msgs.Render(1, 1, xx, yy);
+    msgs.HandleInput();
+    CurrentForm = this;
     // If they typed the wrong source directory, we report
     // an error and exit
     if (retVal == -2) {
@@ -574,12 +583,13 @@ int cmCursesMainForm::Generate()
     if (cmSystemTools::GetErrorOccurredFlag()) {
       title = "Generate failed with the following output";
     }
-    cmCursesLongMessageForm* msgs = new cmCursesLongMessageForm(
+    cmCursesLongMessageForm msgs(
       this->Outputs, title,
       cmCursesLongMessageForm::ScrollBehavior::ScrollDown);
-    CurrentForm = msgs;
-    msgs->Render(1, 1, xx, yy);
-    msgs->HandleInput();
+    CurrentForm = &msgs;
+    msgs.Render(1, 1, xx, yy);
+    msgs.HandleInput();
+    CurrentForm = this;
     // If they typed the wrong source directory, we report
     // an error and exit
     if (retVal == -2) {
@@ -620,6 +630,12 @@ void cmCursesMainForm::RemoveEntry(char const* value)
 
   if (removeIt != this->Entries.end()) {
     this->CMakeInstance->UnwatchUnusedCli(value);
+    // Free the form before destroying the fields it references
+    if (this->Form) {
+      unpost_form(this->Form);
+      free_form(this->Form);
+      this->Form = nullptr;
+    }
     this->Entries.erase(removeIt);
   }
 }
@@ -853,20 +869,20 @@ void cmCursesMainForm::HandleInput()
             curField, "HELPSTRING");
         }
         if (helpString) {
-          this->HelpMessage[1] = cmStrCat("Current option is: ", curField,
+          this->HelpMessage[1] = cmStrCat("Current option is: "_s, curField,
                                           "\n"
-                                          "Help string for this option is: ",
+                                          "Help string for this option is: "_s,
                                           *helpString, '\n');
         } else {
           this->HelpMessage[1] = "";
         }
 
-        cmCursesLongMessageForm* msgs = new cmCursesLongMessageForm(
+        cmCursesLongMessageForm msgs(
           this->HelpMessage, "Help",
           cmCursesLongMessageForm::ScrollBehavior::NoScroll);
-        CurrentForm = msgs;
-        msgs->Render(1, 1, x, y);
-        msgs->HandleInput();
+        CurrentForm = &msgs;
+        msgs.Render(1, 1, x, y);
+        msgs.HandleInput();
         CurrentForm = this;
         this->Render(1, 1, x, y);
         set_current_field(this->Form, cur);
@@ -874,12 +890,12 @@ void cmCursesMainForm::HandleInput()
       // display last errors
       else if (key == 'l') {
         getmaxyx(stdscr, y, x);
-        cmCursesLongMessageForm* msgs = new cmCursesLongMessageForm(
+        cmCursesLongMessageForm msgs(
           this->Outputs, "CMake produced the following output",
           cmCursesLongMessageForm::ScrollBehavior::NoScroll);
-        CurrentForm = msgs;
-        msgs->Render(1, 1, x, y);
-        msgs->HandleInput();
+        CurrentForm = &msgs;
+        msgs.Render(1, 1, x, y);
+        msgs.HandleInput();
         CurrentForm = this;
         this->Render(1, 1, x, y);
       } else if (key == '/') {

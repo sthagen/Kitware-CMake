@@ -2,9 +2,9 @@
    file LICENSE.rst or https://cmake.org/licensing for details.  */
 /* clang-format off */
 #include "cmGeneratorTarget.h"
-/* clang-format on */
 
-#include "cmConfigure.h"
+#include <cmext/string_view>
+/* clang-format on */
 
 #include <algorithm>
 #include <cstddef>
@@ -66,7 +66,7 @@ void AddObjectEntries(cmGeneratorTarget const* headTarget,
           headTarget->GetGlobalGenerator()->IndexGeneratorTargetUniquely(
             lib.Target);
         std::string genex =
-          cmStrCat("$<TARGET_OBJECTS:", std::move(uniqueName), '>');
+          cmStrCat("$<TARGET_OBJECTS:"_s, std::move(uniqueName), '>');
         cmGeneratorExpression ge(*headTarget->Makefile->GetCMakeInstance(),
                                  lib.Backtrace);
         std::unique_ptr<cmCompiledGeneratorExpression> cge =
@@ -102,7 +102,7 @@ void AddFileSetEntries(cmGeneratorTarget const* headTarget,
 
 bool processSources(cmGeneratorTarget const* tgt, std::string const& config,
                     cm::EvaluatedTargetPropertyEntries& entries,
-                    std::vector<BT<std::string>>& srcs,
+                    std::vector<BT<cmSourceFile*>>& srcs,
                     std::unordered_set<std::string>& uniqueSrcs,
                     bool debugSources,
                     std::function<void(cmSourceFile*)> postProcess = {})
@@ -119,8 +119,11 @@ bool processSources(cmGeneratorTarget const* tgt, std::string const& config,
     cmLinkItem const& item = entry.LinkItem;
     std::string const& targetName = item.AsStr();
 
+    std::vector<cmSourceFile*> entrySfs;
+    entrySfs.reserve(entry.Values.size());
     for (std::string& src : entry.Values) {
       cmSourceFile* sf = mf->GetOrCreateSource(src);
+      entrySfs.push_back(sf);
       std::string e;
       std::string w;
       std::string fullPath = sf->ResolveFullPath(&e, &w);
@@ -139,15 +142,15 @@ bool processSources(cmGeneratorTarget const* tgt, std::string const& config,
         if (!targetName.empty()) {
           tgt->GetLocalGenerator()->IssueMessage(
             MessageType::FATAL_ERROR,
-            cmStrCat("Target \"", targetName,
+            cmStrCat("Target \""_s, targetName,
                      "\" contains relative path in its INTERFACE_SOURCES:\n  "
-                     "\"",
+                     "\""_s,
                      src, '"'));
         } else {
           tgt->GetLocalGenerator()->IssueMessage(
             MessageType::FATAL_ERROR,
-            cmStrCat("Found relative path while evaluating sources of \"",
-                     tgt->GetName(), "\":\n  \"", src, "\"\n"));
+            cmStrCat("Found relative path while evaluating sources of \""_s,
+                     tgt->GetName(), "\":\n  \""_s, src, "\"\n"_s));
         }
         return contextDependent;
       }
@@ -158,11 +161,12 @@ bool processSources(cmGeneratorTarget const* tgt, std::string const& config,
       }
     }
     std::string usedSources;
-    for (std::string const& src : entry.Values) {
+    for (size_t i = 0; i < entry.Values.size(); ++i) {
+      std::string const& src = entry.Values[i];
       if (uniqueSrcs.insert(src).second) {
-        srcs.emplace_back(src, entry.Backtrace);
+        srcs.emplace_back(entrySfs[i], entry.Backtrace);
         if (debugSources) {
-          usedSources = cmStrCat(std::move(usedSources), " * ", src, '\n');
+          usedSources = cmStrCat(std::move(usedSources), " * "_s, src, '\n');
         }
       } else {
         auto const& fileSets =
@@ -185,18 +189,18 @@ bool processSources(cmGeneratorTarget const* tgt, std::string const& config,
             case cmPolicies::WARN:
               tgt->GetLocalGenerator()->IssuePolicyWarning(
                 cmPolicies::CMP0211, {},
-                cmStrCat("In target \"", tgt->GetName(), "\" the file\n  ",
-                         src, "\nalready belongs to file set \"",
-                         fileSet->GetName(), "\"."));
-              CM_FALLTHROUGH;
+                cmStrCat("In target \""_s, tgt->GetName(), "\" the file\n  "_s,
+                         src, "\nalready belongs to file set \""_s,
+                         fileSet->GetName(), "\"."_s));
+              [[fallthrough]];
             case cmPolicies::OLD:
               break;
             default:
               tgt->GetLocalGenerator()->IssueMessage(
                 MessageType::FATAL_ERROR,
-                cmStrCat("In target \"", tgt->GetName(), "\" the file\n  ",
-                         src, "\nalready belongs to file set \"",
-                         fileSet->GetName(), "\"."));
+                cmStrCat("In target \""_s, tgt->GetName(), "\" the file\n  "_s,
+                         src, "\nalready belongs to file set \""_s,
+                         fileSet->GetName(), "\"."_s));
           }
         }
       }
@@ -204,7 +208,7 @@ bool processSources(cmGeneratorTarget const* tgt, std::string const& config,
     if (!usedSources.empty()) {
       tgt->GetLocalGenerator()->GetCMakeInstance()->IssueMessage(
         MessageType::LOG,
-        cmStrCat("Used sources for target ", tgt->GetName(), ":\n",
+        cmStrCat("Used sources for target "_s, tgt->GetName(), ":\n"_s,
                  usedSources),
         entry.Backtrace);
     }
@@ -213,10 +217,11 @@ bool processSources(cmGeneratorTarget const* tgt, std::string const& config,
 }
 }
 
-std::vector<BT<std::string>> cmGeneratorTarget::GetSourceFilePaths(
+std::vector<BT<cmSourceFile*>>
+cmGeneratorTarget::GatherSourcesToComputeKindedSources(
   std::string const& config) const
 {
-  std::vector<BT<std::string>> files;
+  std::vector<BT<cmSourceFile*>> files;
 
   cmList debugProperties{ this->Makefile->GetDefinition(
     "CMAKE_DEBUG_TARGET_PROPERTIES") };
@@ -379,9 +384,9 @@ cmGeneratorTarget::KindedSources const& cmGeneratorTarget::GetKindedSources(
     if (!it->second.Initialized) {
       this->GlobalGenerator->GetCMakeInstance()->IssueMessage(
         MessageType::FATAL_ERROR,
-        cmStrCat("The SOURCES of \"", this->GetName(),
+        cmStrCat("The SOURCES of \""_s, this->GetName(),
                  "\" use a generator expression that depends on the "
-                 "SOURCES themselves."),
+                 "SOURCES themselves."_s),
         this->GetBacktrace());
       static KindedSources empty;
       return empty;
@@ -399,8 +404,8 @@ cmGeneratorTarget::KindedSources const& cmGeneratorTarget::GetKindedSources(
 void cmGeneratorTarget::ComputeKindedSources(KindedSources& files,
                                              std::string const& config) const
 {
-  // Get the source file paths by string.
-  std::vector<BT<std::string>> srcs = this->GetSourceFilePaths(config);
+  std::vector<BT<cmSourceFile*>> srcs =
+    this->GatherSourcesToComputeKindedSources(config);
 
   cmsys::RegularExpression header_regex(CM_HEADER_REGEX);
   std::vector<cmSourceFile*> badObjLib;
@@ -412,9 +417,9 @@ void cmGeneratorTarget::ComputeKindedSources(KindedSources& files,
     : nullptr;
 
   std::set<cmSourceFile*> emitted;
-  for (BT<std::string> const& s : srcs) {
+  for (BT<cmSourceFile*> const& s : srcs) {
+    cmSourceFile* sf = s.Value;
     // Create each source at most once.
-    cmSourceFile* sf = this->Makefile->GetOrCreateSource(s.Value);
     if (!emitted.insert(sf).second) {
       continue;
     }
@@ -429,9 +434,7 @@ void cmGeneratorTarget::ComputeKindedSources(KindedSources& files,
       kind = SourceKindCustomCommand;
     } else if (!this->Target->IsNormal() && !this->Target->IsImported() &&
                fs && (fs->GetType() == cm::FileSetMetadata::CXX_MODULES)) {
-      kind = this->Target->CxxModuleNeedsInterfaceObjects()
-        ? SourceKindObjectSource
-        : SourceKindCxxModuleSource;
+      kind = SourceKindCxxModuleSource;
     } else if (this->Target->GetType() == cm::TargetType::UTILITY ||
                this->Target->GetType() == cm::TargetType::INTERFACE_LIBRARY
                // XXX(clang-tidy): https://bugs.llvm.org/show_bug.cgi?id=44165
@@ -505,15 +508,15 @@ void cmGeneratorTarget::ComputeKindedSources(KindedSources& files,
 
   if (!badObjLib.empty()) {
     std::string e =
-      cmStrCat("OBJECT library \"", this->GetName(), "\" contains:\n");
+      cmStrCat("OBJECT library \""_s, this->GetName(), "\" contains:\n"_s);
     for (cmSourceFile* i : badObjLib) {
-      e = cmStrCat(std::move(e), "  ", i->GetLocation().GetName(), '\n');
+      e = cmStrCat(std::move(e), "  "_s, i->GetLocation().GetName(), '\n');
     }
     e =
       cmStrCat(std::move(e),
                "but may contain only sources that compile, header files, and "
                "other files that would not affect linking of a normal "
-               "library.");
+               "library."_s);
     this->GlobalGenerator->GetCMakeInstance()->IssueMessage(
       MessageType::FATAL_ERROR, e, this->GetBacktrace());
   }
@@ -581,11 +584,12 @@ void cmGeneratorTarget::ComputeAllConfigCompileLanguages() const
     }
   }
   this->AllConfigCompileLanguages = languages;
+  this->AllConfigCompileLanguagesComputed = true;
 }
 
 std::set<std::string> cmGeneratorTarget::GetAllConfigCompileLanguages() const
 {
-  if (this->AllConfigCompileLanguages.empty()) {
+  if (!this->AllConfigCompileLanguagesComputed) {
     this->ComputeAllConfigCompileLanguages();
   }
   return this->AllConfigCompileLanguages;

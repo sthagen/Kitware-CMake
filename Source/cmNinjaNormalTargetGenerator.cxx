@@ -4,14 +4,16 @@
 
 #include <algorithm>
 #include <iterator>
+#include <memory>
 #include <set>
 #include <sstream>
 #include <unordered_set>
 #include <utility>
 
-#include <cm/memory>
 #include <cm/optional>
 #include <cm/vector>
+#include <cmext/algorithm>
+#include <cmext/string_view>
 
 #include "cmComputeLinkInformation.h"
 #include "cmCustomCommand.h" // IWYU pragma: keep
@@ -58,7 +60,7 @@ cmNinjaNormalTargetGenerator::cmNinjaNormalTargetGenerator(
     }
   }
 
-  this->OSXBundleGenerator = cm::make_unique<cmOSXBundleGenerator>(target);
+  this->OSXBundleGenerator = std::make_unique<cmOSXBundleGenerator>(target);
   this->OSXBundleGenerator->SetMacContentFolders(&this->MacContentFolders);
 }
 
@@ -68,10 +70,9 @@ void cmNinjaNormalTargetGenerator::Generate(std::string const& config)
 {
   if (this->GetGeneratorTarget()->GetType() !=
       cm::TargetType::INTERFACE_LIBRARY) {
-    std::string lang = this->GeneratorTarget->GetLinkerLanguage(config);
     if (this->TargetLinkLanguage(config).empty()) {
       cmSystemTools::Error(
-        cmStrCat("CMake can not determine linker language for target: ",
+        cmStrCat("CMake can not determine linker language for target: "_s,
                  this->GetGeneratorTarget()->GetName()));
       return;
     }
@@ -83,9 +84,8 @@ void cmNinjaNormalTargetGenerator::Generate(std::string const& config)
   // Write the build statements
   bool firstForConfig = true;
   for (auto const& fileConfig : this->GetConfigNames()) {
-    if (!this->GetGlobalGenerator()
-           ->GetCrossConfigs(fileConfig)
-           .count(config)) {
+    if (!cm::contains(this->GetGlobalGenerator()->GetCrossConfigs(fileConfig),
+                      config)) {
       continue;
     }
     this->WriteObjectBuildStatements(config, fileConfig, firstForConfig);
@@ -105,16 +105,15 @@ void cmNinjaNormalTargetGenerator::Generate(std::string const& config)
     if (!haveCxxModuleSources) {
       cmSystemTools::Error(cmStrCat(
         "Ninja does not support INTERFACE libraries without C++ module "
-        "sources as a normal target: ",
+        "sources as a normal target: "_s,
         this->GetGeneratorTarget()->GetName()));
       return;
     }
 
     firstForConfig = true;
     for (auto const& fileConfig : this->GetConfigNames()) {
-      if (!this->GetGlobalGenerator()
-             ->GetCrossConfigs(fileConfig)
-             .count(config)) {
+      if (!cm::contains(
+            this->GetGlobalGenerator()->GetCrossConfigs(fileConfig), config)) {
         continue;
       }
       if (haveCxxModuleSources) {
@@ -126,9 +125,8 @@ void cmNinjaNormalTargetGenerator::Generate(std::string const& config)
   } else {
     firstForConfig = true;
     for (auto const& fileConfig : this->GetConfigNames()) {
-      if (!this->GetGlobalGenerator()
-             ->GetCrossConfigs(fileConfig)
-             .count(config)) {
+      if (!cm::contains(
+            this->GetGlobalGenerator()->GetCrossConfigs(fileConfig), config)) {
         continue;
       }
       // If this target has cuda language link inputs, and we need to do
@@ -193,9 +191,8 @@ char const* cmNinjaNormalTargetGenerator::GetVisibleTypeName() const
     case cm::TargetType::MODULE_LIBRARY:
       if (this->GetGeneratorTarget()->IsCFBundleOnApple()) {
         return "CFBundle shared module";
-      } else {
-        return "shared module";
       }
+      return "shared module";
     case cm::TargetType::EXECUTABLE:
       return "executable";
     default:
@@ -209,7 +206,7 @@ std::string cmNinjaNormalTargetGenerator::LanguageLinkerRule(
   return cmStrCat(
     this->TargetLinkLanguage(config), '_',
     cmState::GetTargetTypeName(this->GetGeneratorTarget()->GetType()),
-    "_LINKER__",
+    "_LINKER__"_s,
     cmGlobalNinjaGenerator::EncodeRuleName(
       this->GetGeneratorTarget()->GetName()),
     '_', config);
@@ -221,7 +218,7 @@ std::string cmNinjaNormalTargetGenerator::LanguageLinkerDeviceRule(
   return cmStrCat(
     this->DeviceLinkLanguage, '_',
     cmState::GetTargetTypeName(this->GetGeneratorTarget()->GetType()),
-    "_DEVICE_LINKER__",
+    "_DEVICE_LINKER__"_s,
     cmGlobalNinjaGenerator::EncodeRuleName(
       this->GetGeneratorTarget()->GetName()),
     '_', config);
@@ -231,7 +228,7 @@ std::string cmNinjaNormalTargetGenerator::LanguageLinkerCudaDeviceRule(
   std::string const& config) const
 {
   return cmStrCat(
-    this->TargetLinkLanguage(config), "_DEVICE_LINK__",
+    this->TargetLinkLanguage(config), "_DEVICE_LINK__"_s,
     cmGlobalNinjaGenerator::EncodeRuleName(this->GeneratorTarget->GetName()),
     '_', config);
 }
@@ -240,7 +237,7 @@ std::string cmNinjaNormalTargetGenerator::LanguageLinkerCudaDeviceCompileRule(
   std::string const& config) const
 {
   return cmStrCat(
-    this->TargetLinkLanguage(config), "_DEVICE_LINK_COMPILE__",
+    this->TargetLinkLanguage(config), "_DEVICE_LINK_COMPILE__"_s,
     cmGlobalNinjaGenerator::EncodeRuleName(this->GeneratorTarget->GetName()),
     '_', config);
 }
@@ -249,7 +246,7 @@ std::string cmNinjaNormalTargetGenerator::LanguageLinkerCudaFatbinaryRule(
   std::string const& config) const
 {
   return cmStrCat(
-    this->TargetLinkLanguage(config), "_FATBINARY__",
+    this->TargetLinkLanguage(config), "_FATBINARY__"_s,
     cmGlobalNinjaGenerator::EncodeRuleName(this->GeneratorTarget->GetName()),
     '_', config);
 }
@@ -258,7 +255,7 @@ std::string cmNinjaNormalTargetGenerator::TextStubsGeneratorRule(
   std::string const& config) const
 {
   return cmStrCat(
-    "TEXT_STUBS_GENERATOR__",
+    "TEXT_STUBS_GENERATOR__"_s,
     cmGlobalNinjaGenerator::EncodeRuleName(this->GeneratorTarget->GetName()),
     '_', config);
 }
@@ -268,7 +265,7 @@ bool cmNinjaNormalTargetGenerator::CheckUseResponseFileForLibraries(
 {
   // Check for an explicit setting one way or the other.
   std::string const responseVar =
-    cmStrCat("CMAKE_", l, "_USE_RESPONSE_FILE_FOR_LIBRARIES");
+    cmStrCat("CMAKE_"_s, l, "_USE_RESPONSE_FILE_FOR_LIBRARIES"_s);
 
   // If the option is defined, read it's value
   if (cmValue val = this->Makefile->GetDefinition(responseVar)) {
@@ -303,8 +300,9 @@ void cmNinjaNormalTargetGenerator::WriteDriverDeviceLinkRule(
     vars.Linker = linker.c_str();
 
     // build response file name
-    std::string responseFlag = this->GetMakefile()->GetSafeDefinition(cmStrCat(
-      "CMAKE_", this->DeviceLinkLanguage, "_RESPONSE_FILE_DEVICE_LINK_FLAG"));
+    std::string responseFlag = this->GetMakefile()->GetSafeDefinition(
+      cmStrCat("CMAKE_"_s, this->DeviceLinkLanguage,
+               "_RESPONSE_FILE_DEVICE_LINK_FLAG"_s));
 
     if (!useResponseFile || responseFlag.empty()) {
       vars.Objects = "$in";
@@ -375,11 +373,11 @@ void cmNinjaNormalTargetGenerator::WriteDriverDeviceLinkRule(
 
     // Write the linker rule with response file if needed.
     rule.Comment =
-      cmStrCat("Rule for linking ", this->TargetLinkLanguage(config), ' ',
+      cmStrCat("Rule for linking "_s, this->TargetLinkLanguage(config), ' ',
                this->GetVisibleTypeName(), '.');
     rule.Description =
-      cmStrCat("Linking ", this->TargetLinkLanguage(config), ' ',
-               this->GetVisibleTypeName(), " $TARGET_FILE");
+      cmStrCat("Linking "_s, this->TargetLinkLanguage(config), ' ',
+               this->GetVisibleTypeName(), " $TARGET_FILE"_s);
     rule.Restat = "$RESTAT";
 
     this->GetGlobalGenerator()->AddRule(rule);
@@ -394,7 +392,7 @@ void cmNinjaNormalTargetGenerator::WriteDeviceLinkRules(
   cmNinjaRule rule(this->LanguageLinkerCudaDeviceRule(config));
   rule.Command = this->GetLocalGenerator()->BuildCommandLine(
     { cmStrCat(mf->GetRequiredDefinition("CMAKE_CUDA_DEVICE_LINKER"),
-               " -arch=$ARCH $REGISTER -o=$out $in") },
+               " -arch=$ARCH $REGISTER -o=$out $in"_s) },
     config, config);
   rule.Comment = "Rule for CUDA device linking.";
   rule.Description = "Linking CUDA $out";
@@ -436,7 +434,7 @@ void cmNinjaNormalTargetGenerator::WriteDeviceLinkRules(
   rule.Command = this->GetLocalGenerator()->BuildCommandLine(
     { cmStrCat(mf->GetRequiredDefinition("CMAKE_CUDA_FATBINARY"),
                " -64 -cmdline=--compile-only -compress-all -link "
-               "--embedded-fatbin=$out $PROFILES") },
+               "--embedded-fatbin=$out $PROFILES"_s) },
     config, config);
   rule.Comment = "Rule for CUDA fatbinaries.";
   rule.Description = "Creating fatbinary $out";
@@ -453,7 +451,8 @@ static void NinjaSafeComment(std::string& comment)
 void cmNinjaNormalTargetGenerator::WriteLinkRule(
   bool useResponseFile, std::string const& config,
   std::vector<std::string> const& preLinkComments,
-  std::vector<std::string> const& postBuildComments)
+  std::vector<std::string> const& postBuildComments, bool hasPreLink,
+  bool hasPostBuild)
 {
   cm::TargetType targetType = this->GetGeneratorTarget()->GetType();
 
@@ -490,11 +489,11 @@ void cmNinjaNormalTargetGenerator::WriteLinkRule(
     std::string responseFlag;
 
     std::string cmakeVarLang =
-      cmStrCat("CMAKE_", this->TargetLinkLanguage(config));
+      cmStrCat("CMAKE_"_s, this->TargetLinkLanguage(config));
 
     if (this->GeneratorTarget->HasLinkDependencyFile(config)) {
       auto DepFileFormat = this->GetMakefile()->GetDefinition(
-        cmStrCat(cmakeVarLang, "_LINKER_DEPFILE_FORMAT"));
+        cmStrCat(cmakeVarLang, "_LINKER_DEPFILE_FORMAT"_s));
       rule.DepType = DepFileFormat;
       rule.DepFile = "$DEP_FILE";
     }
@@ -608,14 +607,25 @@ void cmNinjaNormalTargetGenerator::WriteLinkRule(
     // If there is no ranlib the command will be ":".  Skip it.
     cm::erase_if(linkCmds, cmNinjaRemoveNoOpCommands());
 
-    linkCmds.insert(linkCmds.begin(), "$PRE_LINK");
-    linkCmds.emplace_back("$POST_BUILD");
+    // The rule is specific to this target and configuration, so only
+    // reference $PRE_LINK and $POST_BUILD when the target has such steps.
+    // Otherwise they expand to a no-op that still forces a shell on Windows
+    // (cmd.exe /C), one more process for every link.  If the rule has no
+    // commands of its own, keep them: an empty rule would otherwise become
+    // the bare shell no-op, which is not a program on Windows.
+    bool const noLinkCmds = linkCmds.empty();
+    if (hasPreLink || noLinkCmds) {
+      linkCmds.insert(linkCmds.begin(), "$PRE_LINK");
+    }
+    if (hasPostBuild || noLinkCmds) {
+      linkCmds.emplace_back("$POST_BUILD");
+    }
     rule.Command =
       this->GetLocalGenerator()->BuildCommandLine(linkCmds, config, config);
 
     // Write the linker rule with response file if needed.
     rule.Comment =
-      cmStrCat("Rule for linking ", this->TargetLinkLanguage(config), ' ',
+      cmStrCat("Rule for linking "_s, this->TargetLinkLanguage(config), ' ',
                this->GetVisibleTypeName(), '.');
     char const* presep = "";
     char const* postsep = "";
@@ -630,8 +640,8 @@ void cmNinjaNormalTargetGenerator::WriteLinkRule(
       postsep = "; ";
     }
     rule.Description = cmStrCat(
-      prelink, presep, "Linking ", this->TargetLinkLanguage(config), ' ',
-      this->GetVisibleTypeName(), " $TARGET_FILE", postsep, postbuild);
+      prelink, presep, "Linking "_s, this->TargetLinkLanguage(config), ' ',
+      this->GetVisibleTypeName(), " $TARGET_FILE"_s, postsep, postbuild);
     rule.Restat = "$RESTAT";
     this->GetGlobalGenerator()->AddRule(rule);
   }
@@ -673,7 +683,7 @@ void cmNinjaNormalTargetGenerator::WriteLinkRule(
   if (this->GetGeneratorTarget()->IsApple() &&
       this->GetGeneratorTarget()->HasImportLibrary(config)) {
     cmNinjaRule rule(this->TextStubsGeneratorRule(config));
-    rule.Comment = cmStrCat("Rule for generating text-based stubs for ",
+    rule.Comment = cmStrCat("Rule for generating text-based stubs for "_s,
                             this->GetVisibleTypeName(), '.');
     rule.Description = "Creating text-based stubs $out";
 
@@ -698,8 +708,8 @@ void cmNinjaNormalTargetGenerator::WriteLinkRule(
         std::string cmakeCommand =
           this->GetLocalGenerator()->ConvertToOutputFormat(
             cmSystemTools::GetCMakeCommand(), cmOutputConverter::SHELL);
-        std::string slCmd =
-          cmStrCat(cmakeCommand, " -E cmake_symlink_library $in $SONAME $out");
+        std::string slCmd = cmStrCat(
+          cmakeCommand, " -E cmake_symlink_library $in $SONAME $out"_s);
         slRule.Command = this->GetLocalGenerator()->BuildCommandLine(
           { slCmd }, config, config);
       }
@@ -721,12 +731,12 @@ std::vector<std::string> cmNinjaNormalTargetGenerator::ComputeDeviceLinkCmd()
     case cm::TargetType::STATIC_LIBRARY:
     case cm::TargetType::SHARED_LIBRARY:
     case cm::TargetType::MODULE_LIBRARY: {
-      linkCmds.assign(this->GetMakefile()->GetDefinition(
-        cmStrCat("CMAKE_", this->DeviceLinkLanguage, "_DEVICE_LINK_LIBRARY")));
+      linkCmds.assign(this->GetMakefile()->GetDefinition(cmStrCat(
+        "CMAKE_"_s, this->DeviceLinkLanguage, "_DEVICE_LINK_LIBRARY"_s)));
     } break;
     case cm::TargetType::EXECUTABLE: {
       linkCmds.assign(this->GetMakefile()->GetDefinition(cmStrCat(
-        "CMAKE_", this->DeviceLinkLanguage, "_DEVICE_LINK_EXECUTABLE")));
+        "CMAKE_"_s, this->DeviceLinkLanguage, "_DEVICE_LINK_EXECUTABLE"_s)));
     } break;
     default:
       break;
@@ -749,9 +759,9 @@ std::vector<std::string> cmNinjaNormalTargetGenerator::ComputeLinkCmd(
     if (linkCmd) {
       std::string linkCmdStr = *linkCmd;
       if (this->GetGeneratorTarget()->HasImplibGNUtoMS(config)) {
-        std::string ruleVar =
-          cmStrCat("CMAKE_", this->GeneratorTarget->GetLinkerLanguage(config),
-                   "_GNUtoMS_RULE");
+        std::string ruleVar = cmStrCat(
+          "CMAKE_"_s, this->GeneratorTarget->GetLinkerLanguage(config),
+          "_GNUtoMS_RULE"_s);
         if (cmValue rule = this->Makefile->GetDefinition(ruleVar)) {
           linkCmdStr += *rule;
         }
@@ -763,16 +773,16 @@ std::vector<std::string> cmNinjaNormalTargetGenerator::ComputeLinkCmd(
           std::string cmakeCommand = cmStrCat(
             this->GetLocalGenerator()->ConvertToOutputFormat(
               cmSystemTools::GetCMakeCommand(), cmLocalGenerator::SHELL),
-            " -E __run_co_compile --lwyu=");
+            " -E __run_co_compile --lwyu="_s);
           cmakeCommand +=
             this->GetLocalGenerator()->EscapeForShell(*lwyuCheck);
 
           std::string targetOutputReal =
             this->ConvertToNinjaPath(this->GetGeneratorTarget()->GetFullPath(
               config, cmStateEnums::RuntimeBinaryArtifact,
-              /*realname=*/true));
-          cmakeCommand =
-            cmStrCat(std::move(cmakeCommand), " --source=", targetOutputReal);
+              cmGeneratorTarget::NameType::Real));
+          cmakeCommand = cmStrCat(std::move(cmakeCommand), " --source="_s,
+                                  targetOutputReal);
           linkCmds.push_back(std::move(cmakeCommand));
         }
       }
@@ -783,15 +793,32 @@ std::vector<std::string> cmNinjaNormalTargetGenerator::ComputeLinkCmd(
     case cm::TargetType::STATIC_LIBRARY: {
       // We have archive link commands set. First, delete the existing archive.
       {
-        std::string cmakeCommand =
-          this->GetLocalGenerator()->ConvertToOutputFormat(
-            cmSystemTools::GetCMakeCommand(), cmOutputConverter::SHELL);
-        linkCmds.push_back(cmakeCommand + " -E rm -f $TARGET_FILE");
+#ifdef _WIN32
+        // This rule always has more than one command, so it runs under
+        // cmd.exe: delete with its builtin instead of starting cmake.exe.
+        // A RULE_LAUNCH_LINK launcher runs each command itself, without
+        // cmd.exe, so keep using cmake.exe when there is one.
+        bool const useDel = this->GetLocalGenerator()
+                              ->GetRuleLauncher(this->GetGeneratorTarget(),
+                                                "RULE_LAUNCH_LINK", config)
+                              .empty();
+#else
+        bool const useDel = false;
+#endif
+        if (useDel) {
+          // Discard the message 'del' prints for a missing file.
+          linkCmds.emplace_back("del /f /q $TARGET_FILE 2>nul");
+        } else {
+          std::string cmakeCommand =
+            this->GetLocalGenerator()->ConvertToOutputFormat(
+              cmSystemTools::GetCMakeCommand(), cmOutputConverter::SHELL);
+          linkCmds.push_back(cmakeCommand + " -E rm -f $TARGET_FILE");
+        }
       }
       // TODO: Use ARCHIVE_APPEND for archives over a certain size.
       {
         std::string linkCmdVar = cmStrCat(
-          "CMAKE_", this->TargetLinkLanguage(config), "_ARCHIVE_CREATE");
+          "CMAKE_"_s, this->TargetLinkLanguage(config), "_ARCHIVE_CREATE"_s);
 
         linkCmdVar = this->GeneratorTarget->GetFeatureSpecificLinkRuleVariable(
           linkCmdVar, this->TargetLinkLanguage(config), config);
@@ -801,7 +828,7 @@ std::vector<std::string> cmNinjaNormalTargetGenerator::ComputeLinkCmd(
       }
       {
         std::string linkCmdVar = cmStrCat(
-          "CMAKE_", this->TargetLinkLanguage(config), "_ARCHIVE_FINISH");
+          "CMAKE_"_s, this->TargetLinkLanguage(config), "_ARCHIVE_FINISH"_s);
 
         linkCmdVar = this->GeneratorTarget->GetFeatureSpecificLinkRuleVariable(
           linkCmdVar, this->TargetLinkLanguage(config), config);
@@ -851,7 +878,7 @@ void cmNinjaNormalTargetGenerator::WriteDeviceLinkStatement(
   // First and very important step is to make sure while inside this
   // step our link language is set to CUDA
   std::string const& objExt = this->Makefile->GetSafeDefinition(
-    cmStrCat("CMAKE_", this->DeviceLinkLanguage, "_OUTPUT_EXTENSION"));
+    cmStrCat("CMAKE_"_s, this->DeviceLinkLanguage, "_OUTPUT_EXTENSION"_s));
 
   std::string targetOutputDir =
     this->GetLocalGenerator()->MaybeRelativeToTopBinDir(
@@ -860,7 +887,7 @@ void cmNinjaNormalTargetGenerator::WriteDeviceLinkStatement(
   targetOutputDir = globalGen->ExpandCFGIntDir(targetOutputDir, config);
 
   std::string targetOutputReal = this->ConvertToNinjaPath(
-    cmStrCat(targetOutputDir, "cmake_device_link", objExt));
+    cmStrCat(targetOutputDir, "cmake_device_link"_s, objExt));
 
   if (firstForConfig) {
     globalGen->GetByproductsForCleanTarget(config).push_back(targetOutputReal);
@@ -927,43 +954,45 @@ void cmNinjaNormalTargetGenerator::WriteDeviceLinkStatements(
     std::string const architecture =
       architectureKind.substr(0, architectureKind.find('-'));
     std::string const cubin =
-      cmStrCat(ninjaOutputDir, "/sm_", architecture, ".cubin");
+      cmStrCat(ninjaOutputDir, "/sm_"_s, architecture, ".cubin"_s);
 
     cmNinjaBuild dlink(this->LanguageLinkerCudaDeviceRule(config));
     dlink.ExplicitDeps = explicitDeps;
     dlink.Outputs = { cubin };
-    dlink.Variables["ARCH"] = cmStrCat("sm_", architecture);
+    dlink.Variables["ARCH"] = cmStrCat("sm_"_s, architecture);
 
     // The generated register file contains macros that when expanded register
     // the device routines. Because the routines are the same for all
     // architectures the register file will be the same too. Thus generate it
     // only on the first invocation to reduce overhead.
     if (fatbinary.ExplicitDeps.empty()) {
-      dlink.Variables["REGISTER"] = cmStrCat(
-        "--register-link-binaries=", ninjaOutputDir, "/cmake_cuda_register.h");
+      dlink.Variables["REGISTER"] =
+        cmStrCat("--register-link-binaries="_s, ninjaOutputDir,
+                 "/cmake_cuda_register.h"_s);
     }
 
     fatbinary.Variables["PROFILES"] =
-      cmStrCat(std::move(fatbinary.Variables["PROFILES"]), " -im=profile=sm_",
-               architecture, ",file=", cubin);
+      cmStrCat(std::move(fatbinary.Variables["PROFILES"]),
+               " -im=profile=sm_"_s, architecture, ",file="_s, cubin);
     fatbinary.ExplicitDeps.emplace_back(cubin);
 
     globalGen->WriteBuild(this->GetCommonFileStream(), dlink);
   }
 
   // Combine all architectures into a single fatbinary.
-  fatbinary.Outputs = { cmStrCat(ninjaOutputDir, "/cmake_cuda_fatbin.h") };
+  fatbinary.Outputs = { cmStrCat(ninjaOutputDir, "/cmake_cuda_fatbin.h"_s) };
   globalGen->WriteBuild(this->GetCommonFileStream(), fatbinary);
 
   // Compile the stub that registers the kernels and contains the fatbinaries.
   cmLocalNinjaGenerator* localGen{ this->GetLocalGenerator() };
   cmNinjaBuild dcompile(this->LanguageLinkerCudaDeviceCompileRule(config));
   dcompile.Outputs = { output };
-  dcompile.ExplicitDeps = { cmStrCat(ninjaOutputDir, "/cmake_cuda_fatbin.h") };
+  dcompile.ExplicitDeps = { cmStrCat(ninjaOutputDir,
+                                     "/cmake_cuda_fatbin.h"_s) };
   dcompile.Variables["FATBIN"] = localGen->ConvertToOutputFormat(
-    cmStrCat(objectDir, "/cmake_cuda_fatbin.h"), cmOutputConverter::SHELL);
+    cmStrCat(objectDir, "/cmake_cuda_fatbin.h"_s), cmOutputConverter::SHELL);
   dcompile.Variables["REGISTER"] = localGen->ConvertToOutputFormat(
-    cmStrCat(objectDir, "/cmake_cuda_register.h"), cmOutputConverter::SHELL);
+    cmStrCat(objectDir, "/cmake_cuda_register.h"_s), cmOutputConverter::SHELL);
 
   cmNinjaLinkLineDeviceComputer linkLineComputer(
     localGen, localGen->GetStateSnapshot().GetDirectory(), globalGen);
@@ -1017,7 +1046,7 @@ void cmNinjaNormalTargetGenerator::WriteDriverDeviceLinkStatement(
   // Compute the comment.
   cmNinjaBuild build(this->LanguageLinkerDeviceRule(config));
   build.Comment =
-    cmStrCat("Link the ", this->GetVisibleTypeName(), ' ', output);
+    cmStrCat("Link the "_s, this->GetVisibleTypeName(), ' ', output);
 
   cmNinjaVars& vars = build.Variables;
 
@@ -1031,8 +1060,6 @@ void cmNinjaNormalTargetGenerator::WriteDriverDeviceLinkStatement(
   std::string frameworkPath;
   std::string linkPath;
 
-  std::string createRule =
-    genTarget->GetCreateRuleVariable(this->TargetLinkLanguage(config), config);
   cmLocalNinjaGenerator& localGen = *this->GetLocalGenerator();
 
   vars["TARGET_FILE"] =
@@ -1118,9 +1145,9 @@ void cmNinjaNormalTargetGenerator::WriteDriverDeviceLinkStatement(
     static_cast<int>(cmSystemTools::CalculateCommandLineLengthLimit()) -
     globalGen->GetRuleCmdLength(build.Rule);
 
-  build.RspFile = this->ConvertToNinjaPath(
-    cmStrCat("CMakeFiles/", genTarget->GetName(),
-             globalGen->IsMultiConfig() ? cmStrCat('.', config) : "", ".rsp"));
+  build.RspFile = this->ConvertToNinjaPath(cmStrCat(
+    "CMakeFiles/"_s, genTarget->GetName(),
+    globalGen->IsMultiConfig() ? cmStrCat('.', config) : "", ".rsp"_s));
 
   // Gather order-only dependencies.
   this->GetLocalGenerator()->AppendTargetDepends(
@@ -1145,7 +1172,7 @@ void cmNinjaNormalTargetGenerator::WriteLinkStatement(
   std::string targetOutput = this->ConvertToNinjaPath(gt->GetFullPath(config));
   std::string targetOutputReal = this->ConvertToNinjaPath(
     gt->GetFullPath(config, cmStateEnums::RuntimeBinaryArtifact,
-                    /*realname=*/true));
+                    cmGeneratorTarget::NameType::Real));
   std::string targetOutputImplib = this->ConvertToNinjaPath(
     gt->GetFullPath(config, cmStateEnums::ImportLibraryArtifact));
 
@@ -1157,7 +1184,7 @@ void cmNinjaNormalTargetGenerator::WriteLinkStatement(
     if (targetOutputReal ==
         this->ConvertToNinjaPath(
           gt->GetFullPath(fileConfig, cmStateEnums::RuntimeBinaryArtifact,
-                          /*realname=*/true))) {
+                          cmGeneratorTarget::NameType::Real))) {
       return;
     }
     if (!gt->GetFullName(config, cmStateEnums::ImportLibraryArtifact)
@@ -1227,7 +1254,7 @@ void cmNinjaNormalTargetGenerator::WriteLinkStatement(
 
   // Compute the comment.
   linkBuild.Comment =
-    cmStrCat("Link the ", this->GetVisibleTypeName(), ' ', targetOutputReal);
+    cmStrCat("Link the "_s, this->GetVisibleTypeName(), ' ', targetOutputReal);
 
   // Compute outputs.
   linkBuild.Outputs.push_back(targetOutputReal);
@@ -1313,7 +1340,7 @@ void cmNinjaNormalTargetGenerator::WriteLinkStatement(
     if (!mainCrateRoot) {
       this->Makefile->IssueMessage(
         MessageType::FATAL_ERROR,
-        cmStrCat("Target ", gt->GetName(), " has no main crate root."));
+        cmStrCat("Target "_s, gt->GetName(), " has no main crate root."_s));
       return;
     }
     std::string mainCrateRootPath =
@@ -1389,8 +1416,9 @@ void cmNinjaNormalTargetGenerator::WriteLinkStatement(
   vars["LINK_PATH"] = frameworkPath + linkPath;
   vars["CONFIG"] = config;
 
-  // Add interface objects response file to link flags if configured.
-  {
+  // Only add the interface objects response file when C++ collation generates
+  // it. Linking a module provider does not imply that this target scans C++.
+  if (this->HasCxxModuleDyndep(config)) {
     bool multiConfig = this->GetGlobalGenerator()->IsMultiConfig();
     std::string configDir = multiConfig ? cmStrCat('/', config) : "";
     bool hasInterfaceObjects = false;
@@ -1404,9 +1432,9 @@ void cmNinjaNormalTargetGenerator::WriteLinkStatement(
     if (hasInterfaceObjects) {
       std::string rspPath =
         cmStrCat(this->GeneratorTarget->GetSupportDirectory(), configDir,
-                 "/CXXInterfaceObjects.rsp");
+                 "/CXXInterfaceObjects.rsp"_s);
       vars["LINK_FLAGS"] = cmStrCat(
-        std::move(vars["LINK_FLAGS"]), " @",
+        std::move(vars["LINK_FLAGS"]), " @"_s,
         this->GetLocalGenerator()->ConvertToOutputFormat(
           this->ConvertToNinjaPath(rspPath), cmOutputConverter::SHELL));
       linkBuild.ImplicitDeps.emplace_back(this->ConvertToNinjaPath(rspPath));
@@ -1554,7 +1582,7 @@ void cmNinjaNormalTargetGenerator::WriteLinkStatement(
       this->GetLocalGenerator()->ConvertToOutputFormat(
         cmSystemTools::GetCMakeCommand(), cmOutputConverter::SHELL);
     std::string cmd =
-      cmStrCat(cmakeCommand, " -E __create_def ",
+      cmStrCat(cmakeCommand, " -E __create_def "_s,
                this->GetLocalGenerator()->ConvertToOutputFormat(
                  mdi->DefFile, cmOutputConverter::SHELL),
                ' ');
@@ -1597,6 +1625,14 @@ void cmNinjaNormalTargetGenerator::WriteLinkStatement(
   bool const symlinkNeeded =
     (targetOutput != targetOutputReal && !gt->IsFrameworkOnApple() &&
      !gt->IsArchivedAIXSharedLibrary());
+  // Whether the link rule needs $PRE_LINK / $POST_BUILD.  Decide from the
+  // target's commands, not from this statement's lines: the rule is shared
+  // by every statement for this target and config, and in a cross-config
+  // statement the commands above may have been skipped.
+  bool const hasPreLink = !gt->GetPreBuildCommands().empty() ||
+    !gt->GetPreLinkCommands().empty() || (mdi && mdi->DefFileGenerated);
+  bool const hasPostBuild =
+    !symlinkNeeded && !gt->GetPostBuildCommands().empty();
   if (!symlinkNeeded) {
     vars["POST_BUILD"] = postBuildCmdLine;
   } else {
@@ -1605,7 +1641,7 @@ void cmNinjaNormalTargetGenerator::WriteLinkStatement(
   }
 
   std::string cmakeVarLang =
-    cmStrCat("CMAKE_", this->TargetLinkLanguage(config));
+    cmStrCat("CMAKE_"_s, this->TargetLinkLanguage(config));
 
   // build response file name
   cmValue flag;
@@ -1628,9 +1664,9 @@ void cmNinjaNormalTargetGenerator::WriteLinkStatement(
       globalGen->GetRuleCmdLength(linkBuild.Rule);
   }
 
-  linkBuild.RspFile = this->ConvertToNinjaPath(
-    cmStrCat("CMakeFiles/", gt->GetName(),
-             globalGen->IsMultiConfig() ? cmStrCat('.', config) : "", ".rsp"));
+  linkBuild.RspFile = this->ConvertToNinjaPath(cmStrCat(
+    "CMakeFiles/"_s, gt->GetName(),
+    globalGen->IsMultiConfig() ? cmStrCat('.', config) : "", ".rsp"_s));
 
   // Gather order-only dependencies.
   this->GetLocalGenerator()->AppendTargetDepends(
@@ -1699,7 +1735,7 @@ void cmNinjaNormalTargetGenerator::WriteLinkStatement(
   globalGen->WriteBuild(this->GetImplFileStream(fileConfig), linkBuild,
                         commandLineLengthLimit, &usedResponseFile);
   this->WriteLinkRule(usedResponseFile, config, preLinkComments,
-                      postBuildComments);
+                      postBuildComments, hasPreLink, hasPostBuild);
 
   if (symlinkNeeded) {
     if (targetType == cm::TargetType::EXECUTABLE) {
@@ -1753,7 +1789,8 @@ void cmNinjaNormalTargetGenerator::WriteLinkStatement(
       this->ConvertToNinjaPath(cmStrCat(dirTBD, '/', tgtNames.ImportReal));
     this->EnsureParentDirectoryExists(targetTBD);
     cmNinjaBuild build(this->TextStubsGeneratorRule(config));
-    build.Comment = cmStrCat("Generate the text-based stubs file ", targetTBD);
+    build.Comment =
+      cmStrCat("Generate the text-based stubs file "_s, targetTBD);
     build.Outputs.push_back(targetTBD);
     build.ExplicitDeps.push_back(targetOutputReal);
     globalGen->WriteBuild(this->GetImplFileStream(fileConfig), build);
@@ -1766,7 +1803,8 @@ void cmNinjaNormalTargetGenerator::WriteLinkStatement(
         cmStrCat(dirTBD, '/', tgtNames.ImportLibrary));
 
       cmNinjaBuild slBuild("CMAKE_SYMLINK_IMPORT_LIBRARY");
-      slBuild.Comment = cmStrCat("Create import library symlink ", outputTBD);
+      slBuild.Comment =
+        cmStrCat("Create import library symlink "_s, outputTBD);
       cmNinjaVars slVars;
 
       // If one link has to be created.
@@ -1826,7 +1864,7 @@ void cmNinjaNormalTargetGenerator::WriteCxxModuleLibraryStatement(
   {
     cmNinjaBuild build("phony");
     build.Comment =
-      cmStrCat("Imported C++ module library ", this->GetTargetName());
+      cmStrCat("Imported C++ module library "_s, this->GetTargetName());
     this->GetLocalGenerator()->AppendTargetOutputs(this->GetGeneratorTarget(),
                                                    build.Outputs, config);
     if (firstForConfig) {

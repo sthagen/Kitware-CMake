@@ -12,14 +12,82 @@ else()
   set(maybe_show_command "")
 endif()
 
+set(git_hash_algorithm "@git_hash_algorithm@")
+
+# A clone of only a commit has no branches until do_fetch() gets them.
+function(get_any_branch out_var)
+  execute_process(
+    COMMAND "@git_EXECUTABLE@" --git-dir=.git for-each-ref --count=1
+            refs/heads/ refs/remotes/
+    WORKING_DIRECTORY "@work_dir@"
+    OUTPUT_VARIABLE any_branch
+    COMMAND_ERROR_IS_FATAL ANY
+  )
+  set(${out_var} "${any_branch}" PARENT_SCOPE)
+endfunction()
+
 function(do_fetch)
+  # One fetch is enough for a run of this script.
+  if(fetched)
+    return()
+  endif()
+  set(fetched TRUE PARENT_SCOPE)
+
+  # A clone of only a commit gets its first branches here. For the name of
+  # a branch or tag, fetch what the ordinary shallow clone has. A commit
+  # hash is here because the server won't send it by itself, and it may be
+  # in the history of a branch, which a later fetch wouldn't deepen.
+  get_any_branch(any_branch)
+  set(depth "")
+  if(any_branch STREQUAL "" AND NOT git_hash_algorithm AND
+     EXISTS "@work_dir@/.git/shallow")
+    set(depth --depth 1)
+  endif()
+
   message(VERBOSE "Fetching latest from the remote @git_remote_name@")
   execute_process(
-    COMMAND "@git_EXECUTABLE@" --git-dir=.git fetch --tags --force "@git_remote_name@"
+    COMMAND "@git_EXECUTABLE@" --git-dir=.git fetch ${depth} --tags --force "@git_remote_name@"
     WORKING_DIRECTORY "@work_dir@"
     COMMAND_ERROR_IS_FATAL LAST
     ${maybe_show_command}
   )
+
+  if(any_branch STREQUAL "")
+    # git clone records the remote's default branch as <remote>/HEAD, but
+    # older versions of git fetch don't. The remote might not have one.
+    execute_process(
+      COMMAND "@git_EXECUTABLE@" --git-dir=.git remote set-head "@git_remote_name@" --auto
+      WORKING_DIRECTORY "@work_dir@"
+      RESULT_VARIABLE set_head_result
+      OUTPUT_QUIET
+      ERROR_QUIET
+      ${maybe_show_command}
+    )
+
+    # git clone also makes a local branch of that name. The code below
+    # relies on it to tell the default branch from a tag of the same name.
+    set(remote_branches "refs/remotes/@git_remote_name@/")
+    execute_process(
+      COMMAND "@git_EXECUTABLE@" --git-dir=.git symbolic-ref "${remote_branches}HEAD"
+      WORKING_DIRECTORY "@work_dir@"
+      RESULT_VARIABLE symbolic_ref_result
+      OUTPUT_VARIABLE remote_head
+      OUTPUT_STRIP_TRAILING_WHITESPACE
+      ERROR_QUIET
+    )
+    if(NOT symbolic_ref_result)
+      string(LENGTH "${remote_branches}" prefix_length)
+      string(SUBSTRING "${remote_head}" ${prefix_length} -1 default_branch)
+      execute_process(
+        COMMAND "@git_EXECUTABLE@" --git-dir=.git branch --track "${default_branch}" "${remote_head}"
+        WORKING_DIRECTORY "@work_dir@"
+        RESULT_VARIABLE branch_result
+        OUTPUT_QUIET
+        ERROR_QUIET
+        ${maybe_show_command}
+      )
+    endif()
+  endif()
 endfunction()
 
 function(get_hash_for_ref ref out_var err_var)
@@ -39,6 +107,47 @@ function(get_hash_for_ref ref out_var err_var)
   set(${err_var} "${error_msg}" PARENT_SCOPE)
 endfunction()
 
+# A shallow clone only fetches the branch tips and tags, so do_fetch() won't
+# find a commit hash that is neither. Fetch that commit by itself. Servers
+# that refuse to send an unadvertised commit make this fail, and the
+# checkout then reports the error. Extra arguments are given to
+# execute_process(). Sets commit_fetched to whether the fetch succeeded: one
+# that fails may still leave the commit, but without its tags.
+function(fetch_missing_shallow_commit)
+  set(commit_fetched FALSE PARENT_SCOPE)
+  if(NOT git_hash_algorithm OR NOT EXISTS "@work_dir@/.git/shallow")
+    return()
+  endif()
+
+  get_hash_for_ref("@git_tag@" tag_sha error_msg)
+  if(NOT tag_sha STREQUAL "")
+    return()
+  endif()
+
+  # git fetches the tags that point at the commit too, but only if the
+  # commit is fetched into a ref. It doesn't update a tag that the clone
+  # already has: only do_fetch() does.
+  message(VERBOSE "Fetching commit @git_tag@ from the remote @git_remote_name@")
+  execute_process(
+    COMMAND "@git_EXECUTABLE@" --git-dir=.git fetch --depth 1
+            "@git_remote_name@" "+@git_tag@:refs/cmake/commit"
+    WORKING_DIRECTORY "@work_dir@"
+    RESULT_VARIABLE fetch_result
+    ${ARGN}
+    ${maybe_show_command}
+  )
+  # A fetch that fails may have made the ref.
+  execute_process(
+    COMMAND "@git_EXECUTABLE@" --git-dir=.git update-ref -d refs/cmake/commit
+    WORKING_DIRECTORY "@work_dir@"
+    RESULT_VARIABLE update_ref_result
+    ${maybe_show_command}
+  )
+  if(NOT fetch_result)
+    set(commit_fetched TRUE PARENT_SCOPE)
+  endif()
+endfunction()
+
 get_hash_for_ref(HEAD head_sha error_msg)
 if(head_sha STREQUAL "")
   message(FATAL_ERROR "Failed to get the hash for HEAD:\n${error_msg}")
@@ -48,9 +157,20 @@ if("${can_fetch}" STREQUAL "")
   set(can_fetch "@can_fetch_default@")
 endif()
 
+# A clone of only a commit is for a commit hash. For the name of a branch
+# or tag, first make it what the ordinary shallow clone is, so that the
+# name means what it does there.
+if(can_fetch AND NOT git_hash_algorithm)
+  get_any_branch(any_branch)
+  if(any_branch STREQUAL "")
+    do_fetch()
+  endif()
+endif()
+
 execute_process(
   COMMAND "@git_EXECUTABLE@" --git-dir=.git show-ref "@git_tag@"
   WORKING_DIRECTORY "@work_dir@"
+  RESULT_VARIABLE show_ref_result # Fails if no ref matches, as for a hash.
   OUTPUT_VARIABLE show_ref_output
 )
 if(show_ref_output MATCHES "^[a-z0-9]+[ \\t]+refs/remotes/")
@@ -112,7 +232,21 @@ else()
     if(NOT error_msg STREQUAL "")
       message(DEBUG "${error_msg}")
     endif()
-    do_fetch()
+
+    # For a clone of only a commit, do_fetch() would download the history of
+    # every branch and tag. Try the commit by itself first. do_fetch() may
+    # recover from a server's refusal, so don't show it: some build tools
+    # report git's error as a build error.
+    get_any_branch(any_branch)
+    set(commit_fetched FALSE)
+    if(any_branch STREQUAL "")
+      fetch_missing_shallow_commit(OUTPUT_QUIET ERROR_QUIET)
+    endif()
+
+    if(NOT commit_fetched)
+      do_fetch()
+      fetch_missing_shallow_commit()
+    endif()
     set(checkout_name "@git_tag@")
 
   else()
@@ -144,6 +278,7 @@ if(git_update_strategy MATCHES "^REBASE(_CHECKOUT)?$")
     OUTPUT_STRIP_TRAILING_WHITESPACE
     # Don't test for an error. If this isn't a branch, we get a non-zero error
     # code but empty output.
+    RESULT_VARIABLE symbolic_ref_result
   )
 
   if(current_branch STREQUAL "")
@@ -200,11 +335,24 @@ endif()
 
 if(git_update_strategy STREQUAL "CHECKOUT")
   execute_process(
-    COMMAND "@git_EXECUTABLE@" --git-dir=.git checkout "${checkout_name}"
+    COMMAND "@git_EXECUTABLE@" --git-dir=.git checkout "${checkout_name}" @git_checkout_explicit--@
     WORKING_DIRECTORY "@work_dir@"
-    COMMAND_ERROR_IS_FATAL ANY
+    RESULT_VARIABLE error_code
     ${maybe_show_command}
   )
+  if(error_code)
+    # The checkout left the working tree as it was, so put back any changes
+    # stashed above, rather than leave them in the stash.
+    if(need_stash)
+      execute_process(
+        COMMAND "@git_EXECUTABLE@" --git-dir=.git stash pop --index --quiet
+        WORKING_DIRECTORY "@work_dir@"
+        RESULT_VARIABLE pop_result
+        ${maybe_show_command}
+      )
+    endif()
+    message(FATAL_ERROR "Failed to checkout: '${checkout_name}'")
+  endif()
 else()
   execute_process(
     COMMAND "@git_EXECUTABLE@" --git-dir=.git rebase "${checkout_name}"
@@ -218,6 +366,7 @@ else()
     execute_process(
       COMMAND "@git_EXECUTABLE@" --git-dir=.git rebase --abort
       WORKING_DIRECTORY "@work_dir@"
+      RESULT_VARIABLE abort_result
       ${maybe_show_command}
     )
 
@@ -227,6 +376,7 @@ else()
         execute_process(
           COMMAND "@git_EXECUTABLE@" --git-dir=.git stash pop --index --quiet
           WORKING_DIRECTORY "@work_dir@"
+          RESULT_VARIABLE pop_result
           ${maybe_show_command}
           )
       endif()
@@ -257,7 +407,7 @@ else()
     )
 
     execute_process(
-      COMMAND "@git_EXECUTABLE@" --git-dir=.git checkout "${checkout_name}"
+      COMMAND "@git_EXECUTABLE@" --git-dir=.git checkout "${checkout_name}" @git_checkout_explicit--@
       WORKING_DIRECTORY "@work_dir@"
       COMMAND_ERROR_IS_FATAL ANY
       ${maybe_show_command}
@@ -278,6 +428,7 @@ if(need_stash)
     execute_process(
       COMMAND "@git_EXECUTABLE@" --git-dir=.git reset --hard --quiet
       WORKING_DIRECTORY "@work_dir@"
+      RESULT_VARIABLE reset_result
       ${maybe_show_command}
     )
     execute_process(
@@ -291,11 +442,13 @@ if(need_stash)
       execute_process(
         COMMAND "@git_EXECUTABLE@" --git-dir=.git reset --hard --quiet ${head_sha}
         WORKING_DIRECTORY "@work_dir@"
+        RESULT_VARIABLE reset_result
         ${maybe_show_command}
       )
       execute_process(
         COMMAND "@git_EXECUTABLE@" --git-dir=.git stash pop --index --quiet
         WORKING_DIRECTORY "@work_dir@"
+        RESULT_VARIABLE pop_result
         ${maybe_show_command}
       )
       message(FATAL_ERROR "\nFailed to unstash changes in: '@work_dir@'."

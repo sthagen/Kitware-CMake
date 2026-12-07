@@ -11,6 +11,7 @@
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -101,6 +102,12 @@ public:
     std::string Name;
     std::string Comment;
     std::vector<DirectoryTestPrepDependency> Dependencies;
+  };
+
+  enum class FortranFixed
+  {
+    No,
+    Yes,
   };
 
   cmLocalGenerator(cmGlobalGenerator* gg, cmMakefile* makefile);
@@ -216,7 +223,7 @@ public:
                    std::string const& name, cmGeneratorTarget const* target,
                    cmBuildStep compileOrLink, std::string const& lang);
   void AddISPCDependencies(cmGeneratorTarget* target);
-  void AddPchDependencies(cmGeneratorTarget* target);
+  bool AddPchDependencies(cmGeneratorTarget* target);
   void AddUnityBuild(cmGeneratorTarget* target);
   virtual void AddXCConfigSources(cmGeneratorTarget* /* target */) {}
   void AddPerLanguageLinkFlags(std::string& flags,
@@ -354,6 +361,17 @@ public:
   bool GetRealDependency(std::string const& name, std::string const& config,
                          std::string& dep, cmPolicies::PolicyStatus cmp0212);
 
+  /**
+   * Translate a file dependency as given in CMake code to a full path.
+   * - If \a name is a full path, it will be returned.
+   * - If \a name names a source file known to this directory, such as the
+   *   output of a custom command, its full path will be returned.
+   * - Otherwise \a name is treated as a relative path with respect to the
+   *   source directory of this generator if it exists there, or else with
+   *   respect to its binary directory.
+   */
+  std::string GetRealFileDependency(std::string const& name) const;
+
   /** Called from command-line hook to clear dependencies.  */
   virtual void ClearDependencies(cmMakefile* /* mf */, bool /* verbose */) {}
 
@@ -473,6 +491,14 @@ public:
    * Return the source file which has the provided source name as output.
    */
   cmSourcesWithOutput GetSourcesWithOutput(std::string const& name) const;
+
+  /**
+   * Add every path recorded as an output or byproduct of a custom command or
+   * custom target in this directory, as they are keyed for the efficient
+   * full-path lookup of GetSourcesWithOutput.
+   */
+  void AppendOutputsAndByproducts(
+    std::unordered_set<std::string>& outputs) const;
 
   /**
    * Is there a source file that has the provided source name as an output?
@@ -814,11 +840,13 @@ private:
   };
 
   UnitySource WriteUnitySource(
-    cmGeneratorTarget* target, std::vector<std::string> const& configs,
+    cmGeneratorTarget* target, std::string const& lang,
+    std::vector<std::string> const& configs,
     cmRange<std::vector<UnityBatchedSource>::const_iterator> sources,
     cmValue beforeInclude, cmValue afterInclude, std::string filename,
     std::string const& unityFileDirectory, UnityPathMode pathMode) const;
   void WriteUnitySourceInclude(std::ostream& unity_file,
+                               std::string const& lang,
                                cm::optional<std::string> const& cond,
                                std::string const& sf_full_path,
                                cmValue beforeInclude, cmValue afterInclude,
@@ -829,14 +857,15 @@ private:
     std::vector<std::string> const& configs,
     std::vector<UnityBatchedSource> const& filtered_sources,
     cmValue beforeInclude, cmValue afterInclude,
-    std::string const& filename_base, UnityPathMode pathMode,
-    size_t batchSize);
+    std::string const& filename_base, UnityPathMode pathMode, size_t batchSize,
+    FortranFixed fortranFixed = FortranFixed::No);
   std::vector<UnitySource> AddUnityFilesModeGroup(
     cmGeneratorTarget* target, std::string const& lang,
     std::vector<std::string> const& configs,
     std::vector<UnityBatchedSource> const& filtered_sources,
     cmValue beforeInclude, cmValue afterInclude,
-    std::string const& filename_base, UnityPathMode pathMode);
+    std::string const& filename_base, UnityPathMode pathMode,
+    FortranFixed fortranFixed = FortranFixed::No);
 };
 
 namespace detail {

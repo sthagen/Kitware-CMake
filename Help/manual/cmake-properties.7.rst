@@ -131,6 +131,7 @@ Properties on Rules
    /prop_rule/NAME
    /prop_rule/OUTPUT
    /prop_rule/OUTPUT_FILE_SET
+   /prop_rule/OUTPUT_FILE_SET_BASE_DIRS
    /prop_rule/PARENT_RULE
    /prop_rule/SOURCE_CONFIGURATORS
    /prop_rule/USES_TERMINAL
@@ -148,6 +149,7 @@ Properties on Targets
    /prop_tgt/ADDITIONAL_CLEAN_FILES
    /prop_tgt/AIX_EXPORT_ALL_SYMBOLS
    /prop_tgt/AIX_SHARED_LIBRARY_ARCHIVE
+   /prop_tgt/AIX_SHARED_LIBRARY_SYMLINKS
    /prop_tgt/ALIAS_GLOBAL
    /prop_tgt/ALIASED_TARGET
    /prop_tgt/ANDROID_ANT_ADDITIONAL_OPTIONS
@@ -252,6 +254,7 @@ Properties on Targets
    /prop_tgt/DOTNET_SDK
    /prop_tgt/DOTNET_TARGET_FRAMEWORK
    /prop_tgt/DOTNET_TARGET_FRAMEWORK_VERSION
+   /prop_tgt/EMBT_RUNTIME_LIBRARY
    /prop_tgt/EchoString
    /prop_tgt/ENABLE_EXPORTS
    /prop_tgt/EXCLUDE_FROM_ALL
@@ -428,6 +431,7 @@ Properties on Targets
    /prop_tgt/OUTPUT_NAME
    /prop_tgt/OUTPUT_NAME_CONFIG
    /prop_tgt/PCH_INSTANTIATE_TEMPLATES
+   /prop_tgt/PCH_WARNINGS
    /prop_tgt/PCH_WARN_INVALID
    /prop_tgt/PDB_NAME
    /prop_tgt/PDB_NAME_CONFIG
@@ -451,6 +455,7 @@ Properties on Targets
    /prop_tgt/RUNTIME_OUTPUT_NAME_CONFIG
    /prop_tgt/Rust_EDITION
    /prop_tgt/SKIP_BUILD_RPATH
+   /prop_tgt/SKIP_INSTALL_RPATH
    /prop_tgt/SKIP_LINTING
    /prop_tgt/SOURCE_DIR
    /prop_tgt/SOURCE_DIRS

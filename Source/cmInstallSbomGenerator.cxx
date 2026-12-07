@@ -2,11 +2,12 @@
    file LICENSE.rst or https://cmake.org/licensing for details.  */
 #include "cmInstallSbomGenerator.h"
 
+#include <memory>
 #include <ostream>
 #include <utility>
 #include <vector>
 
-#include <cm/memory>
+#include <cmext/string_view>
 
 #include "cmCryptoHash.h"
 #include "cmDiagnosticContext.h"
@@ -15,25 +16,24 @@
 #include "cmInstallType.h"
 #include "cmLocalGenerator.h"
 #include "cmMakefile.h"
+#include "cmMessageType.h"
 #include "cmSbomArguments.h"
 #include "cmScriptGenerator.h"
 #include "cmStringAlgorithms.h"
 #include "cmSystemTools.h"
 
 cmInstallSbomGenerator::cmInstallSbomGenerator(
-  std::vector<cmExportSet*> exportSets, std::string destination,
+  std::vector<cmExportSet*> const& exportSets, std::string destination,
   std::string filePermissions, std::vector<std::string> const& configurations,
   std::string component, MessageLevel message, bool excludeFromAll,
-  cmSbomArguments args, cmDiagnosticContext context)
+  cmSbomArguments const& args, cmDiagnosticContext context)
   : cmInstallGenerator(std::move(destination), configurations,
                        std::move(component), message, excludeFromAll, false,
                        std::move(context))
   , FilePermissions(std::move(filePermissions))
   , SbomFileName(args.GetPackageName())
   , SbomFilePath(cmStrCat(this->Destination, '/', this->SbomFileName))
-  , SbomFormat(args.GetFormat())
-  , Builder(cm::make_unique<cmInstallSbomBuilder>(std::move(args),
-                                                  std::move(exportSets)))
+  , Builder(std::make_unique<cmInstallSbomBuilder>(args, exportSets))
 {
 }
 
@@ -42,8 +42,7 @@ cmInstallSbomGenerator::~cmInstallSbomGenerator() = default;
 bool cmInstallSbomGenerator::Compute(cmLocalGenerator* lg)
 {
   this->LocalGenerator = lg;
-  this->Builder->Compute(lg);
-  return true;
+  return this->Builder->Compute(lg);
 }
 
 bool cmInstallSbomGenerator::CoversTarget(
@@ -68,19 +67,25 @@ void cmInstallSbomGenerator::GenerateScript(std::ostream& os)
   cmCryptoHash hasher(cmCryptoHash::AlgoMD5);
   std::string const tempDir =
     cmStrCat(this->LocalGenerator->GetCurrentBinaryDirectory(),
-             "/CMakeFiles/sbom/", hasher.HashString(this->Destination));
+             "/CMakeFiles/sbom/"_s, hasher.HashString(this->Destination));
   cmSystemTools::MakeDirectory(tempDir);
 
   for (std::string const& c :
        this->LocalGenerator->GetMakefile()->GetGeneratorConfigs(
          cmMakefile::IncludeEmptyConfig)) {
     std::string configName =
-      cmStrCat(tempDir, '/', this->SbomFileName, '-', c, ".spdx.json");
+      cmStrCat(tempDir, '/', this->SbomFileName, '-',
+               c.empty() ? "noconfig" : c, ".spdx.json"_s);
     cmGeneratedFileStream sbomStream(configName);
-    this->TempSbomFiles.emplace(c, configName);
     if (!this->Builder->Generate(sbomStream, c)) {
-      break;
+      if (!cmSystemTools::GetErrorOccurredFlag()) {
+        this->LocalGenerator->IssueMessage(
+          MessageType::FATAL_ERROR,
+          cmStrCat("Could not write SBOM file: "_s, configName));
+      }
+      return;
     }
+    this->TempSbomFiles.emplace(c, std::move(configName));
   }
 
   // Emit the cmake_install.cmake script to copy the file at install time.

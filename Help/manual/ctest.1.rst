@@ -472,6 +472,27 @@ The options for running tests are:
  build directory. If not specified, the current directory is used.
  See also :ctest-dashboard-option:`--build-dir`.
 
+.. option:: --output-dir <path>
+
+ .. versionadded:: 4.6
+
+ Specify the directory in which to write output files.
+
+ CTest writes the files it produces during a run, such as the ``TAG`` file,
+ the logs under ``Temporary``, and the XML files submitted to a dashboard,
+ into a single output directory.  By default this is the ``Testing``
+ directory under the build tree.  This option writes them elsewhere; the
+ path may be outside the build tree, and a relative path is interpreted
+ with respect to the build directory.
+
+ This makes it possible to run more than one :program:`ctest` process
+ against the same build tree, for example to run different subsets of the
+ tests with :ctest-option:`--tests-from-file`, without the processes
+ overwriting each other's output.
+
+ When running a dashboard script, use the :variable:`CTEST_OUTPUT_DIRECTORY`
+ variable instead.
+
 .. option:: --test-output-size-passed <size>
 
  .. versionadded:: 3.4
@@ -630,8 +651,15 @@ The options for running tests are:
 View Help
 =========
 
-To print version details or selected pages from the CMake documentation,
-use one of the following options:
+.. program:: ctest
+
+To print selected pages from the CMake documentation, use
+
+.. code-block:: shell
+
+  ctest --help[-<topic>]
+
+with one of the following options:
 
 .. include:: include/OPTIONS_HELP.rst
 
@@ -841,6 +869,32 @@ a `CDash`_ server. The command-line signature used to submit to `CDash`_ is::
 
 .. _`CDash`: https://www.cdash.org
 
+The :ctest-option:`-D` option has two meanings.  If its value names a
+dashboard, such as ``Experimental`` or ``NightlyTest``, CTest runs that
+dashboard.  Otherwise, the value is treated as a variable definition;
+see :option:`-D \<var\>=\<value\> <ctest-dashboard -D>`.
+
+CTest supports two workflows as a dashboard client:
+
+`Dashboard Client via CTest Command-Line`_
+  Run :option:`ctest -D` or :option:`ctest -M` and :option:`ctest -T`
+  in a build tree configured by a project that includes the :module:`CTest`
+  module.  Settings come from a configuration file the module generates in
+  the build tree.  This is suited to developers submitting results for a
+  local build, such as an ``Experimental`` dashboard.
+
+`Dashboard Client via CTest Script`_
+  Run :option:`ctest -S` with a script that sets the dashboard settings
+  and calls the :ref:`CTest Commands` to run each step.  The script can
+  check out the source tree and create the build tree itself.  This is
+  suited to machines that submit ``Nightly`` or ``Continuous`` dashboards
+  on a schedule.
+
+The `Dashboard Client Steps`_ and `Dashboard Client Modes`_ are common to
+both workflows.  The `Dashboard Client Configuration`_ section documents
+the settings for each step.  See the :guide:`CTest Dashboard Client Guide`
+for an introduction with examples.
+
 Options for Dashboard Client include:
 
 .. option:: -D <dashboard>, --dashboard <dashboard>
@@ -848,12 +902,27 @@ Options for Dashboard Client include:
  Execute dashboard test.
 
  This option tells CTest to act as a CDash client and perform a
- dashboard test.  All tests are ``<Mode><Test>``, where ``<Mode>`` can be
- ``Experimental``, ``Nightly``, and ``Continuous``, and ``<Test>`` can be
- ``Start``, ``Update``, ``Configure``, ``Build``, ``Test``,
- ``Coverage``, and ``Submit``.
+ dashboard test.  The ``<dashboard>`` value may be one of:
 
- If ``<dashboard>`` is not one of the recognized ``<Mode><Test>`` values,
+ ``<Mode>``
+   Run the steps enabled by default for the given mode, where ``<Mode>``
+   is one of the `Dashboard Client Modes`_: ``Experimental``, ``Nightly``,
+   or ``Continuous``.
+
+ ``<Mode><Test>``
+   Run a single step in the given mode, where ``<Test>`` is one of the
+   `Dashboard Client Steps`_: ``Start``, ``Update``, ``Configure``,
+   ``Build``, ``Test``, ``Coverage``, ``MemCheck``, or ``Submit``.
+
+ ``NightlyMemoryCheck``
+   Run the ``Start``, ``Update``, ``Configure``, ``Build``, ``MemCheck``,
+   ``Coverage``, and ``Submit`` steps in ``Nightly`` mode.
+
+ For compatibility, ``MemoryCheck`` is also accepted.  It runs the same
+ steps as ``NightlyMemoryCheck``, except ``Update``, in ``Experimental``
+ mode.  ``<Mode>Purify`` is accepted as an alias for ``<Mode>MemCheck``.
+
+ If ``<dashboard>`` is not one of the above values,
  this will be treated as a variable definition instead (see the
  :ref:`dashboard-options <Dashboard Options>` further below).
 
@@ -878,11 +947,11 @@ Options for Dashboard Client include:
 
  Execute a dashboard for a configuration.
 
- This option tells CTest to load in a configuration script which sets
- a number of parameters such as the binary and source directories.
- Then CTest will do what is required to create and run a dashboard.
- This option basically sets up a dashboard and then runs :option:`ctest -D`
- with the appropriate options.
+ This option tells CTest to run a :manual:`cmake-language(7)` script
+ in which the :ref:`CTest Commands` are available.  The script sets
+ the dashboard configuration, such as the source and binary directories,
+ and calls the commands to run each dashboard step explicitly.
+ See `Dashboard Client via CTest Script`_.
 
 .. option:: -SP <script>, --script-new-process <script>
 
@@ -914,6 +983,12 @@ The available ``<dashboard-options>`` are the following:
  names begin with ``CTEST_``.  In both cases the value overrides the
  corresponding setting from the `Dashboard Client Configuration`_ file
  (e.g., ``DartConfiguration.tcl``) when using :ctest-option:`-T`.
+
+ .. versionchanged:: 4.4
+   The ``<var>=<value>`` form was added, and definitions override
+   `Dashboard Client Configuration`_ settings when using
+   :ctest-option:`-T`.  Previously, definitions were only passed to
+   :ctest-option:`-S` scripts.
 
  .. note::
    These definitions set CTest script variables
@@ -1081,6 +1156,16 @@ CTest defines three modes of operation as a dashboard client:
   It enables the ``Start``, ``Configure``, ``Build``, ``Test``, ``Coverage``,
   and ``Submit`` steps by default.
 
+By default, CDash displays each submission in a group named after its mode.
+The :ctest-dashboard-option:`--group` option, or the ``GROUP`` option of the
+:command:`ctest_start` command, selects a different group.
+
+CTest also tags each submission with a date.  In ``Nightly`` mode, the
+date is computed relative to the :variable:`CTEST_NIGHTLY_START_TIME`
+setting so that all submissions from one night share a date.  The
+:ctest-dashboard-option:`--tomorrow-tag` option uses the next day's date
+instead.
+
 Dashboard Client via CTest Command-Line
 ---------------------------------------
 
@@ -1120,6 +1205,20 @@ generated by the :module:`CTest` module if included by the project.
 The module uses variables to obtain a value for each setting
 as documented with the settings below.
 
+For example, to configure and build a project that includes the
+:module:`CTest` module, then submit an ``Experimental`` dashboard
+from its build tree:
+
+.. code-block:: shell
+
+  cmake -S <path-to-source> -B <path-to-build>
+  cmake --build <path-to-build>
+  cd <path-to-build>
+  ctest -D Experimental
+
+The :module:`CTest` module also adds :ref:`dashboard targets
+<CTest Dashboard Targets>` that run the same steps from the build system.
+
 .. _`CTest Script`:
 
 Dashboard Client via CTest Script
@@ -1138,6 +1237,29 @@ The ``<script>`` file must call :ref:`CTest Commands` commands
 to run testing steps explicitly as documented below.  The commands
 obtain `Dashboard Client Configuration`_ settings from their
 arguments or from variables set in the script.
+
+For example, a minimal script that configures, builds, and tests a
+project and submits an ``Experimental`` dashboard is:
+
+.. code-block:: cmake
+
+  set(CTEST_SITE "my-machine")
+  set(CTEST_BUILD_NAME "linux-gcc")
+  set(CTEST_SOURCE_DIRECTORY "/path/to/source")
+  set(CTEST_BINARY_DIRECTORY "/path/to/build")
+  set(CTEST_CMAKE_GENERATOR "Ninja")
+
+  ctest_start(Experimental)
+  ctest_configure()
+  ctest_build()
+  ctest_test()
+  ctest_submit()
+
+The :command:`ctest_start` command reads the ``CTestConfig.cmake`` file
+from the source or binary directory, if one exists, to obtain settings
+such as :variable:`CTEST_SUBMIT_URL`.
+
+.. _`Dashboard Client Configuration`:
 
 Dashboard Client Configuration
 ==============================
@@ -1172,6 +1294,25 @@ Configuration settings include:
 
   * `CTest Script`_ variable: :variable:`CTEST_SOURCE_DIRECTORY`
   * :module:`CTest` module variable: :variable:`PROJECT_SOURCE_DIR`
+
+``BuildName``
+  Describe the dashboard client platform with a short string.
+  (Operating system, compiler, etc.)
+  In a `CTest Script`_, :command:`ctest_start` initializes this setting
+  from :variable:`CTEST_BUILD_NAME`.
+
+  * `CTest Script`_ variable: :variable:`CTEST_BUILD_NAME`
+  * :module:`CTest` module variable: ``BUILDNAME``
+
+``Site``
+  Describe the dashboard client host site with a short string.
+  (Hostname, domain, etc.)
+  In a `CTest Script`_, :command:`ctest_start` initializes this setting
+  from :variable:`CTEST_SITE`.
+
+  * `CTest Script`_ variable: :variable:`CTEST_SITE`
+  * :module:`CTest` module variable: ``SITE``,
+    initialized by the :command:`site_name` command
 
 ``CheckoutCommand``
   Command-line to run before the start step to initialize the source
@@ -1386,8 +1527,16 @@ Configuration settings include:
   ``BuildDirectory`` setting.
 
   * `CTest Script`_ variable: :variable:`CTEST_CONFIGURE_COMMAND`
-  * :module:`CTest` module variable: :variable:`CMAKE_COMMAND`
-    followed by :variable:`PROJECT_SOURCE_DIR`
+  * :module:`CTest` module variable: none, the module runs
+    :variable:`CMAKE_COMMAND` with :variable:`PROJECT_SOURCE_DIR`
+    as its only argument
+
+``ConfigureOptions``
+  A semicolon-separated list of command-line options to pass to CMake
+  when ``ConfigureCommand`` is not set.
+
+  * `CTest Script`_ variable: :variable:`CTEST_CONFIGURE_OPTIONS`
+  * :module:`CTest` module variable: none
 
 ``LabelsForSubprojects``
   Specify a semicolon-separated list of labels that will be treated as
@@ -1403,21 +1552,21 @@ Configuration settings include:
   The CMake generator to use for the configure step when
   ``ConfigureCommand`` is not set.
 
-  * `CTest Script`_ variable: ``CTEST_CMAKE_GENERATOR``
+  * `CTest Script`_ variable: :variable:`CTEST_CMAKE_GENERATOR`
   * :module:`CTest` module variable: none
 
 ``CMakeGeneratorPlatform``
   The CMake generator platform to use for the configure step when
   ``ConfigureCommand`` is not set.
 
-  * `CTest Script`_ variable: ``CTEST_CMAKE_GENERATOR_PLATFORM``
+  * `CTest Script`_ variable: :variable:`CTEST_CMAKE_GENERATOR_PLATFORM`
   * :module:`CTest` module variable: none
 
 ``CMakeGeneratorToolset``
   The CMake generator toolset to use for the configure step when
   ``ConfigureCommand`` is not set.
 
-  * `CTest Script`_ variable: ``CTEST_CMAKE_GENERATOR_TOOLSET``
+  * `CTest Script`_ variable: :variable:`CTEST_CMAKE_GENERATOR_TOOLSET`
   * :module:`CTest` module variable: none
 
 .. _`CTest Build Step`:
@@ -1481,14 +1630,14 @@ Configuration settings include:
   Additional flags to pass to the build tool when building the project.
   Only used when ``MakeCommand`` is not set explicitly.
 
-  * `CTest Script`_ variable: ``CTEST_BUILD_FLAGS``
+  * `CTest Script`_ variable: :variable:`CTEST_BUILD_FLAGS`
   * :module:`CTest` module variable: none
 
 ``BuildTarget``
   Specify a specific target to build instead of the default target.
   Only used when ``MakeCommand`` is not set explicitly.
 
-  * `CTest Script`_ variable: ``CTEST_BUILD_TARGET``
+  * `CTest Script`_ variable: :variable:`CTEST_BUILD_TARGET`
   * :module:`CTest` module variable: none
 
 .. _`CTest Test Step`:
@@ -1560,6 +1709,56 @@ Configuration settings include:
     Any existing ``<directory>/<test-name>_*.profraw`` files for a test
     are removed before running the test.  Any existing ``LLVM_PROFILE_FILE``
     environment variable is ignored.
+
+  ``CMAKE``
+    .. versionadded:: 4.6
+
+    This value records coverage of the CMake language code that each test
+    runs, for example the :option:`cmake -P` scripts and the projects that
+    the test configures.  See the :envvar:`CMAKE_LISTFILE_COVERAGE_DIR`
+    environment variable for what gets recorded.
+
+    Before each test, CTest removes any
+    ``<directory>/<test-name>.cmake-coverage.info`` file and
+    ``<directory>/<test-name>_cmake-coverage`` folder that an earlier run
+    left, and creates that folder again, empty.  ``<directory>``
+    is the absolute path to the directory where the ``CTestTestfile.cmake``
+    that describes the test is located.  CTest runs the test with the
+    :envvar:`CMAKE_LISTFILE_COVERAGE_DIR` environment variable set to the
+    folder, so each :program:`cmake` and :program:`ctest` process of the
+    test records into it.  Any existing value of the variable is ignored.
+
+    After the test, CTest merges the lcov tracefiles in the folder into
+    ``<directory>/<test-name>.cmake-coverage.info`` and removes the folder.
+    The merge adds the hit counts of each line, each function and each branch.
+    The merged file leaves out the files under the ``BuildDirectory`` setting,
+    such as files that CMake generates and the projects that
+    :command:`try_compile` configures, unless that setting is the same as
+    the ``SourceDirectory`` setting.  The merged file has one ``TN:``
+    record that holds the test name, with each character other than a
+    letter, a digit or ``_`` replaced by ``_``.  The file name keeps the
+    real test name.  A test that runs no CMake language code, or only code
+    under the build tree, gets no file.
+
+    Coverage problems do not change the result of a test.  CTest reports
+    them as warnings:
+
+    * If CTest cannot create the folder, it runs the test without the
+      variable, and the test gets no file.
+    * If a file in the folder cannot be read, CTest skips it and merges
+      the others.  It keeps the folder for inspection.
+    * If CTest cannot write the merged file, it keeps the folder.
+    * If a test times out, CTest stops its processes, and their data is
+      lost.  CTest reports that the coverage of the test is incomplete.
+
+    As with ``LLVM-COV``, a test name that contains ``/`` gives nested
+    folders, and with :option:`ctest --repeat`, only the data of the last
+    run of a test is kept.
+
+    The variable set for a test applies only to the test.  CTest records
+    coverage of the CMake language code that it runs itself, such as
+    ``CTestTestfile.cmake`` files and :ref:`Dashboard Client` scripts, only
+    if :envvar:`CMAKE_LISTFILE_COVERAGE_DIR` is set when CTest starts.
 
   If no value is specified, no work is done and nothing is added to the
   environment.
@@ -1716,13 +1915,6 @@ Arguments to the command may specify some of the step settings.
 
 Configuration settings include:
 
-``BuildName``
-  Describe the dashboard client platform with a short string.
-  (Operating system, compiler, etc.)
-
-  * `CTest Script`_ variable: :variable:`CTEST_BUILD_NAME`
-  * :module:`CTest` module variable: ``BUILDNAME``
-
 ``CDashVersion``
   Legacy option.  Not used.
 
@@ -1820,14 +2012,6 @@ Configuration settings include:
   * `CTest Script`_ variable: :variable:`CTEST_SCP_COMMAND`
   * :module:`CTest` module variable: ``SCPCOMMAND``
 
-``Site``
-  Describe the dashboard client host site with a short string.
-  (Hostname, domain, etc.)
-
-  * `CTest Script`_ variable: :variable:`CTEST_SITE`
-  * :module:`CTest` module variable: ``SITE``,
-    initialized by the :command:`site_name` command
-
 ``SubmitURL``
   The ``http`` or ``https`` URL of the dashboard server to send the submission
   to.
@@ -1869,7 +2053,7 @@ Configuration settings include:
   CTest will not start additional steps once the remaining time drops
   below two minutes.
 
-  * `CTest Script`_ variable: ``CTEST_TIME_LIMIT``
+  * `CTest Script`_ variable: :variable:`CTEST_TIME_LIMIT`
   * :module:`CTest` module variable: none
 
 ``TLSVersion``
@@ -2286,8 +2470,8 @@ Job Server Integration
 
 .. versionadded:: 3.29
 
-.. versionchanged:: 4.5
-  Added support for job server integration on Windows.
+.. versionadded:: 4.5
+  Integration is now implemented on Windows.
 
 When running under the context of a `Job Server`_, CTest shares its job slots.
 This is independent of the :prop_test:`PROCESSORS` test property, which still
@@ -2297,7 +2481,7 @@ when the test finishes.
 
 For example, consider the ``Makefile``:
 
-.. literalinclude:: CTEST_EXAMPLE_MAKEFILE_JOB_SERVER.make
+.. literalinclude:: include/CTEST_EXAMPLE_MAKEFILE_JOB_SERVER.make
   :language: make
 
 When invoked via ``make -j 2 test``, CTest connects to the job server, acquires

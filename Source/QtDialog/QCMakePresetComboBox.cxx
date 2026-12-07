@@ -18,14 +18,12 @@ QCMakePresetComboBox::QCMakePresetComboBox(QWidget* parent)
                      this->m_resetting = false;
                      this->emitPresetChanged();
                    });
-  QObject::connect(
-    this,
-    static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
-    this, [this](int /*row*/) {
-      if (!this->m_resetting) {
-        this->emitPresetChanged();
-      }
-    });
+  QObject::connect(this, &QComboBox::currentIndexChanged, this,
+                   [this](int /*row*/) {
+                     if (!this->m_resetting) {
+                       this->emitPresetChanged();
+                     }
+                   });
 }
 
 QVector<QCMakePreset> const& QCMakePresetComboBox::presets() const
@@ -58,7 +56,7 @@ void QCMakePresetComboBox::setPresetName(QString const& name)
 void QCMakePresetComboBox::emitPresetChanged()
 {
   if (this->presetName() != this->m_lastPreset) {
-    emit this->presetChanged(this->presetName());
+    Q_EMIT this->presetChanged(this->presetName());
     this->m_lastPreset = this->presetName();
   }
 }

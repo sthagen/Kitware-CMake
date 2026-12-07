@@ -83,11 +83,7 @@ bool EnvironmentSearchFilter::filterAcceptsRow(int row,
   auto* model = this->sourceModel();
   auto key =
     model->data(model->index(row, 0, parent), Qt::DisplayRole).toString();
-#if (QT_VERSION >= QT_VERSION_CHECK(5, 15, 0))
   return key.contains(this->filterRegularExpression());
-#else
-  return key.contains(this->filterRegExp());
-#endif
 }
 
 EnvironmentDialog::EnvironmentDialog(QProcessEnvironment const& environment,
@@ -113,7 +109,7 @@ EnvironmentDialog::EnvironmentDialog(QProcessEnvironment const& environment,
   QObject::connect(this->RemoveEntry, &QAbstractButton::clicked, this,
                    &EnvironmentDialog::removeSelectedEntries);
   QObject::connect(
-    this->Search, &QLineEdit::textChanged, [this](QString const& text) {
+    this->Search, &QLineEdit::textChanged, this, [this](QString const& text) {
       bool const valid = QtCMake::setSearchFilter(this->m_filter, text);
       QtCMake::setSearchFilterColor(this->Search, valid);
     });
@@ -186,12 +182,13 @@ void EnvironmentDialog::addEntry()
 
 void EnvironmentDialog::removeSelectedEntries()
 {
-  QModelIndexList idxs = this->Environment->selectionModel()->selectedRows();
+  QModelIndexList const idxs =
+    this->Environment->selectionModel()->selectedRows();
   QList<QPersistentModelIndex> pidxs;
-  foreach (QModelIndex const& i, idxs) {
+  for (QModelIndex const& i : idxs) {
     pidxs.append(i);
   }
-  foreach (QPersistentModelIndex const& pi, pidxs) {
+  for (QPersistentModelIndex const& pi : pidxs) {
     this->Environment->model()->removeRow(pi.row(), pi.parent());
   }
 }

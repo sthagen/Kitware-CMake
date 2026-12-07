@@ -99,13 +99,14 @@ the provided regular expression and replacement strings.
   .. versionadded:: 4.5
 
   Specify a list of targets or files that must be built before the test
-  discovery can run.
+  discovery can run.  A relative file path is interpreted with respect to the
+  current source directory if the file exists there, and otherwise with respect
+  to the current binary directory.
 
-  When the :variable:`CMAKE_TEST_BUILD_DEPENDS` variable is enabled with the
-  :ref:`Ninja Generators`, :generator:`FASTBuild`, or :ref:`Makefile
-  Generators`, these dependencies are built by the ``test_prep/all`` target.
-  If ``COMMAND`` names an executable target created by
-  :command:`add_executable`, that target is also added automatically.
+  When :ref:`Test Preparation Targets` are not disabled, these dependencies are
+  built by the ``test_prep/all`` target.  If ``COMMAND`` names an executable
+  target created by :command:`add_executable`, that target is also added
+  automatically.
 
   Individual ``test_prep/<test-name>`` targets are not created for discovered
   tests because their names are not known at generation time.
@@ -115,6 +116,11 @@ the provided regular expression and replacement strings.
   :ctest-option:`--out-of-date` behavior of :manual:`ctest(1)`.
 
   Tests with missing build dependencies will not be run.
+
+  .. versionchanged:: 4.6
+    Entries may be specified using
+    :manual:`generator expressions <cmake-generator-expressions(7)>`,
+    evaluated as for the ``BUILD_DEPENDS`` option of :command:`add_test`.
 
 CTest executes the discovery step to obtain the list of tests and then runs
 each discovered test using the command-line produced by ``COMMAND`` together

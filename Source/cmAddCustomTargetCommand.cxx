@@ -2,10 +2,11 @@
    file LICENSE.rst or https://cmake.org/licensing for details.  */
 #include "cmAddCustomTargetCommand.h"
 
+#include <memory>
 #include <utility>
 
-#include <cm/memory>
 #include <cm/optional>
+#include <cmext/string_view>
 
 #include "cmCustomCommand.h"
 #include "cmCustomCommandLines.h"
@@ -32,9 +33,10 @@ bool cmAddCustomTargetCommand(std::vector<std::string> const& args,
 
   // Check the target name.
   if (targetName.find_first_of("/\\") != std::string::npos) {
-    status.SetError(cmStrCat("called with invalid target name \"", targetName,
+    status.SetError(cmStrCat("called with invalid target name \""_s,
+                             targetName,
                              "\".  Target names may not contain a slash.  "
-                             "Use ADD_CUSTOM_COMMAND to generate files."));
+                             "Use ADD_CUSTOM_COMMAND to generate files."_s));
     return false;
   }
 
@@ -207,7 +209,7 @@ bool cmAddCustomTargetCommand(std::vector<std::string> const& args,
   }
 
   // Add the utility target to the makefile.
-  auto cc = cm::make_unique<cmCustomCommand>();
+  auto cc = std::make_unique<cmCustomCommand>();
   cc->SetWorkingDirectory(working_directory);
   cc->SetByproducts(byproducts);
   cc->SetDepends(depends);

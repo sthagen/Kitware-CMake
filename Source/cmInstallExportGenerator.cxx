@@ -6,15 +6,19 @@
 #include <ostream>
 #include <utility>
 
+#include <cmext/string_view>
+
 #include "cmCryptoHash.h"
 #include "cmDiagnosticContext.h"
 #include "cmExportInstallFileGenerator.h"
 #include "cmExportSet.h"
+#include "cmGeneratorTarget.h"
 #include "cmInstallType.h"
 #include "cmLocalGenerator.h"
 #include "cmScriptGenerator.h"
 #include "cmStringAlgorithms.h"
 #include "cmSystemTools.h"
+#include "cmTargetExport.h"
 
 cmInstallExportGenerator::cmInstallExportGenerator(
   cmExportSet* exportSet, std::string destination, std::string filePermissions,
@@ -42,12 +46,29 @@ bool cmInstallExportGenerator::Compute(cmLocalGenerator* lg)
   return this->ExportSet->Compute(lg);
 }
 
+void cmInstallExportGenerator::GetInstallBuildDependencies(
+  std::string const&, std::vector<BuildDependency>& dependencies) const
+{
+  if (this->CxxModulesDirectory.empty()) {
+    return;
+  }
+
+  // Module export metadata is generated during the target's build.
+  for (auto const& targetExport : this->ExportSet->GetTargetExports()) {
+    auto const* target = targetExport->Target;
+    if (!targetExport->NamelinkOnly && target &&
+        target->HaveCxx20ModuleSources()) {
+      dependencies.push_back({ target, BuildDependencyType::Normal });
+    }
+  }
+}
+
 std::string cmInstallExportGenerator::TempDirCalculate() const
 {
   // Choose a temporary directory in which to generate the import
   // files to be installed.
   std::string path = cmStrCat(
-    this->LocalGenerator->GetCurrentBinaryDirectory(), "/CMakeFiles/Export");
+    this->LocalGenerator->GetCurrentBinaryDirectory(), "/CMakeFiles/Export"_s);
   if (this->Destination.empty()) {
     return path;
   }
@@ -77,8 +98,8 @@ void cmInstallExportGenerator::GenerateScript(std::ostream& os)
 {
   // Skip empty sets.
   if (this->ExportSet->GetTargetExports().empty()) {
-    cmSystemTools::Error(cmStrCat("INSTALL(", this->InstallSubcommand(),
-                                  ") given unknown export \"",
+    cmSystemTools::Error(cmStrCat("INSTALL("_s, this->InstallSubcommand(),
+                                  ") given unknown export \""_s,
                                   this->ExportSet->GetName(), '"'));
     return;
   }
@@ -142,7 +163,7 @@ void cmInstallExportGenerator::GenerateScriptConfigs(std::ostream& os,
 
     // Remove old per-configuration export files if the main changes.
     std::string installedDir =
-      cmStrCat("$ENV{DESTDIR}",
+      cmStrCat("$ENV{DESTDIR}"_s,
                ConvertToAbsoluteDestination(cxxModuleDestination), '/');
     std::string installedFile = cmStrCat(installedDir, cxxModuleFilename);
     os << indent << "if(EXISTS \"" << installedFile << "\")\n";
@@ -207,7 +228,7 @@ void cmInstallExportGenerator::GenerateScriptActions(std::ostream& os,
   if (!configImportFilesGlob.empty()) {
     // Remove old per-configuration export files if the main changes.
     std::string installedDir = cmStrCat(
-      "$ENV{DESTDIR}", ConvertToAbsoluteDestination(this->Destination), '/');
+      "$ENV{DESTDIR}"_s, ConvertToAbsoluteDestination(this->Destination), '/');
     std::string installedFile = cmStrCat(installedDir, this->FileName);
     os << indent << "if(EXISTS \"" << installedFile << "\")\n";
     Indent indentN = indent.Next();

@@ -41,9 +41,12 @@ application links to and copy them to the install location.
   ]])
 
 The CPack AppImage generator will generate a default `AppRun`_ based on the
-provided ``.desktop`` entry.  Alternatively, if a custom ``AppRun`` is
-installed, e.g., via the :command:`install` command, it will be used instead
-of the generated one.
+provided ``.desktop`` entry.  Alternatively, a custom ``AppRun`` can be
+provided by setting :variable:`CPACK_APPIMAGE_APPRUN_FILE`, or by installing
+it to the top level of the AppDir, e.g., via the :command:`install` command.
+In both cases it will be used instead of the generated one.  The variable
+is preferred because it does not depend on
+:variable:`CPACK_PACKAGING_INSTALL_PREFIX`.
 
 .. _`AppRun`: https://docs.appimage.org/introduction/software-overview.html#apprun
 
@@ -54,6 +57,14 @@ Qt plugins.
 
 You must also set :variable:`CPACK_PACKAGE_ICON` with the same value
 listed in the Desktop file.
+
+.. note::
+
+  The ``appimagetool`` uses environment variables to define its behavior.
+  These variables are exposed here for convenience, but it is also possible
+  to pass environment variables to it by setting the environment of a
+  :ref:`Package Preset` in a ``CMakePresets.json`` file, see
+  :manual:`cmake-presets(7)`.
 
 Variables Specific to CPack AppImage Generator
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -82,6 +93,16 @@ Variables Specific to CPack AppImage Generator
   must include an ``Icon`` entry that matches :variable:`CPACK_PACKAGE_ICON`
   without the file extension.  The actual installed location of the icon
   should follow the freedesktop.org specification.
+
+  :Default: Unset
+
+.. variable:: CPACK_APPIMAGE_APPRUN_FILE
+
+  .. versionadded:: 4.6
+
+  Absolute path to a custom ``AppRun`` file.  The file is copied to the top
+  level of the AppDir and made executable, taking precedence over both the
+  generated ``AppRun`` and an ``AppRun`` installed by the project.
 
   :Default: Unset
 
@@ -153,3 +174,40 @@ Variables Specific to CPack AppImage Generator
   :variable:`CPACK_APPIMAGE_SIGN`.
 
   :Default: Unset
+
+.. variable:: CPACK_APPIMAGE_SIGN_PASSPHRASE
+
+  .. versionadded:: 4.6
+
+  If the :variable:`CPACK_APPIMAGE_SIGN_KEY` is encrypted and requires a
+  passphrase to be used for signing (and, for some reason, GnuPG cannot be
+  used interactively, e.g., in a CI environment), this environment variable
+  can be used to safely pass the key.
+
+  :Default: Unset
+
+.. variable:: CPACK_APPIMAGE_ARCH
+
+  .. versionadded:: 4.6
+
+  Architecture of the AppImage, passed to ``appimagetool`` in the ``ARCH``
+  environment variable.  The :module:`CPack` module derives it from the
+  :variable:`CMAKE_SYSTEM_PROCESSOR` of the project, so it matches the target
+  when cross-compiling.  The supported values are ``x86_64``, ``i686``,
+  ``aarch64``, and ``armhf``.
+
+  It needs to be set when the processor cannot be mapped to one of those
+  values and ``appimagetool`` cannot automatically determine the architecture
+  of the binaries inside the AppDir to choose a suitable runtime (e.g., when
+  binaries for multiple architectures or just shell scripts are contained in
+  there).
+
+  :Default: Derived from :variable:`CMAKE_SYSTEM_PROCESSOR` on Linux
+
+.. variable:: CPACK_APPIMAGE_VERSION
+
+  .. versionadded:: 4.6
+
+  This value will be inserted by appimagetool into the root desktop file.
+
+  :Default: :variable:`CPACK_PACKAGE_VERSION`

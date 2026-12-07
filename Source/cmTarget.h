@@ -281,6 +281,10 @@ public:
   //! Return whether to archive shared library or not on AIX.
   bool IsArchivedAIXSharedLibrary() const;
 
+  //! Return whether a plain AIX shared object gets VERSION/SOVERSION
+  //! file names and symlinks.
+  bool IsAIXSharedLibraryWithSymlinks() const;
+
   //! Return whether this target is an executable Bundle on Apple.
   bool IsAppBundleOnApple() const;
 
@@ -324,6 +328,10 @@ public:
   //! Control if the target generates object files for module interfaces
   bool CxxModuleNeedsInterfaceObjects() const;
   void SetCxxModuleNeedsInterfaceObjects(bool);
+
+  //! Internal options preserved when replacing synthetic compile options.
+  void AddCxxModuleSynthCompileOption(BT<std::string> option);
+  cmBTStringRange GetCxxModuleSynthCompileOptions() const;
 
   BTs<std::string> const* GetLanguageStandardProperty(
     std::string const& propertyName) const;

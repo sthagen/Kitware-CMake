@@ -331,6 +331,7 @@ function(CMAKE_DETERMINE_COMPILER_ID lang flagvar src)
 
   set(_variant "")
   if("x${CMAKE_${lang}_COMPILER_ID}" STREQUAL "xClang"
+    OR "x${CMAKE_${lang}_COMPILER_ID}" STREQUAL "xDPClang"
     OR "x${CMAKE_${lang}_COMPILER_ID}" STREQUAL "xIntelLLVM")
     if("x${CMAKE_${lang}_SIMULATE_ID}" STREQUAL "xMSVC")
       if(CMAKE_GENERATOR MATCHES "Visual Studio")
@@ -360,6 +361,7 @@ function(CMAKE_DETERMINE_COMPILER_ID lang flagvar src)
   elseif("x${CMAKE_${lang}_COMPILER_ID}" STREQUAL "xGNU"
     OR "x${CMAKE_${lang}_COMPILER_ID}" STREQUAL "xAdaptiveCpp"
     OR "x${CMAKE_${lang}_COMPILER_ID}" STREQUAL "xAppleClang"
+    OR "x${CMAKE_${lang}_COMPILER_ID}" STREQUAL "xEMBTClang"
     OR "x${CMAKE_${lang}_COMPILER_ID}" STREQUAL "xFujitsuClang"
     OR "x${CMAKE_${lang}_COMPILER_ID}" STREQUAL "xIBMClang"
     OR "x${CMAKE_${lang}_COMPILER_ID}" STREQUAL "xTIClang")
@@ -374,7 +376,7 @@ function(CMAKE_DETERMINE_COMPILER_ID lang flagvar src)
   # for C++ and the GNU-frontend variant.
   set(CMAKE_${lang}_COMPILER_CLANG_RESOURCE_DIR "")
   if ("x${lang}" STREQUAL "xCXX" AND
-      "x${CMAKE_${lang}_COMPILER_ID}" STREQUAL "xClang" AND
+      CMAKE_${lang}_COMPILER_ID MATCHES "^(Clang|DPClang|EMBTClang)$" AND
       "x${CMAKE_${lang}_COMPILER_FRONTEND_VARIANT}" STREQUAL "xGNU")
     execute_process(
       COMMAND "${CMAKE_${lang}_COMPILER}"
@@ -398,6 +400,7 @@ function(CMAKE_DETERMINE_COMPILER_ID lang flagvar src)
   if ("x${lang}" STREQUAL "xCXX" AND
       EXISTS "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/${lang}-DetectStdlib.h" AND
       ("x${CMAKE_${lang}_COMPILER_ID}" STREQUAL "xClang") OR
+      ("x${CMAKE_${lang}_COMPILER_ID}" STREQUAL "xDPClang") OR
       ("x${CMAKE_${lang}_COMPILER_ID}" STREQUAL "xGNU"))
     # See #20851 for a proper abstraction for this.
 
@@ -411,15 +414,15 @@ function(CMAKE_DETERMINE_COMPILER_ID lang flagvar src)
       set(_inc_opt -imsvc)
     endif ()
     if (_inc_opt)
-      foreach(_inc_path IN LISTS CMAKE_CXX_STANDARD_INCLUDE_DIRECTORIES)
-        list(APPEND _inc_dirs "${_inc_opt}" "${_inc_path}")
-      endforeach()
+      set(_inc_dirs "${CMAKE_CXX_STANDARD_INCLUDE_DIRECTORIES}")
+      list(FILTER _inc_dirs EXCLUDE REGEX "^$")
+      list(TRANSFORM _inc_dirs PREPEND "${_inc_opt}")
     endif ()
 
     # Locate the standard library headers selected by Clang, including toolsets
     # discovered by the driver without a developer command prompt environment.
     set(_stdlib_trace_flags)
-    if (CMAKE_${lang}_COMPILER_ID STREQUAL "Clang")
+    if (CMAKE_${lang}_COMPILER_ID MATCHES "^(Clang|DPClang)$")
       if (CMAKE_${lang}_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
         list(APPEND _stdlib_trace_flags -clang:-H)
       else ()
@@ -522,6 +525,7 @@ function(CMAKE_DETERMINE_COMPILER_ID lang flagvar src)
   set(CMAKE_${lang}_HOST_COMPILER_ID "${CMAKE_${lang}_HOST_COMPILER_ID}" PARENT_SCOPE)
   set(CMAKE_${lang}_HOST_COMPILER_VERSION "${CMAKE_${lang}_HOST_COMPILER_VERSION}" PARENT_SCOPE)
   set(CMAKE_${lang}_STANDARD_COMPUTED_DEFAULT "${CMAKE_${lang}_STANDARD_COMPUTED_DEFAULT}" PARENT_SCOPE)
+  set(CMAKE_${lang}_STANDARD_COMPUTED_DEFAULT_UNKNOWN "${CMAKE_${lang}_STANDARD_COMPUTED_DEFAULT_UNKNOWN}" PARENT_SCOPE)
   set(CMAKE_${lang}_EXTENSIONS_COMPUTED_DEFAULT "${CMAKE_${lang}_EXTENSIONS_COMPUTED_DEFAULT}" PARENT_SCOPE)
   set(CMAKE_${lang}_COMPILER_PRODUCED_OUTPUT "${COMPILER_${lang}_PRODUCED_OUTPUT}" PARENT_SCOPE)
   set(CMAKE_${lang}_COMPILER_PRODUCED_FILES "${COMPILER_${lang}_PRODUCED_FILES}" PARENT_SCOPE)
@@ -1228,6 +1232,9 @@ function(CMAKE_DETERMINE_COMPILER_ID_CHECK lang file)
       if("${info}" MATCHES "INFO:standard_default\\[([^]\"]*)\\]")
         set(CMAKE_${lang}_STANDARD_COMPUTED_DEFAULT "${CMAKE_MATCH_1}")
       endif()
+      if("${info}" MATCHES "INFO:standard_default_unknown\\[([^]\"]*)\\]")
+        set(CMAKE_${lang}_STANDARD_COMPUTED_DEFAULT_UNKNOWN "${CMAKE_MATCH_1}")
+      endif()
       if("${info}" MATCHES "INFO:extensions_default\\[([^]\"]*)\\]")
         set(CMAKE_${lang}_EXTENSIONS_COMPUTED_DEFAULT "${CMAKE_MATCH_1}")
       endif()
@@ -1339,6 +1346,7 @@ function(CMAKE_DETERMINE_COMPILER_ID_CHECK lang file)
   set(CMAKE_${lang}_SIMULATE_VERSION "${CMAKE_${lang}_SIMULATE_VERSION}" PARENT_SCOPE)
   set(COMPILER_QNXNTO "${COMPILER_QNXNTO}" PARENT_SCOPE)
   set(CMAKE_${lang}_STANDARD_COMPUTED_DEFAULT "${CMAKE_${lang}_STANDARD_COMPUTED_DEFAULT}" PARENT_SCOPE)
+  set(CMAKE_${lang}_STANDARD_COMPUTED_DEFAULT_UNKNOWN "${CMAKE_${lang}_STANDARD_COMPUTED_DEFAULT_UNKNOWN}" PARENT_SCOPE)
   set(CMAKE_${lang}_EXTENSIONS_COMPUTED_DEFAULT "${CMAKE_${lang}_EXTENSIONS_COMPUTED_DEFAULT}" PARENT_SCOPE)
   set(CMAKE_${lang}_HOST_COMPILER_ID "${CMAKE_${lang}_HOST_COMPILER_ID}" PARENT_SCOPE)
   set(CMAKE_${lang}_HOST_COMPILER_VERSION "${CMAKE_${lang}_HOST_COMPILER_VERSION}" PARENT_SCOPE)

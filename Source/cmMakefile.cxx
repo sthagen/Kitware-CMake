@@ -10,11 +10,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
+#include <memory>
 #include <sstream>
 #include <utility>
 
-#include <cm/iterator>
-#include <cm/memory>
 #include <cm/optional>
 #include <cm/type_traits> // IWYU pragma: keep
 #include <cm/vector>
@@ -70,6 +70,7 @@
 #include "cmake.h"
 
 #ifndef CMAKE_BOOTSTRAP
+#  include "cmListFileCoverage.h"
 #  include "cmMakefileProfilingData.h"
 #  include "cmVariableWatch.h"
 #endif
@@ -138,19 +139,15 @@ public:
     if (cmValue c = this->Makefile->GetDefinition(kCMAKE_CURRENT_LIST_FILE)) {
       this->OldCurrent = *c;
       this->Makefile->AddDefinition(kCMAKE_PARENT_LIST_FILE, this->OldCurrent);
-      this->Makefile->MarkVariableAsUsed(kCMAKE_PARENT_LIST_FILE);
     }
     this->Makefile->AddDefinition(kCMAKE_CURRENT_LIST_FILE, newCurrent);
     this->Makefile->AddDefinition(kCMAKE_CURRENT_LIST_DIR,
                                   cmSystemTools::GetFilenamePath(newCurrent));
-    this->Makefile->MarkVariableAsUsed(kCMAKE_CURRENT_LIST_FILE);
-    this->Makefile->MarkVariableAsUsed(kCMAKE_CURRENT_LIST_DIR);
   }
   void PopListFileVars()
   {
     if (this->OldParent) {
       this->Makefile->AddDefinition(kCMAKE_PARENT_LIST_FILE, *this->OldParent);
-      this->Makefile->MarkVariableAsUsed(kCMAKE_PARENT_LIST_FILE);
     } else {
       this->Makefile->RemoveDefinition(kCMAKE_PARENT_LIST_FILE);
     }
@@ -158,8 +155,6 @@ public:
     this->Makefile->AddDefinition(
       kCMAKE_CURRENT_LIST_DIR,
       cmSystemTools::GetFilenamePath(this->OldCurrent));
-    this->Makefile->MarkVariableAsUsed(kCMAKE_CURRENT_LIST_FILE);
-    this->Makefile->MarkVariableAsUsed(kCMAKE_CURRENT_LIST_DIR);
   }
 };
 }
@@ -216,7 +211,7 @@ cmMakefile::cmMakefile(cmGlobalGenerator* globalGenerator,
 
   this->ObjectLibrariesSourceGroupIndex = this->SourceGroups.size();
   this->SourceGroups.emplace_back(
-    cm::make_unique<cmSourceGroup>("Object Libraries", "^MATCH_NO_SOURCES$"));
+    std::make_unique<cmSourceGroup>("Object Libraries", "^MATCH_NO_SOURCES$"));
 #endif
 }
 
@@ -304,10 +299,10 @@ void cmMakefile::IssueInvalidTargetNameError(
 {
   this->IssueMessage(
     MessageType::FATAL_ERROR,
-    cmStrCat("The target name \"", targetName,
+    cmStrCat("The target name \""_s, targetName,
              "\" is reserved or not valid for certain "
              "CMake features, such as generator expressions, and may result "
-             "in undefined behavior."));
+             "in undefined behavior."_s));
 }
 
 void cmMakefile::MaybeWarnCMP0074(std::string const& rootVar, cmValue rootDef,
@@ -317,12 +312,12 @@ void cmMakefile::MaybeWarnCMP0074(std::string const& rootVar, cmValue rootDef,
   if ((rootDef || rootEnv) && this->WarnedCMP0074.insert(rootVar).second) {
     std::string e;
     if (rootDef) {
-      e = cmStrCat(std::move(e), "CMake variable ", rootVar, " is set to:\n  ",
-                   *rootDef, '\n');
+      e = cmStrCat(std::move(e), "CMake variable "_s, rootVar,
+                   " is set to:\n  "_s, *rootDef, '\n');
     }
     if (rootEnv) {
-      e = cmStrCat(std::move(e), "Environment variable ", rootVar,
-                   " is set to:\n  ", *rootEnv, '\n');
+      e = cmStrCat(std::move(e), "Environment variable "_s, rootVar,
+                   " is set to:\n  "_s, *rootEnv, '\n');
     }
     e += "For compatibility, CMake is ignoring the variable.";
     this->IssuePolicyWarning(cmPolicies::CMP0074, {}, e);
@@ -336,12 +331,12 @@ void cmMakefile::MaybeWarnCMP0144(std::string const& rootVar, cmValue rootDef,
   if ((rootDef || rootEnv) && this->WarnedCMP0144.insert(rootVar).second) {
     std::string e;
     if (rootDef) {
-      e = cmStrCat(std::move(e), "CMake variable ", rootVar, " is set to:\n  ",
-                   *rootDef, '\n');
+      e = cmStrCat(std::move(e), "CMake variable "_s, rootVar,
+                   " is set to:\n  "_s, *rootDef, '\n');
     }
     if (rootEnv) {
-      e = cmStrCat(std::move(e), "Environment variable ", rootVar,
-                   " is set to:\n  ", *rootEnv, '\n');
+      e = cmStrCat(std::move(e), "Environment variable "_s, rootVar,
+                   " is set to:\n  "_s, *rootEnv, '\n');
     }
     e += "For compatibility, find_package is ignoring the variable, but "
          "code in a .cmake module might still use it.";
@@ -487,11 +482,11 @@ cmMakefile::CallRAII::CallRAII(cmMakefile* mf, std::string const& file,
 {
 }
 
-cmMakefile::CallRAII::CallRAII(cmMakefile* mf, cmListFileContext const& lfc,
+cmMakefile::CallRAII::CallRAII(cmMakefile* mf, cmListFileContext lfc,
                                cmExecutionStatus& status)
   : Makefile{ mf }
 {
-  this->Makefile->Backtrace = this->Makefile->Backtrace.Push(lfc);
+  this->Makefile->Backtrace = this->Makefile->Backtrace.Push(std::move(lfc));
   ++this->Makefile->RecursionDepth;
   this->Makefile->ExecutionStatusStack.push_back(&status);
 }
@@ -531,9 +526,10 @@ public:
   }
 
   CallScope(cmMakefile* mf, cmListFileFunction const& lff,
-            cmListFileContext const& lfc, cmExecutionStatus& status)
-    : CallRAII{ mf, lfc, status }
+            cmListFileContext context, cmExecutionStatus& status)
+    : CallRAII{ mf, std::move(context), status }
   {
+    cmListFileContext const& lfc = this->Makefile->Backtrace.Top();
 #if !defined(CMAKE_BOOTSTRAP)
     this->ProfilingDataRAII =
       this->Makefile->GetCMakeInstance()->CreateProfilingEntry(
@@ -612,7 +608,7 @@ bool cmMakefile::ExecuteCommand(cmListFileFunction const& lff,
   if (this->RecursionDepth > depthLimit) {
     this->IssueMessage(
       MessageType::FATAL_ERROR,
-      cmStrCat("Maximum recursion depth of ", depthLimit, " exceeded"));
+      cmStrCat("Maximum recursion depth of "_s, depthLimit, " exceeded"_s));
     cmSystemTools::SetFatalErrorOccurred();
     return false;
   }
@@ -626,6 +622,11 @@ bool cmMakefile::ExecuteCommand(cmListFileFunction const& lff,
       if (this->GetCMakeInstance()->GetTrace()) {
         this->PrintCommandTrace(lff, this->Backtrace);
       }
+#ifndef CMAKE_BOOTSTRAP
+      if (cmListFileCoverage* coverage = cmListFileCoverage::Get()) {
+        coverage->CommandRan(lff, this->Backtrace.Top().FilePath, lff.Line());
+      }
+#endif
       // Try invoking the command.
       bool invokeSucceeded = command(lff.Arguments(), status);
       bool hadNestedError = status.GetNestedError();
@@ -652,12 +653,12 @@ bool cmMakefile::ExecuteCommand(cmListFileFunction const& lff,
   } else {
     if (!cmSystemTools::GetFatalErrorOccurred()) {
       std::string error =
-        cmStrCat("Unknown CMake command \"", lff.OriginalName(), "\".");
+        cmStrCat("Unknown CMake command \""_s, lff.OriginalName(), "\"."_s);
       std::string const suggestion = findClosestCommand(
         lff.OriginalName(), this->GetState()->GetCommandNames());
       if (!suggestion.empty()) {
-        error =
-          cmStrCat(std::move(error), " Did you mean: \"", suggestion, "\"?");
+        error = cmStrCat(std::move(error), " Did you mean: \""_s, suggestion,
+                         "\"?"_s);
       }
       this->IssueMessage(MessageType::FATAL_ERROR, error);
       result = false;
@@ -770,6 +771,12 @@ bool cmMakefile::ReadDependentFile(std::string const& filename,
     this->GetCMakeInstance()->GetDebugAdapter()->OnEndFileParse();
     this->GetCMakeInstance()->GetDebugAdapter()->OnFileParsedSuccessfully(
       filenametoread, listFile.Functions);
+  }
+#endif
+
+#ifndef CMAKE_BOOTSTRAP
+  if (cmListFileCoverage* coverage = cmListFileCoverage::Get()) {
+    coverage->FileParsed(filenametoread, listFile.Functions);
   }
 #endif
 
@@ -895,6 +902,12 @@ bool cmMakefile::ReadListFile(std::string const& filename)
   }
 #endif
 
+#ifndef CMAKE_BOOTSTRAP
+  if (cmListFileCoverage* coverage = cmListFileCoverage::Get()) {
+    coverage->FileParsed(filenametoread, listFile.Functions);
+  }
+#endif
+
   this->RunListFile(listFile, filenametoread);
   if (cmSystemTools::GetFatalErrorOccurred()) {
     scope.Quiet();
@@ -991,14 +1004,14 @@ void cmMakefile::EnforceDirectoryLevelRules() const
     std::string e =
       cmStrCat("No cmake_minimum_required command is present.  "
                "A line of code such as\n"
-               "  cmake_minimum_required(VERSION ",
+               "  cmake_minimum_required(VERSION "_s,
                cmVersion::GetMajorVersion(), '.', cmVersion::GetMinorVersion(),
                ")\n"
                "should be added at the top of the file.  "
                "The version specified may be lower if you wish to "
                "support older CMake versions for this project.  "
                "For more information run "
-               "\"cmake --help-policy CMP0000\".");
+               "\"cmake --help-policy CMP0000\"."_s);
     this->GetCMakeInstance()->IssueMessage(MessageType::FATAL_ERROR, e,
                                            this->Backtrace);
     cmSystemTools::SetFatalErrorOccurred();
@@ -1012,7 +1025,7 @@ void cmMakefile::AddEvaluationFile(
   std::string const& newLineCharacter, mode_t permissions, bool inputIsContent)
 {
   this->EvaluationFiles.push_back(
-    cm::make_unique<cmGeneratorExpressionEvaluationFile>(
+    std::make_unique<cmGeneratorExpressionEvaluationFile>(
       inputFile, targetName, std::move(outputName), std::move(condition),
       inputIsContent, newLineCharacter, permissions,
       this->GetPolicyStatus(cmPolicies::CMP0070),
@@ -1163,7 +1176,8 @@ bool cmMakefile::ValidateCustomCommand(
   if (it != commandLines.end()) {
     this->IssueMessage(
       MessageType::FATAL_ERROR,
-      cmStrCat("COMMAND may not contain literal quotes:\n  ", (*it)[0], '\n'));
+      cmStrCat("COMMAND may not contain literal quotes:\n  "_s, (*it)[0],
+               '\n'));
     return false;
   }
   return true;
@@ -1186,15 +1200,15 @@ cmTarget* cmMakefile::GetCustomCommandTarget(
     std::string e;
     if (cmTarget const* t = this->FindTargetToUse(target)) {
       if (t->IsImported()) {
-        e = cmStrCat(std::move(e), "TARGET '", target,
-                     "' is IMPORTED and does not build here.");
+        e = cmStrCat(std::move(e), "TARGET '"_s, target,
+                     "' is IMPORTED and does not build here."_s);
       } else {
-        e = cmStrCat(std::move(e), "TARGET '", target,
-                     "' was not created in this directory.");
+        e = cmStrCat(std::move(e), "TARGET '"_s, target,
+                     "' was not created in this directory."_s);
       }
     } else {
-      e = cmStrCat(std::move(e), "No TARGET '", target,
-                   "' has been created in this directory.");
+      e = cmStrCat(std::move(e), "No TARGET '"_s, target,
+                   "' has been created in this directory."_s);
     }
     this->GetCMakeInstance()->IssueMessage(MessageType::FATAL_ERROR, e, lfbt);
     return nullptr;
@@ -1204,17 +1218,17 @@ cmTarget* cmMakefile::GetCustomCommandTarget(
   if (objLibCommands == cmObjectLibraryCommands::Reject &&
       t->GetType() == cm::TargetType::OBJECT_LIBRARY) {
     auto e = cmStrCat(
-      "Target \"", target,
+      "Target \""_s, target,
       "\" is an OBJECT library "
-      "that may not have PRE_BUILD, PRE_LINK, or POST_BUILD commands.");
+      "that may not have PRE_BUILD, PRE_LINK, or POST_BUILD commands."_s);
     this->GetCMakeInstance()->IssueMessage(MessageType::FATAL_ERROR, e, lfbt);
     return nullptr;
   }
   if (t->GetType() == cm::TargetType::INTERFACE_LIBRARY) {
     auto e = cmStrCat(
-      "Target \"", target,
+      "Target \""_s, target,
       "\" is an INTERFACE library "
-      "that may not have PRE_BUILD, PRE_LINK, or POST_BUILD commands.");
+      "that may not have PRE_BUILD, PRE_LINK, or POST_BUILD commands."_s);
     this->GetCMakeInstance()->IssueMessage(MessageType::FATAL_ERROR, e, lfbt);
     return nullptr;
   }
@@ -1664,7 +1678,7 @@ void cmMakefile::Configure()
 
   // make sure the CMakeFiles dir is there
   std::string filesDir = cmStrCat(
-    this->StateSnapshot.GetDirectory().GetCurrentBinary(), "/CMakeFiles");
+    this->StateSnapshot.GetDirectory().GetCurrentBinary(), "/CMakeFiles"_s);
   cmSystemTools::MakeDirectory(filesDir);
 
   assert(cmSystemTools::FileExists(currentStart, true));
@@ -1709,6 +1723,12 @@ void cmMakefile::Configure()
     this->GetCMakeInstance()->GetDebugAdapter()->OnEndFileParse();
     this->GetCMakeInstance()->GetDebugAdapter()->OnFileParsedSuccessfully(
       currentStart, listFile.Functions);
+  }
+#endif
+
+#ifndef CMAKE_BOOTSTRAP
+  if (cmListFileCoverage* coverage = cmListFileCoverage::Get()) {
+    coverage->FileParsed(currentStart, listFile.Functions);
   }
 #endif
 
@@ -1786,7 +1806,7 @@ void cmMakefile::Configure()
     }
   }
 
-  this->Defer = cm::make_unique<DeferCommands>();
+  this->Defer = std::make_unique<DeferCommands>();
   this->RunListFile(listFile, currentStart, this->Defer.get());
   this->Defer.reset();
   if (cmSystemTools::GetFatalErrorOccurred()) {
@@ -1811,7 +1831,7 @@ void cmMakefile::ConfigureSubDirectory(cmMakefile* mf)
   mf->InitializeFromParent(this);
   std::string currentStart = mf->GetCurrentSourceDirectory();
   if (this->GetCMakeInstance()->GetDebugOutput()) {
-    std::string msg = cmStrCat("   Entering             ", currentStart);
+    std::string msg = cmStrCat("   Entering             "_s, currentStart);
     cmSystemTools::Message(msg);
   }
 
@@ -1819,17 +1839,17 @@ void cmMakefile::ConfigureSubDirectory(cmMakefile* mf)
     this->GetCMakeInstance()->GetCMakeListFile(currentStart);
   if (!cmSystemTools::FileExists(currentStartFile, true)) {
     this->IssueMessage(MessageType::FATAL_ERROR,
-                       cmStrCat("The source directory\n  ", currentStart,
+                       cmStrCat("The source directory\n  "_s, currentStart,
                                 "\n"
-                                "does not contain a CMakeLists.txt file."));
+                                "does not contain a CMakeLists.txt file."_s));
     return;
   }
   // finally configure the subdir
   mf->Configure();
 
   if (this->GetCMakeInstance()->GetDebugOutput()) {
-    auto msg =
-      cmStrCat("   Returning to         ", this->GetCurrentSourceDirectory());
+    auto msg = cmStrCat("   Returning to         "_s,
+                        this->GetCurrentSourceDirectory());
     cmSystemTools::Message(msg);
   }
 }
@@ -1860,7 +1880,7 @@ void cmMakefile::AddSubDirectory(std::string const& srcPath,
   cmSystemTools::MakeDirectory(binPath);
 
   auto subMfu =
-    cm::make_unique<cmMakefile>(this->GlobalGenerator, newSnapshot);
+    std::make_unique<cmMakefile>(this->GlobalGenerator, newSnapshot);
   auto* subMf = subMfu.get();
   this->GetGlobalGenerator()->AddMakefile(std::move(subMfu));
 
@@ -1877,7 +1897,7 @@ void cmMakefile::AddSubDirectory(std::string const& srcPath,
     this->UnConfiguredDirectories.push_back(subMf);
   }
 
-  this->AddInstallGenerator(cm::make_unique<cmInstallSubdirectoryGenerator>(
+  this->AddInstallGenerator(std::make_unique<cmInstallSubdirectoryGenerator>(
     subMf, binPath, this->GetBacktrace()));
 }
 
@@ -1949,13 +1969,23 @@ void cmMakefile::AddSystemIncludeDirectories(std::set<std::string> const& incs)
 
 void cmMakefile::AddDefinition(std::string const& name, cm::string_view value)
 {
+#ifndef CMAKE_BOOTSTRAP
+  // The value may refer to the old definition, which SetDefinition frees.
+  // Copy it first if a watch will read it.
+  std::string watchedValue;
+  cmVariableWatch* vv = this->GetVariableWatch();
+  if (vv && vv->IsWatched(name)) {
+    watchedValue = std::string(value);
+    value = watchedValue;
+  }
+#endif
+
   this->StateSnapshot.SetDefinition(name, value);
 
 #ifndef CMAKE_BOOTSTRAP
-  cmVariableWatch* vv = this->GetVariableWatch();
   if (vv) {
     vv->VariableAccessed(name, cmVariableWatch::VARIABLE_MODIFIED_ACCESS,
-                         value.data(), this);
+                         value, this);
   }
 #endif
 }
@@ -2007,7 +2037,7 @@ void cmMakefile::AddCacheDefinition(std::string const& name, cmValue value,
                    "normal variable \""_s,
                    name, "\" will be removed from the current scope."_s));
       }
-      CM_FALLTHROUGH;
+      [[fallthrough]];
     case cmPolicies::OLD:
       // if there was a definition then remove it
       this->StateSnapshot.RemoveDefinition(name);
@@ -2015,11 +2045,6 @@ void cmMakefile::AddCacheDefinition(std::string const& name, cmValue value,
     case cmPolicies::NEW:
       break;
   }
-}
-
-void cmMakefile::MarkVariableAsUsed(std::string const& var)
-{
-  this->StateSnapshot.GetDefinition(var);
 }
 
 bool cmMakefile::VariableInitialized(std::string const& var) const
@@ -2041,7 +2066,7 @@ void cmMakefile::MaybeWarnUninitialized(std::string const& variable,
         (sourceFilename && this->IsProjectFile(sourceFilename))) {
       this->IssueDiagnostic(
         cmDiagnostics::CMD_UNINITIALIZED,
-        cmStrCat("uninitialized variable '", variable, '\''));
+        cmStrCat("uninitialized variable '"_s, variable, '\''));
     }
   }
 }
@@ -2260,7 +2285,7 @@ void cmMakefile::AddSourceGroup(std::vector<std::string> const& name,
     // group does not exist nor belong to any existing group
     // add its first component
     this->SourceGroups.emplace_back(
-      cm::make_unique<cmSourceGroup>(name[0], regex));
+      std::make_unique<cmSourceGroup>(name[0], regex));
     sg = this->GetSourceGroup(currentName);
     i = 0; // last component found
   }
@@ -2270,8 +2295,8 @@ void cmMakefile::AddSourceGroup(std::vector<std::string> const& name,
   }
   // build the whole source group path
   for (++i; i <= lastElement; ++i) {
-    sg->AddChild(cm::make_unique<cmSourceGroup>(name[i], cm::string_view{},
-                                                sg->GetFullName()));
+    sg->AddChild(std::make_unique<cmSourceGroup>(name[i], cm::string_view{},
+                                                 sg->GetFullName()));
     sg = sg->LookupChild(name[i]);
   }
 
@@ -2389,13 +2414,14 @@ bool cmMakefile::PlatformIsAppleEmbedded() const
 
 bool cmMakefile::PlatformIsAppleSimulator() const
 {
-  return std::set<AppleSDK>{
-    AppleSDK::AppleTVSimulator,
-    AppleSDK::IPhoneSimulator,
-    AppleSDK::WatchSimulator,
-    AppleSDK::XRSimulator,
-  }
-    .count(this->GetAppleSDKType());
+  return cm::contains(
+    std::set<AppleSDK>{
+      AppleSDK::AppleTVSimulator,
+      AppleSDK::IPhoneSimulator,
+      AppleSDK::WatchSimulator,
+      AppleSDK::XRSimulator,
+    },
+    this->GetAppleSDKType());
 }
 
 bool cmMakefile::PlatformIsAppleCatalyst() const
@@ -2596,11 +2622,20 @@ size_t cmMakefile::GetRecursionDepthLimit() const
     if (cmStrToULong(depthStr.GetCStr(), &depthUL)) {
       depth = depthUL;
     }
-  } else if (cm::optional<std::string> depthEnv =
-               cmSystemTools::GetEnvVar("CMAKE_MAXIMUM_RECURSION_DEPTH")) {
-    unsigned long depthUL;
-    if (cmStrToULong(*depthEnv, &depthUL)) {
-      depth = depthUL;
+  } else {
+    // Reading the environment is expensive, so read it only once.
+    static cm::optional<size_t> const envDepth = []() -> cm::optional<size_t> {
+      if (cm::optional<std::string> depthEnv =
+            cmSystemTools::GetEnvVar("CMAKE_MAXIMUM_RECURSION_DEPTH")) {
+        unsigned long depthUL;
+        if (cmStrToULong(*depthEnv, &depthUL)) {
+          return depthUL;
+        }
+      }
+      return cm::nullopt;
+    }();
+    if (envDepth) {
+      depth = *envDepth;
     }
   }
   return depth;
@@ -2725,7 +2760,7 @@ void cmMakefile::IssueCMP0219Warning(
     if (!oldArgs.empty()) {
       oldArgs += '\n';
     }
-    oldArgs = cmStrCat(std::move(oldArgs), " \"", arg, '"');
+    oldArgs = cmStrCat(std::move(oldArgs), " \""_s, arg, '"');
   }
 
   std::string newArgs = oldArgs;
@@ -2735,17 +2770,17 @@ void cmMakefile::IssueCMP0219Warning(
     cmDiagnostics::CMD_POLICY,
     cmStrCat(cmPolicies::GetPolicyWarning(cmPolicies::CMP0219),
              "\n"
-             "Command \"",
+             "Command \""_s,
              calleeName,
              "\" called with arguments containing backslashes.\n"
-             "Since the policy is not set, backslashes in the arguments:\n",
+             "Since the policy is not set, backslashes in the arguments:\n"_s,
              oldArgs,
              "\n"
              "will be interpreted as escape sequences for compatibility.\n"
-             "Set the policy to NEW to instead pass\n",
+             "Set the policy to NEW to instead pass\n"_s,
              newArgs,
              "\n"
-             "so that argument parsing will preserve the original values."));
+             "so that argument parsing will preserve the original values."_s));
 }
 
 void cmMakefile::IssueCMP0219Warning(
@@ -2855,10 +2890,10 @@ MessageType cmMakefile::ExpandVariablesInStringImpl(
             lookup.domain = CACHE;
           } else {
             if (this->cmNamedCurly.find(next)) {
-              errorstr = cmStrCat("Syntax $",
+              errorstr = cmStrCat("Syntax $"_s,
                                   std::string(next, this->cmNamedCurly.end()),
                                   "{} is not supported.  Only ${}, $ENV{}, "
-                                  "and $CACHE{} are allowed.");
+                                  "and $CACHE{} are allowed."_s);
               mtype = MessageType::FATAL_ERROR;
               error = true;
             }
@@ -2872,7 +2907,7 @@ MessageType cmMakefile::ExpandVariablesInStringImpl(
           }
           break;
         }
-        CM_FALLTHROUGH;
+        [[fallthrough]];
       case '\\':
         if (!noEscapes) {
           char const* next = in + 1;
@@ -2956,16 +2991,17 @@ MessageType cmMakefile::ExpandVariablesInStringImpl(
           }
         }
         // Failed to find a valid @ expansion; treat it as literal.
-        CM_FALLTHROUGH;
+        [[fallthrough]];
       default: {
         if (!openstack.empty() &&
             !(cmsysString_isalnum(inc) || inc == '_' || inc == '/' ||
               inc == '.' || inc == '+' || inc == '-')) {
           errorstr =
-            cmStrCat(std::move(errorstr), "Invalid character ('", inc);
+            cmStrCat(std::move(errorstr), "Invalid character ('"_s, inc);
           result.append(last, in - last);
-          errorstr = cmStrCat(std::move(errorstr), "') in a variable name: '",
-                              result.substr(openstack.back().loc), '\'');
+          errorstr =
+            cmStrCat(std::move(errorstr), "') in a variable name: '"_s,
+                     result.substr(openstack.back().loc), '\'');
           mtype = MessageType::FATAL_ERROR;
           error = true;
         }
@@ -2987,9 +3023,9 @@ MessageType cmMakefile::ExpandVariablesInStringImpl(
       // This filename and line number may be more specific than the
       // command context because one command invocation can have
       // arguments on multiple lines.
-      e = cmStrCat(std::move(e), "at\n  ", filename, ':', line, '\n');
+      e = cmStrCat(std::move(e), "at\n  "_s, filename, ':', line, '\n');
     }
-    errorstr = cmStrCat(e, "when parsing string\n  ", source, '\n',
+    errorstr = cmStrCat(e, "when parsing string\n  "_s, source, '\n',
                         std::move(errorstr));
     mtype = MessageType::FATAL_ERROR;
   } else {
@@ -3192,6 +3228,11 @@ bool cmMakefile::ExpandArguments(
     // Otherwise, it may be a list of arguments.
     if (i.Delim == cmListFileArgument::Quoted) {
       outArgs.emplace_back(value, true);
+    } else if (value.find(';') == std::string::npos) {
+      // Without a separator, the value is one element, or none if empty.
+      if (!value.empty()) {
+        outArgs.emplace_back(std::move(value), false);
+      }
     } else {
       cmList stringArgs{ value };
       for (std::string const& stringArg : stringArgs) {
@@ -3243,7 +3284,7 @@ void cmMakefile::SetArgcArgv(std::vector<std::string> const& args)
   this->AddDefinition("CMAKE_ARGC", std::to_string(args.size()));
 
   for (auto i = 0u; i < args.size(); ++i) {
-    this->AddDefinition(cmStrCat("CMAKE_ARGV", i), args[i]);
+    this->AddDefinition(cmStrCat("CMAKE_ARGV"_s, i), args[i]);
   }
 }
 
@@ -3278,7 +3319,7 @@ cmSourceFile* cmMakefile::CreateSource(std::string const& sourceName,
                                        bool generated,
                                        cmSourceFileLocationKind kind)
 {
-  auto sf = cm::make_unique<cmSourceFile>(this, sourceName, generated, kind);
+  auto sf = std::make_unique<cmSourceFile>(this, sourceName, generated, kind);
   auto name =
     this->GetCMakeInstance()->StripExtension(sf->GetLocation().GetName());
 #if defined(_WIN32) || defined(__APPLE__)
@@ -3369,8 +3410,8 @@ void cmMakefile::EnableLanguage(std::vector<std::string> const& languages,
       this->IssueDiagnostic(
         cmDiagnostics::CMD_AUTHOR,
         cmStrCat("Languages to be enabled may not be specified more "
-                 "than once at the same time. The following language",
-                 quantity, " been specified multiple times: ",
+                 "than once at the same time. The following language"_s,
+                 quantity, " been specified multiple times: "_s,
                  cmJoin(duplicate_languages, ", ")));
     }
   }
@@ -3436,9 +3477,9 @@ int cmMakefile::TryCompile(std::string const& srcdir,
   auto gg = cm.CreateGlobalGenerator(this->GetGlobalGenerator()->GetName());
   if (!gg) {
     this->IssueMessage(MessageType::INTERNAL_ERROR,
-                       cmStrCat("Global generator '",
+                       cmStrCat("Global generator '"_s,
                                 this->GetGlobalGenerator()->GetName(),
-                                "' could not be created."));
+                                "' could not be created."_s));
     cmSystemTools::SetFatalErrorOccurred();
     this->IsSourceFileTryCompile = false;
     return 1;
@@ -3611,19 +3652,19 @@ std::string cmMakefile::GetModulesFile(cm::string_view filename, bool& system,
         break;
       }
       if (debug) {
-        debugBuffer = cmStrCat(std::move(debugBuffer), "  ", itempl, '\n');
+        debugBuffer = cmStrCat(std::move(debugBuffer), "  "_s, itempl, '\n');
       }
     }
   }
 
   // Always search in the standard modules location.
   moduleInCMakeRoot =
-    cmStrCat(cmSystemTools::GetCMakeRoot(), "/Modules/", filename);
+    cmStrCat(cmSystemTools::GetCMakeRoot(), "/Modules/"_s, filename);
   cmSystemTools::ConvertToUnixSlashes(moduleInCMakeRoot);
   if (!cmSystemTools::FileExists(moduleInCMakeRoot)) {
     if (debug) {
       debugBuffer =
-        cmStrCat(std::move(debugBuffer), "  ", moduleInCMakeRoot, '\n');
+        cmStrCat(std::move(debugBuffer), "  "_s, moduleInCMakeRoot, '\n');
     }
     moduleInCMakeRoot.clear();
   }
@@ -3633,7 +3674,7 @@ std::string cmMakefile::GetModulesFile(cm::string_view filename, bool& system,
   // prefer results from CMAKE_ROOT depending on the policy setting.
   if (!moduleInCMakeModulePath.empty() && !moduleInCMakeRoot.empty()) {
     cmValue currentFile = this->GetDefinition(kCMAKE_CURRENT_LIST_FILE);
-    std::string mods = cmStrCat(cmSystemTools::GetCMakeRoot(), "/Modules/");
+    std::string mods = cmStrCat(cmSystemTools::GetCMakeRoot(), "/Modules/"_s);
     if (currentFile && cmSystemTools::IsSubDirectory(*currentFile, mods)) {
       system = true;
       result = moduleInCMakeRoot;
@@ -3659,15 +3700,15 @@ std::string cmMakefile::GetModulesFile(cm::string_view filename, bool& system,
     if (status && actualName != requestedName) {
       this->IssueDiagnostic(
         cmDiagnostics::CMD_AUTHOR,
-        cmStrCat("The module name\n  ", requestedName,
+        cmStrCat("The module name\n  "_s, requestedName,
                  "\n"
                  "does not match the case of the module file name on disk\n"
-                 "  ",
+                 "  "_s,
                  cmSystemTools::GetFilenamePath(result), '/', actualName,
                  "\n"
                  "This may fail on case-sensitive file systems.  "
-                 "Use the module name\n  ",
-                 actualName, "\ninstead."));
+                 "Use the module name\n  "_s,
+                 actualName, "\ninstead."_s));
     }
   }
 #endif
@@ -3701,9 +3742,9 @@ void cmMakefile::ConfigureString(std::string const& input, std::string& output,
       cmValue def = this->GetDefinition(this->cmDefineRegex.match(2));
       if (!def.IsOff()) {
         std::string const indentation = this->cmDefineRegex.match(1);
-        cmSystemTools::ReplaceString(line,
-                                     cmStrCat('#', indentation, "cmakedefine"),
-                                     cmStrCat('#', indentation, "define"));
+        cmSystemTools::ReplaceString(
+          line, cmStrCat('#', indentation, "cmakedefine"_s),
+          cmStrCat('#', indentation, "define"_s));
         output += line;
       } else {
         output += "/* #undef ";
@@ -3713,9 +3754,9 @@ void cmMakefile::ConfigureString(std::string const& input, std::string& output,
     } else if (this->cmDefine01Regex.find(line)) {
       std::string const indentation = this->cmDefine01Regex.match(1);
       cmValue def = this->GetDefinition(this->cmDefine01Regex.match(2));
-      cmSystemTools::ReplaceString(line,
-                                   cmStrCat('#', indentation, "cmakedefine01"),
-                                   cmStrCat('#', indentation, "define"));
+      cmSystemTools::ReplaceString(
+        line, cmStrCat('#', indentation, "cmakedefine01"_s),
+        cmStrCat('#', indentation, "define"_s));
       output += line;
       if (!def.IsOff()) {
         output += " 1";
@@ -3753,12 +3794,12 @@ int cmMakefile::ConfigureFile(std::string const& infile,
 {
   int res = 1;
   if (!this->CanIWriteThisFile(outfile)) {
-    cmSystemTools::Error(cmStrCat("Attempt to write file: ", outfile,
-                                  " into a source directory."));
+    cmSystemTools::Error(cmStrCat("Attempt to write file: "_s, outfile,
+                                  " into a source directory."_s));
     return 0;
   }
   if (!cmSystemTools::FileExists(infile)) {
-    cmSystemTools::Error(cmStrCat("File ", infile, " does not exist."));
+    cmSystemTools::Error(cmStrCat("File "_s, infile, " does not exist."_s));
     return 0;
   }
   std::string soutfile = outfile;
@@ -3787,11 +3828,11 @@ int cmMakefile::ConfigureFile(std::string const& infile,
     if (!copy_status) {
       this->IssueMessage(
         MessageType::FATAL_ERROR,
-        cmStrCat("Fail to copy ",
+        cmStrCat("Fail to copy "_s,
                  copy_status.Path == cmsys::SystemTools::CopyStatus::SourcePath
                    ? "source"
                    : "destination",
-                 "file: ", copy_status.GetString()));
+                 "file: "_s, copy_status.GetString()));
       res = 0;
     } else {
       auto const status = cmSystemTools::SetPermissions(soutfile, permissions);
@@ -3803,21 +3844,9 @@ int cmMakefile::ConfigureFile(std::string const& infile,
     return res;
   }
 
-  std::string newLineCharacters;
-  std::ios::openmode omode = std::ios::out | std::ios::trunc;
+  std::string newLineCharacters = "\n";
   if (newLine.IsValid()) {
     newLineCharacters = newLine.GetCharacters();
-    omode |= std::ios::binary;
-  } else {
-    newLineCharacters = "\n";
-  }
-  std::string tempOutputFile = cmStrCat(soutfile, ".tmp");
-  cmsys::ofstream fout(tempOutputFile.c_str(), omode);
-  if (!fout) {
-    cmSystemTools::Error("Could not open file for write in copy operation " +
-                         tempOutputFile);
-    cmSystemTools::ReportLastSystemError("");
-    return 0;
   }
   cmsys::ifstream fin(sinfile.c_str());
   if (!fin) {
@@ -3830,7 +3859,7 @@ int cmMakefile::ConfigureFile(std::string const& infile,
   if (bom != cmsys::FStream::BOM_None && bom != cmsys::FStream::BOM_UTF8) {
     this->IssueMessage(
       MessageType::FATAL_ERROR,
-      cmStrCat("File starts with a Byte-Order-Mark that is not UTF-8:\n  ",
+      cmStrCat("File starts with a Byte-Order-Mark that is not UTF-8:\n  "_s,
                sinfile));
     return 0;
   }
@@ -3841,25 +3870,52 @@ int cmMakefile::ConfigureFile(std::string const& infile,
   // input file at the same time
   std::string inLine;
   std::string outLine;
+  std::string content;
   while (cmSystemTools::GetLineFromStream(fin, inLine)) {
     outLine.clear();
     this->ConfigureString(inLine, outLine, atOnly, escapeQuotes);
-    fout << outLine << newLineCharacters;
+    content += outLine;
+    content += newLineCharacters;
   }
-  // close the files before attempting to copy
   fin.close();
-  fout.close();
+#ifdef _WIN32
+  if (!newLine.IsValid()) {
+    // Translate new lines as writing in text mode would.
+    cmSystemTools::ReplaceString(content, "\n", "\r\n");
+  }
+#endif
 
-  auto status = cmSystemTools::MoveFileIfDifferent(tempOutputFile, soutfile);
+  // Avoid writing a temporary file just to find out nothing changed.
+  if (!cmSystemTools::FileHasContent(soutfile, content)) {
+    std::string tempOutputFile = cmStrCat(soutfile, ".tmp"_s);
+    cmsys::ofstream fout(tempOutputFile.c_str(),
+                         std::ios::out | std::ios::trunc | std::ios::binary);
+    if (!fout) {
+      cmSystemTools::Error("Could not open file for write in copy operation " +
+                           tempOutputFile);
+      cmSystemTools::ReportLastSystemError("");
+      return 0;
+    }
+    fout << content;
+    fout.close();
+
+    // The content is known to differ, so replace the output without
+    // comparing the files again.
+    cmsys::Status status;
+    if (!cmSystemTools::RenameFile(tempOutputFile, soutfile)) {
+      status = cmSystemTools::CopyFileAlways(tempOutputFile, soutfile);
+      cmSystemTools::RemoveFile(tempOutputFile);
+    }
+    if (!status) {
+      this->IssueMessage(MessageType::FATAL_ERROR, status.GetString());
+      return 0;
+    }
+  }
+
+  auto status = cmSystemTools::SetPermissions(soutfile, permissions);
   if (!status) {
     this->IssueMessage(MessageType::FATAL_ERROR, status.GetString());
     res = 0;
-  } else {
-    status = cmSystemTools::SetPermissions(soutfile, permissions);
-    if (!status) {
-      this->IssueMessage(MessageType::FATAL_ERROR, status.GetString());
-      res = 0;
-    }
   }
 
   return res;
@@ -3925,7 +3981,7 @@ cmTest* cmMakefile::CreateTest(std::string const& testName)
   if (test) {
     return test;
   }
-  auto newTest = cm::make_unique<cmTest>(this);
+  auto newTest = std::make_unique<cmTest>(this);
   test = newTest.get();
   newTest->SetName(testName);
   this->Tests[testName] = std::move(newTest);
@@ -3982,7 +4038,7 @@ std::string cmMakefile::FormatListFileStack() const
   auto depth = 1;
   std::transform(listFiles.begin(), listFiles.end(), listFiles.begin(),
                  [&depth](std::string const& file) {
-                   return cmStrCat('[', depth++, "]\t", file);
+                   return cmStrCat('[', depth++, "]\t"_s, file);
                  });
 
   return cmJoinStrings(cmMakeRange(listFiles.rbegin(), listFiles.rend()),
@@ -4020,7 +4076,7 @@ void cmMakefile::RaiseScope(std::string const& var, char const* varDef)
   if (!this->StateSnapshot.RaiseScope(var, varDef)) {
     this->IssueDiagnostic(
       cmDiagnostics::CMD_AUTHOR,
-      cmStrCat("Cannot set \"", var, "\": current scope has no parent."));
+      cmStrCat("Cannot set \""_s, var, "\": current scope has no parent."_s));
     return;
   }
 
@@ -4070,8 +4126,8 @@ cmTarget* cmMakefile::AddImportedTarget(std::string const& name,
 {
   // Create the target.
   auto target =
-    cm::make_unique<cmTarget>(name, type, cmTarget::ImportedVisibility(scope),
-                              this, cmTarget::PerConfig::Yes);
+    std::make_unique<cmTarget>(name, type, cmTarget::ImportedVisibility(scope),
+                               this, cmTarget::PerConfig::Yes);
 
   // Add to the set of available imported targets.
   this->ImportedTargets[name] = target.get();
@@ -4086,8 +4142,8 @@ cmTarget* cmMakefile::AddImportedTarget(std::string const& name,
 cmTarget* cmMakefile::AddForeignTarget(std::string const& origin,
                                        std::string const& name)
 {
-  auto foreign_name = cmStrCat("@foreign_", origin, "::", name);
-  auto target = cm::make_unique<cmTarget>(
+  auto foreign_name = cmStrCat("@foreign_"_s, origin, "::"_s, name);
+  auto target = std::make_unique<cmTarget>(
     foreign_name, cm::TargetType::INTERFACE_LIBRARY,
     cmTarget::Visibility::Foreign, this, cmTarget::PerConfig::Yes);
 
@@ -4102,7 +4158,7 @@ cmTarget* cmMakefile::AddForeignTarget(std::string const& origin,
 cmTarget* cmMakefile::FindForeignTarget(std::string const& origin,
                                         std::string const& name) const
 {
-  return this->FindTargetToUse(cmStrCat("@foreign_", origin, "::", name),
+  return this->FindTargetToUse(cmStrCat("@foreign_"_s, origin, "::"_s, name),
                                cm::TargetDomain::FOREIGN);
 }
 
@@ -4153,8 +4209,8 @@ bool cmMakefile::EnforceUniqueName(std::string const& name, std::string& msg,
                                    bool isCustom) const
 {
   if (this->IsAlias(name)) {
-    msg = cmStrCat("cannot create target \"", name,
-                   "\" because an alias with the same name already exists.");
+    msg = cmStrCat("cannot create target \""_s, name,
+                   "\" because an alias with the same name already exists."_s);
     return false;
   }
   if (cmTarget* existing = this->FindTargetToUse(name)) {
@@ -4164,8 +4220,8 @@ bool cmMakefile::EnforceUniqueName(std::string const& name, std::string& msg,
       // Imported targets were not supported in previous versions.
       // This is new code, so we can make it an error.
       msg = cmStrCat(
-        "cannot create target \"", name,
-        "\" because an imported target with the same name already exists.");
+        "cannot create target \""_s, name,
+        "\" because an imported target with the same name already exists."_s);
       return false;
     }
 
@@ -4227,15 +4283,15 @@ bool cmMakefile::EnforceUniqueDir(std::string const& srcPath,
   }
   this->IssueMessage(MessageType::FATAL_ERROR,
                      cmStrCat("The binary directory\n"
-                              "  ",
+                              "  "_s,
                               binPath,
                               "\n"
                               "is already used to build a source directory.  "
                               "It cannot be used to build source directory\n"
-                              "  ",
+                              "  "_s,
                               srcPath,
                               "\n"
-                              "Specify a unique binary directory name."));
+                              "Specify a unique binary directory name."_s));
 
   return false;
 }
@@ -4254,17 +4310,16 @@ void cmMakefile::ClearMatches()
   if (!nMatchesStr) {
     return;
   }
-  int nMatches = atoi(nMatchesStr->c_str());
+  int const maxMatch = static_cast<int>(std::size(matchVariables)) - 1;
+  int nMatches = std::min(atoi(nMatchesStr->c_str()), maxMatch);
   for (int i = 0; i <= nMatches; i++) {
     std::string const& var = matchVariables[i];
     std::string const& s = this->GetSafeDefinition(var);
     if (!s.empty()) {
       this->AddDefinition(var, "");
-      this->MarkVariableAsUsed(var);
     }
   }
   this->AddDefinition(nMatchesVariable, "0");
-  this->MarkVariableAsUsed(nMatchesVariable);
 }
 
 void cmMakefile::StoreMatches(cmsys::RegularExpression& re)
@@ -4275,13 +4330,11 @@ void cmMakefile::StoreMatches(cmsys::RegularExpression& re)
     if (!m.empty()) {
       std::string const& var = matchVariables[i];
       this->AddDefinition(var, m);
-      this->MarkVariableAsUsed(var);
       highest = static_cast<char>('0' + i);
     }
   }
   char nMatches[] = { highest, '\0' };
   this->AddDefinition(nMatchesVariable, nMatches);
-  this->MarkVariableAsUsed(nMatchesVariable);
 }
 
 cmStateSnapshot cmMakefile::GetStateSnapshot() const
@@ -4313,7 +4366,8 @@ bool cmMakefile::SetPolicy(char const* id, cmPolicies::PolicyStatus status)
   if (!cmPolicies::GetPolicyID(id, /* out */ pid)) {
     this->IssueMessage(
       MessageType::FATAL_ERROR,
-      cmStrCat("Policy \"", id, "\" is not known to this version of CMake."));
+      cmStrCat("Policy \""_s, id,
+               "\" is not known to this version of CMake."_s));
     return false;
   }
   return this->SetPolicy(pid, status);
@@ -4347,11 +4401,11 @@ bool cmMakefile::SetPolicy(cmPolicies::PolicyID id,
     if (cmp0218 != cmPolicies::NEW) {
       if (cmp0218 != cmPolicies::OLD) {
         // Suppress warnings about using old variables.
-        ps = cm::make_unique<PolicyPushPop>(this);
+        ps = std::make_unique<PolicyPushPop>(this);
         this->SetPolicy(cmPolicies::CMP0218, cmPolicies::OLD);
       }
 
-      ds = cm::make_unique<DiagnosticPushPop>(this);
+      ds = std::make_unique<DiagnosticPushPop>(this);
 
       // Use old variables to determine diagnostic action.
       cmValue const warn = this->GetDefinition("CMAKE_WARN_DEPRECATED");

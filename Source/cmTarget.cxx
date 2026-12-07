@@ -7,12 +7,12 @@
 #include <functional>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <set>
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
 
-#include <cm/memory>
 #include <cm/string_view>
 #include <cmext/algorithm>
 #include <cmext/string_view>
@@ -339,6 +339,7 @@ TargetProperty const StaticTargetProperties[] = {
   { "DISABLE_PRECOMPILE_HEADERS"_s, IC::CanCompileSources },
   { "PCH_WARN_INVALID"_s, "ON"_s, IC::CanCompileSources },
   { "PCH_INSTANTIATE_TEMPLATES"_s, "ON"_s, IC::CanCompileSources },
+  { "PCH_WARNINGS"_s, IC::CanCompileSources },
   // -- Platforms
   // ---- Android
   { "ANDROID_API"_s, IC::CanCompileSources },
@@ -361,8 +362,11 @@ TargetProperty const StaticTargetProperties[] = {
   { "VS_USE_DEBUG_LIBRARIES"_s, IC::NonImportedTarget },
   // ---- OpenWatcom
   { "WATCOM_RUNTIME_LIBRARY"_s, IC::CanCompileSources },
+  // ---- Embarcadero
+  { "EMBT_RUNTIME_LIBRARY"_s, IC::CanCompileSources },
   // ---- AIX
   { "AIX_SHARED_LIBRARY_ARCHIVE"_s, IC::SharedLibraryTarget },
+  { "AIX_SHARED_LIBRARY_SYMLINKS"_s, IC::SharedLibraryTarget },
   // -- Language
   // ---- C
   COMMON_LANGUAGE_PROPERTIES(C),
@@ -409,8 +413,10 @@ TargetProperty const StaticTargetProperties[] = {
   { "Swift_MODULE_DIRECTORY"_s, IC::CanCompileSources },
   { "Swift_COMPILATION_MODE"_s, IC::CanCompileSources },
   { "Swift_SEPARATE_MODULE_EMISSION"_s, IC::CanCompileSources },
+  { "Swift_COMPILER_LAUNCHER"_s, IC::CanCompileSources },
   // ---- Rust
   { "Rust_EDITION"_s, IC::CanCompileSources },
+  { "Rust_COMPILER_LAUNCHER"_s, IC::CanCompileSources },
   { "Rust_MAIN_CRATE_ROOT"_s, IC::CanCompileSources },
   // ---- moc
   { "AUTOMOC"_s, IC::CanCompileSources },
@@ -499,6 +505,8 @@ TargetProperty const StaticTargetProperties[] = {
   { "OBJCXX_LINKER_LAUNCHER"_s, IC::CanCompileSources },
   // ---- Fortran
   { "Fortran_LINKER_LAUNCHER"_s, IC::CanCompileSources },
+  // ---- Swift
+  { "Swift_LINKER_LAUNCHER"_s, IC::CanCompileSources },
 
   // Static analysis
   { "SKIP_LINTING"_s, IC::CanCompileSources },
@@ -661,6 +669,7 @@ public:
   bool IsForTryCompile = false;
   bool IsExportPassthrough = false;
   bool CxxModuleNeedsInterfaceObjects = false;
+  std::vector<BT<std::string>> CxxModuleSynthCompileOptions;
   cmTarget::Visibility TargetVisibility;
   std::string ForeignPackageName;
   cmTarget* ForeignTarget = nullptr;
@@ -838,11 +847,12 @@ bool FileSetType::WriteProperties(cmTarget* tgt, cmTargetInternals* impl,
     if (fileSetName.empty()) {
       impl->Makefile->IssueMessage(
         MessageType::FATAL_ERROR,
-        cmStrCat(this->ArbitraryDescription, " name cannot be empty."));
+        cmStrCat(this->ArbitraryDescription, " name cannot be empty."_s));
     } else {
       impl->AddDirectoryToFileSet(
         tgt, fileSetName, value, this->TypeName,
-        cmStrCat(this->ArbitraryDescription, " \"", fileSetName, '"'), action);
+        cmStrCat(this->ArbitraryDescription, " \""_s, fileSetName, '"'),
+        action);
     }
     return true;
   }
@@ -851,11 +861,12 @@ bool FileSetType::WriteProperties(cmTarget* tgt, cmTargetInternals* impl,
     if (fileSetName.empty()) {
       impl->Makefile->IssueMessage(
         MessageType::FATAL_ERROR,
-        cmStrCat(this->ArbitraryDescription, " name cannot be empty."));
+        cmStrCat(this->ArbitraryDescription, " name cannot be empty."_s));
     } else {
       impl->AddPathToFileSet(
         tgt, fileSetName, value, this->TypeName,
-        cmStrCat(this->ArbitraryDescription, " \"", fileSetName, '"'), action);
+        cmStrCat(this->ArbitraryDescription, " \""_s, fileSetName, '"'),
+        action);
     }
     return true;
   }
@@ -1026,8 +1037,8 @@ std::pair<bool, cmValue> UsageRequirementProperty::Read(
 
 cmTarget::cmTarget(std::string name, cm::TargetType type, Visibility vis,
                    cmMakefile* mf, PerConfig perConfig)
-  : impl(cm::make_unique<cmTargetInternals>(std::move(name), type, vis, mf,
-                                            perConfig))
+  : impl(std::make_unique<cmTargetInternals>(std::move(name), type, vis, mf,
+                                             perConfig))
 {
   if (this->IsNormal()) {
     // Initialize the INCLUDE_DIRECTORIES property based on the current value
@@ -1139,7 +1150,9 @@ cmTarget::cmTarget(std::string name, cm::TargetType type, Visibility vis,
     }
 
     // Imported targets must set AIX_SHARED_LIBRARY_ARCHIVE explicitly.
-    if (this->IsImported() && property == "AIX_SHARED_LIBRARY_ARCHIVE"_s) {
+    if (this->IsImported() &&
+        (property == "AIX_SHARED_LIBRARY_ARCHIVE"_s ||
+         property == "AIX_SHARED_LIBRARY_SYMLINKS"_s)) {
       return;
     }
 
@@ -1155,7 +1168,7 @@ cmTarget::cmTarget(std::string name, cm::TargetType type, Visibility vis,
   std::string dflt_storage;
   for (auto const& tp : StaticTargetProperties) {
     // Ignore properties that we have not met the condition for.
-    if (!metConditions.count(tp.InitConditional)) {
+    if (!cm::contains(metConditions, tp.InitConditional)) {
       continue;
     }
 
@@ -1184,6 +1197,14 @@ cmTarget::cmTarget(std::string name, cm::TargetType type, Visibility vis,
   if (this->impl->TargetType == cm::TargetType::SHARED_LIBRARY ||
       this->impl->TargetType == cm::TargetType::MODULE_LIBRARY) {
     this->SetProperty("POSITION_INDEPENDENT_CODE", "True");
+  }
+
+  if (this->GetPolicyStatus(cmPolicies::CMP0229) == cmPolicies::NEW &&
+      cm::contains(metConditions,
+                   TargetProperty::InitCondition::CanCompileSources)) {
+    if (cmValue value = mf->GetDefinition("CMAKE_SKIP_INSTALL_RPATH")) {
+      this->SetProperty("SKIP_INSTALL_RPATH", value);
+    }
   }
 
   // check for "CMAKE_VS_GLOBALS" variable and set up target properties
@@ -1287,6 +1308,16 @@ bool cmTarget::CxxModuleNeedsInterfaceObjects() const
 void cmTarget::SetCxxModuleNeedsInterfaceObjects(bool v)
 {
   this->impl->CxxModuleNeedsInterfaceObjects = v;
+}
+
+void cmTarget::AddCxxModuleSynthCompileOption(BT<std::string> option)
+{
+  this->impl->CxxModuleSynthCompileOptions.push_back(std::move(option));
+}
+
+cmBTStringRange cmTarget::GetCxxModuleSynthCompileOptions() const
+{
+  return cmMakeRange(this->impl->CxxModuleSynthCompileOptions);
 }
 
 BTs<std::string> const* cmTarget::GetLanguageStandardProperty(
@@ -1398,6 +1429,33 @@ bool cmTarget::IsArchivedAIXSharedLibrary() const
         // The NEW behavior's default is to enable shared library archives.
         return true;
     }
+  }
+  return false;
+}
+
+bool cmTarget::IsAIXSharedLibraryWithSymlinks() const
+{
+  if (this->GetType() != cm::TargetType::SHARED_LIBRARY || !this->IsAIX() ||
+      this->IsArchivedAIXSharedLibrary()) {
+    return false;
+  }
+  if (this->IsImported()) {
+    // The soname of an imported plain shared object, if any, names the
+    // file to link.  Without one, linking uses the imported location.
+    return true;
+  }
+  cmValue value = this->GetProperty("AIX_SHARED_LIBRARY_SYMLINKS");
+  if (!value.IsEmpty()) {
+    return value.IsOn();
+  }
+  switch (this->GetPolicyStatusCMP0227()) {
+    case cmPolicies::WARN:
+    case cmPolicies::OLD:
+      // The OLD behavior's default is to not create versioned names.
+      break;
+    case cmPolicies::NEW:
+      // The NEW behavior's default is to create versioned names.
+      return true;
   }
   return false;
 }
@@ -1560,7 +1618,7 @@ cmSourceFile* cmTarget::AddSource(std::string const& src, bool before)
 
 void cmTarget::ClearDependencyInformation(cmMakefile& mf) const
 {
-  std::string depname = cmStrCat(this->GetName(), "_LIB_DEPENDS");
+  std::string depname = cmStrCat(this->GetName(), "_LIB_DEPENDS"_s);
   mf.RemoveCacheDefinition(depname);
 }
 
@@ -1575,25 +1633,25 @@ std::string cmTarget::GetDebugGeneratorExpressions(
   std::vector<std::string> debugConfigs =
     this->impl->Makefile->GetCMakeInstance()->GetDebugConfigs();
 
-  std::string configString = cmStrCat("$<CONFIG:", debugConfigs[0], '>');
+  std::string configString = cmStrCat("$<CONFIG:"_s, debugConfigs[0], '>');
 
   if (debugConfigs.size() > 1) {
     for (std::string const& conf : cmMakeRange(debugConfigs).advance(1)) {
       configString =
-        cmStrCat(std::move(configString), ",$<CONFIG:", conf, '>');
+        cmStrCat(std::move(configString), ",$<CONFIG:"_s, conf, '>');
     }
-    configString = cmStrCat("$<OR:", std::move(configString), '>');
+    configString = cmStrCat("$<OR:"_s, std::move(configString), '>');
   }
 
   if (llt == OPTIMIZED_LibraryType) {
-    configString = cmStrCat("$<NOT:", std::move(configString), '>');
+    configString = cmStrCat("$<NOT:"_s, std::move(configString), '>');
   }
-  return cmStrCat("$<", configString, ':', value, '>');
+  return cmStrCat("$<"_s, configString, ':', value, '>');
 }
 
 static std::string targetNameGenex(std::string const& lib)
 {
-  return cmStrCat("$<TARGET_NAME:", lib, '>');
+  return cmStrCat("$<TARGET_NAME:"_s, lib, '>');
 }
 
 bool cmTarget::PushTLLCommandTrace(TLLSignature signature,
@@ -1722,7 +1780,7 @@ void cmTarget::AddLinkLibrary(cmMakefile& mf, std::string const& lib,
       this->impl->TargetType <= cm::TargetType::MODULE_LIBRARY &&
       (this->GetPolicyStatusCMP0073() == cmPolicies::OLD ||
        this->GetPolicyStatusCMP0073() == cmPolicies::WARN)) {
-    std::string targetEntry = cmStrCat(this->impl->Name, "_LIB_DEPENDS");
+    std::string targetEntry = cmStrCat(this->impl->Name, "_LIB_DEPENDS"_s);
     std::string dependencies;
     cmValue old_val = mf.GetDefinition(targetEntry);
     if (old_val) {
@@ -1984,6 +2042,8 @@ void cmTarget::CopyCxxModulesProperties(cmTarget const* tgt)
     "VS_PLATFORM_TOOLSET",
     // ---- OpenWatcom
     "WATCOM_RUNTIME_LIBRARY",
+    // ---- Embarcadero
+    "EMBT_RUNTIME_LIBRARY",
     // -- Language
     // ---- C++
     "CXX_COMPILER_LAUNCHER",
@@ -2095,6 +2155,10 @@ cmBTStringRange cmTarget::GetFileSetsEntries(cm::string_view type) const
   if (cm::contains(this->impl->FileSetTypes, type)) {
     return cmMakeRange(this->impl->FileSetTypes.at(type).SelfEntries.Entries);
   }
+  auto strType = std::string{ type };
+  if (cm::contains(this->impl->FileSetRules, strType)) {
+    return cmMakeRange(this->impl->FileSetRules.at(strType).SelfEntries);
+  }
   return cmMakeRange(EmptyEntries);
 }
 
@@ -2104,6 +2168,10 @@ cmBTStringRange cmTarget::GetInterfaceFileSetsEntries(
   if (cm::contains(this->impl->FileSetTypes, type)) {
     return cmMakeRange(
       this->impl->FileSetTypes.at(type).InterfaceEntries.Entries);
+  }
+  auto strType = std::string{ type };
+  if (cm::contains(this->impl->FileSetRules, strType)) {
+    return cmMakeRange(this->impl->FileSetRules.at(strType).InterfaceEntries);
   }
   return cmMakeRange(EmptyEntries);
 }
@@ -2189,7 +2257,7 @@ struct ReadOnlyProperty
     } else if (this->Condition == ReadOnlyCondition::NonImported) {
       msg = " property can't be set on non-imported targets(\"";
     }
-    return cmStrCat(prop, msg, target->GetName(), "\")\n");
+    return cmStrCat(prop, msg, target->GetName(), "\")\n"_s);
   }
 
   bool isReadOnly(std::string const& prop, cmMakefile* context,
@@ -2217,7 +2285,7 @@ struct ReadOnlyProperty
         case cmPolicies::WARN:
           context->IssuePolicyWarning(cmPolicies::CMP0160, {},
                                       this->message(prop, target));
-          CM_FALLTHROUGH;
+          [[fallthrough]];
         case cmPolicies::OLD:
           readOnly = false;
           break;
@@ -2333,8 +2401,8 @@ void cmTarget::SetProperty(std::string const& prop, cmValue value)
       this->impl->Makefile->IssueMessage(
         MessageType::FATAL_ERROR,
         cmStrCat("IMPORTED_GLOBAL property can't be set to FALSE on targets "
-                 "(\"",
-                 this->impl->Name, "\")\n"));
+                 "(\""_s,
+                 this->impl->Name, "\")\n"_s));
       return;
     }
     /* no need to change anything if value does not change */
@@ -2358,8 +2426,8 @@ void cmTarget::SetProperty(std::string const& prop, cmValue value)
       this->impl->Makefile->GetSafeDefinition("CMAKE_CUDA_COMPILER_VERSION");
     if (this->GetType() != cm::TargetType::OBJECT_LIBRARY) {
       auto e =
-        cmStrCat(prop, " property can only be applied to OBJECT targets(",
-                 this->impl->Name, ")\n");
+        cmStrCat(prop, " property can only be applied to OBJECT targets("_s,
+                 this->impl->Name, ")\n"_s);
       this->impl->Makefile->IssueMessage(MessageType::FATAL_ERROR, e);
       return;
     }
@@ -2375,8 +2443,8 @@ void cmTarget::SetProperty(std::string const& prop, cmValue value)
     if (flag_found) {
       this->impl->Properties.SetProperty(prop, value);
     } else {
-      auto e = cmStrCat(prop, " property is not supported by ", compiler,
-                        "  compiler version ", compilerVersion, '.');
+      auto e = cmStrCat(prop, " property is not supported by "_s, compiler,
+                        "  compiler version "_s, compilerVersion, '.');
       this->impl->Makefile->IssueMessage(MessageType::FATAL_ERROR, e);
       return;
     }
@@ -2407,8 +2475,8 @@ void cmTarget::AppendProperty(std::string const& prop,
     this->impl->Makefile->IssueMessage(
       MessageType::FATAL_ERROR,
       cmStrCat("IMPORTED_GLOBAL property can't be appended, only set on "
-               "imported targets (\"",
-               this->impl->Name, "\")\n"));
+               "imported targets (\""_s,
+               this->impl->Name, "\")\n"_s));
   }
 
   UsageRequirementProperty* usageRequirements[] = {
@@ -2475,14 +2543,14 @@ void cmTargetInternals::AddDirectoryToFileSet(cmTarget* self,
   if (!fileSet) {
     this->Makefile->IssueMessage(
       MessageType::FATAL_ERROR,
-      cmStrCat(description, "has not yet been created."));
+      cmStrCat(description, "has not yet been created."_s));
     return;
   }
   if (fileSet->GetType() != fileSetType) {
     this->Makefile->IssueMessage(MessageType::FATAL_ERROR,
-                                 cmStrCat("File set \"", fileSetName,
-                                          "\" is not of type \"", fileSetType,
-                                          "\"."));
+                                 cmStrCat("File set \""_s, fileSetName,
+                                          "\" is not of type \""_s,
+                                          fileSetType, "\"."_s));
     return;
   }
   if (action == FileSetType::Action::Set) {
@@ -2506,14 +2574,14 @@ void cmTargetInternals::AddPathToFileSet(cmTarget* self,
   if (!fileSet) {
     this->Makefile->IssueMessage(
       MessageType::FATAL_ERROR,
-      cmStrCat(description, "has not yet been created."));
+      cmStrCat(description, "has not yet been created."_s));
     return;
   }
   if (fileSet->GetType() != fileSetType) {
     this->Makefile->IssueMessage(MessageType::FATAL_ERROR,
-                                 cmStrCat("File set \"", fileSetName,
-                                          "\" is not of type \"", fileSetType,
-                                          "\"."));
+                                 cmStrCat("File set \""_s, fileSetName,
+                                          "\" is not of type \""_s,
+                                          fileSetType, "\"."_s));
     return;
   }
   if (action == FileSetType::Action::Set) {
@@ -2535,9 +2603,9 @@ cmValue cmTargetInternals::GetFileSetDirectories(
   }
   if (fileSet->GetType() != fileSetType) {
     this->Makefile->IssueMessage(MessageType::FATAL_ERROR,
-                                 cmStrCat("File set \"", fileSetName,
-                                          "\" is not of type \"", fileSetType,
-                                          "\"."));
+                                 cmStrCat("File set \""_s, fileSetName,
+                                          "\" is not of type \""_s,
+                                          fileSetType, "\"."_s));
     return nullptr;
   }
   static std::string output;
@@ -2555,9 +2623,9 @@ cmValue cmTargetInternals::GetFileSetPaths(cmTarget const* self,
   }
   if (fileSet->GetType() != fileSetType) {
     this->Makefile->IssueMessage(MessageType::FATAL_ERROR,
-                                 cmStrCat("File set \"", fileSetName,
-                                          "\" is not of type \"", fileSetType,
-                                          "\"."));
+                                 cmStrCat("File set \""_s, fileSetName,
+                                          "\" is not of type \""_s,
+                                          fileSetType, "\"."_s));
     return nullptr;
   }
   static std::string output;
@@ -2587,7 +2655,7 @@ void cmTarget::AppendBuildInterfaceIncludes()
     dirs += this->impl->Makefile->GetCurrentSourceDirectory();
     if (!dirs.empty()) {
       this->AppendProperty("INTERFACE_INCLUDE_DIRECTORIES",
-                           (cmStrCat("$<BUILD_INTERFACE:", dirs, '>')));
+                           (cmStrCat("$<BUILD_INTERFACE:"_s, dirs, '>')));
     }
   }
 }
@@ -2613,11 +2681,11 @@ bool CheckLinkLibraryPattern(UsageRequirementProperty const& usage,
     context->IssueMessage(
       MessageType::FATAL_ERROR,
       cmStrCat(
-        "Property ", usage.Name, " contains the invalid item \"",
-        linkPattern.match(2), "\". The ", usage.Name,
-        " property may contain the generator-expression \"$<LINK_",
+        "Property "_s, usage.Name, " contains the invalid item \""_s,
+        linkPattern.match(2), "\". The "_s, usage.Name,
+        " property may contain the generator-expression \"$<LINK_"_s,
         linkPattern.match(3),
-        ":...>\" which may be used to specify how the libraries are linked."),
+        ":...>\" which may be used to specify how the libraries are linked."_s),
       item.Backtrace);
   }
 
@@ -2742,12 +2810,12 @@ void CheckINTERFACE_LINK_LIBRARIES(std::string const& value,
     context->IssueMessage(
       MessageType::FATAL_ERROR,
       cmStrCat("Property INTERFACE_LINK_LIBRARIES may not contain link-type "
-               "keyword \"",
+               "keyword \""_s,
                keys.match(2),
                "\".  The INTERFACE_LINK_LIBRARIES "
                "property may contain configuration-sensitive "
                "generator-expressions "
-               "which may be used to specify per-configuration rules."));
+               "which may be used to specify per-configuration rules."_s));
   }
 }
 
@@ -2762,9 +2830,9 @@ void CheckIMPORTED_GLOBAL(cmTarget const* target, cmMakefile* context)
   if (it == targets.end()) {
     context->IssueMessage(
       MessageType::FATAL_ERROR,
-      cmStrCat("Attempt to promote imported target \"", target->GetName(),
+      cmStrCat("Attempt to promote imported target \""_s, target->GetName(),
                "\" to global scope (by setting IMPORTED_GLOBAL) "
-               "which is not built in this directory."));
+               "which is not built in this directory."_s));
   }
 }
 }
@@ -2844,7 +2912,7 @@ cmValue cmTarget::GetComputedProperty(std::string const& prop,
 cmValue cmTarget::GetProperty(std::string const& prop) const
 {
   auto const& specialProps = cmTarget::GetSpecialPropertyNames();
-  if (specialProps.count(prop)) {
+  if (cm::contains(specialProps, prop)) {
     if (prop == propC_STANDARD || prop == propCXX_STANDARD ||
         prop == propCUDA_STANDARD || prop == propHIP_STANDARD ||
         prop == propOBJC_STANDARD || prop == propOBJCXX_STANDARD ||
@@ -2942,6 +3010,12 @@ cmValue cmTarget::GetProperty(std::string const& prop) const
       if (!fileSetType.second.SelfEntries.Entries.empty() ||
           !fileSetType.second.InterfaceEntries.Entries.empty()) {
         types.push_back(fileSetType.first);
+      }
+    }
+    for (auto const& fileSetRule : this->impl->FileSetRules) {
+      if (!fileSetRule.second.SelfEntries.empty() ||
+          !fileSetRule.second.InterfaceEntries.empty()) {
+        types.push_back(fileSetRule.first);
       }
     }
     std::sort(types.begin(), types.end());
@@ -3311,7 +3385,7 @@ std::string cmTarget::ImportedGetFullPath(
         } else if (imp) {
           result = *imp;
         } else {
-          std::string impProp = cmStrCat("IMPORTED_LOCATION", suffix);
+          std::string impProp = cmStrCat("IMPORTED_LOCATION"_s, suffix);
           if (cmValue config_location = this->GetProperty(impProp)) {
             result = *config_location;
           } else if (cmValue location =
@@ -3321,7 +3395,7 @@ std::string cmTarget::ImportedGetFullPath(
           if (result.empty() &&
               (this->GetType() == cm::TargetType::SHARED_LIBRARY ||
                this->IsExecutableWithExports())) {
-            impProp = cmStrCat("IMPORTED_IMPLIB", suffix);
+            impProp = cmStrCat("IMPORTED_IMPLIB"_s, suffix);
             if (cmValue config_implib = this->GetProperty(impProp)) {
               result = *config_implib;
             } else if (cmValue implib = this->GetProperty("IMPORTED_IMPLIB")) {
@@ -3356,7 +3430,7 @@ std::string cmTarget::ImportedGetFullPath(
           result = *imp;
         } else if (this->GetType() == cm::TargetType::SHARED_LIBRARY ||
                    this->IsExecutableWithExports()) {
-          std::string impProp = cmStrCat("IMPORTED_IMPLIB", suffix);
+          std::string impProp = cmStrCat("IMPORTED_IMPLIB"_s, suffix);
           if (cmValue config_implib = this->GetProperty(impProp)) {
             result = *config_implib;
           } else if (cmValue implib = this->GetProperty("IMPORTED_IMPLIB")) {
@@ -3383,10 +3457,10 @@ std::string cmTarget::ImportedGetFullPath(
         }
 
         if (!config.empty()) {
-          configuration = cmStrCat(" configuration \"", config, '"');
+          configuration = cmStrCat(" configuration \""_s, config, '"');
         }
 
-        return cmStrCat(unset, " not set for imported target \"",
+        return cmStrCat(unset, " not set for imported target \""_s,
                         this->GetName(), '"', configuration, '.');
       };
 
@@ -3394,7 +3468,7 @@ std::string cmTarget::ImportedGetFullPath(
         case cmPolicies::WARN:
           this->impl->Makefile->IssuePolicyWarning(cmPolicies::CMP0111, {},
                                                    message());
-          CM_FALLTHROUGH;
+          [[fallthrough]];
         case cmPolicies::OLD:
           break;
         default:
@@ -3403,7 +3477,7 @@ std::string cmTarget::ImportedGetFullPath(
       }
     }
 
-    result = cmStrCat(this->GetName(), "-NOTFOUND");
+    result = cmStrCat(this->GetName(), "-NOTFOUND"_s);
   }
   return result;
 }
@@ -3448,7 +3522,9 @@ std::pair<cmFileSet*, bool> cmTarget::GetOrCreateFileSet(
     this->impl->FileSets.emplace(name, cmFileSet(mf, this, name, type, vis));
   if (result.second) {
     auto bt = this->impl->Makefile->GetBacktrace();
-    if (cm::contains(this->impl->FileSetTypes, type)) {
+    // if (cm::contains(this->impl->FileSetTypes, type)) {
+    if (result.first->second.GetDomain() ==
+        cm::FileSetMetadata::FileSetDomain::NATIVE) {
       this->impl->FileSetTypes.at(type).AddFileSet(name, vis, std::move(bt));
     } else {
       this->impl->FileSetRules[type].AddFileSet(name, vis, std::move(bt));
@@ -3483,16 +3559,8 @@ std::vector<std::string> cmTarget::GetAllFileSetNames(
 {
   std::vector<std::string> result;
 
-  bool const useNative =
-    domains.contains(cm::FileSetMetadata::FileSetDomain::NATIVE);
-  bool const useRule =
-    domains.contains(cm::FileSetMetadata::FileSetDomain::RULE);
-
   for (auto const& it : this->impl->FileSets) {
-    bool nativeType =
-      cm::contains(this->impl->FileSetTypes, it.second.GetType());
-
-    if ((useNative && nativeType) || (useRule && !nativeType)) {
+    if (domains.contains(it.second.GetDomain())) {
       result.push_back(it.first);
     }
   }
@@ -3614,16 +3682,17 @@ bool cmTargetInternals::CheckImportedLibName(std::string const& prop,
   if (!value.empty()) {
     if (value[0] == '-') {
       this->Makefile->IssueMessage(MessageType::FATAL_ERROR,
-                                   cmStrCat(prop, " property value\n  ", value,
-                                            "\nmay not start with '-'."));
+                                   cmStrCat(prop, " property value\n  "_s,
+                                            value,
+                                            "\nmay not start with '-'."_s));
       return false;
     }
     std::string::size_type bad = value.find_first_of(":/\\;");
     if (bad != std::string::npos) {
       this->Makefile->IssueMessage(MessageType::FATAL_ERROR,
-                                   cmStrCat(prop, " property value\n  ", value,
-                                            "\nmay not contain '",
-                                            value.substr(bad, 1), "'."));
+                                   cmStrCat(prop, " property value\n  "_s,
+                                            value, "\nmay not contain '"_s,
+                                            value.substr(bad, 1), "'."_s));
       return false;
     }
   }
@@ -3639,7 +3708,7 @@ bool cmTarget::GetMappedConfig(std::string const& desiredConfig, cmValue& loc,
             "CMAKE_POLICY_WARNING_CMP0200")) {
         break;
       }
-      CM_FALLTHROUGH;
+      [[fallthrough]];
     case cmPolicies::OLD:
       return this->GetMappedConfigOld(desiredConfig, loc, imp, suffix);
     case cmPolicies::NEW:
@@ -3717,7 +3786,7 @@ bool cmTarget::GetMappedConfigOld(std::string const& desired_config,
 
   cmList mappedConfigs;
   {
-    std::string mapProp = cmStrCat("MAP_IMPORTED_CONFIG_", config_upper);
+    std::string mapProp = cmStrCat("MAP_IMPORTED_CONFIG_"_s, config_upper);
     if (cmValue mapValue = this->GetProperty(mapProp)) {
       mappedConfigs.assign(*mapValue, cmList::EmptyElements::Yes);
     }
@@ -3752,7 +3821,7 @@ bool cmTarget::GetMappedConfigOld(std::string const& desired_config,
       std::string locProp = cmStrCat(locPropBase, '_', mcUpper);
       loc = this->GetProperty(locProp);
       if (allowImp) {
-        std::string impProp = cmStrCat("IMPORTED_IMPLIB_", mcUpper);
+        std::string impProp = cmStrCat("IMPORTED_IMPLIB_"_s, mcUpper);
         imp = this->GetProperty(impProp);
       }
 
@@ -3778,7 +3847,7 @@ bool cmTarget::GetMappedConfigOld(std::string const& desired_config,
     std::string locProp = cmStrCat(locPropBase, suffix);
     loc = this->GetProperty(locProp);
     if (allowImp) {
-      std::string impProp = cmStrCat("IMPORTED_IMPLIB", suffix);
+      std::string impProp = cmStrCat("IMPORTED_IMPLIB"_s, suffix);
       imp = this->GetProperty(impProp);
     }
   }
@@ -3810,7 +3879,7 @@ bool cmTarget::GetMappedConfigOld(std::string const& desired_config,
       std::string locProp = cmStrCat(locPropBase, suffix);
       loc = this->GetProperty(locProp);
       if (allowImp) {
-        std::string impProp = cmStrCat("IMPORTED_IMPLIB", suffix);
+        std::string impProp = cmStrCat("IMPORTED_IMPLIB"_s, suffix);
         imp = this->GetProperty(impProp);
       }
     }
@@ -3875,7 +3944,7 @@ bool cmTarget::GetMappedConfigNew(std::string desiredConfig, cmValue& loc,
   // Get configuration mapping, if present.
   cmList mappedConfigs;
   if (!desiredConfig.empty()) {
-    std::string mapProp = cmStrCat("MAP_IMPORTED_CONFIG_", desiredConfig);
+    std::string mapProp = cmStrCat("MAP_IMPORTED_CONFIG_"_s, desiredConfig);
     if (cmValue mapValue = this->GetProperty(mapProp)) {
       mappedConfigs.assign(cmSystemTools::UpperCase(*mapValue),
                            cmList::EmptyElements::Yes);

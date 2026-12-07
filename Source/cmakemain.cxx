@@ -16,6 +16,7 @@
 
 #include <cm/optional>
 #include <cmext/algorithm>
+#include <cmext/string_view>
 
 #include <cm3p/uv.h>
 
@@ -49,6 +50,7 @@
 #  include "cmCMakePresetsArgs.h"
 #  include "cmCMakeSarifLogger.h"
 #  include "cmDocumentation.h"
+#  include "cmListFileCoverage.h"
 #endif
 
 #include "cmsys/Encoding.hxx"
@@ -151,7 +153,7 @@ int do_command(int ac, char const* const* av,
   args.reserve(ac - 1);
   args.emplace_back(av[0]);
   cm::append(args, av + 2, av + ac);
-  return cmcmd::ExecuteCMakeCommand(args, std::move(console));
+  return cmcmd::ExecuteCMakeCommand(std::move(args), std::move(console));
 }
 
 cmMakefile* cmakemainGetMakefile(cmake* cm)
@@ -237,7 +239,12 @@ int do_cmake(int ac, char const* const* av)
     std::vector<std::string> args(av, av + ac);
     hcm.SetCacheArgs(args);
 
-    auto generators = hcm.GetGeneratorsDocumentation();
+    // Finding the default generator can query Visual Studio instances,
+    // so do it only when the generator list will be printed.
+    std::vector<cmDocumentationEntry> generators;
+    if (doc.RequestsGenerators()) {
+      generators = hcm.GetGeneratorsDocumentation();
+    }
 
     doc.SetName("cmake");
     doc.SetSection("Name", cmDocumentationName);
@@ -270,6 +277,7 @@ int do_cmake(int ac, char const* const* av)
   bool view_only = false;
 #ifndef CMAKE_BOOTSTRAP
   cm::optional<std::string> sarif_output_path;
+  bool check_build_system = false;
 #endif
   cmState::Role role = cmState::Role::Project;
   std::vector<std::string> parsedArgs;
@@ -371,6 +379,12 @@ int do_cmake(int ac, char const* const* av)
     }
     if (!matched) {
       parsedArgs.emplace_back(av[i]);
+#ifndef CMAKE_BOOTSTRAP
+      if (arg == "--check-build-system") {
+        // cmake::Run starts coverage only if the build system re-runs.
+        check_build_system = true;
+      }
+#endif
     }
   }
 
@@ -391,6 +405,16 @@ int do_cmake(int ac, char const* const* av)
   cm.SetProgressCallback([&cm](std::string const& msg, float prog) {
     cmakemainProgressCallback(msg, prog, &cm);
   });
+
+#ifndef CMAKE_BOOTSTRAP
+  if (!check_build_system) {
+    std::string error;
+    if (!cmListFileCoverage::Start(error)) {
+      cmSystemTools::Error(error);
+      return 1;
+    }
+  }
+#endif
 
   int res = cm.Run(parsedArgs, view_only);
   if (list_cached || list_all_cached) {
@@ -634,12 +658,12 @@ int do_build(int ac, char const* const* av)
       if (!(matched && parsed)) {
         buildArgs.binaryDir.clear();
         if (!matched) {
-          std::string error = cmStrCat("Unknown argument ", arg);
+          std::string error = cmStrCat("Unknown argument "_s, arg);
           std::string const suggestion =
             cmFindClosestCommandLineArgument(arg, arguments);
           if (!suggestion.empty()) {
-            error =
-              cmStrCat(std::move(error), ". Did you mean: ", suggestion, '?');
+            error = cmStrCat(std::move(error), ". Did you mean: "_s,
+                             suggestion, '?');
           }
           std::cerr << error << std::endl;
         }
@@ -931,12 +955,12 @@ int do_install(int ac, char const* const* av)
       if (!(matched && parsed)) {
         dir.clear();
         if (!matched) {
-          std::string error = cmStrCat("Unknown argument ", arg);
+          std::string error = cmStrCat("Unknown argument "_s, arg);
           std::string const suggestion =
             cmFindClosestCommandLineArgument(arg, arguments);
           if (!suggestion.empty()) {
-            error =
-              cmStrCat(std::move(error), ". Did you mean: ", suggestion, '?');
+            error = cmStrCat(std::move(error), ". Did you mean: "_s,
+                             suggestion, '?');
           }
           std::cerr << error << std::endl;
         }
@@ -952,8 +976,8 @@ int do_install(int ac, char const* const* av)
       "Options:\n"
       "  <dir>              = Project binary directory to install.\n"
       "  --config <cfg>     = For multi-configuration tools, choose <cfg>.\n"
-      "  --component <comp> = Component-based install. Only install <comp>.\n"
-      "                       May be passed multiple components. t\n"
+      "  --component <comp>...\n"
+      "     Component-based install. Only install <comp>.\n"
       "  --default-directory-permissions <permission> \n"
       "     Default install permission. Use default permission <permission>.\n"
       "  -j <jobs> --parallel <jobs>\n"
@@ -999,7 +1023,7 @@ int do_install(int ac, char const* const* av)
     jobs = 1;
     auto envvar = cmSystemTools::GetEnvVar("CMAKE_INSTALL_PARALLEL_LEVEL");
     if (envvar.has_value()) {
-      jobs = extract_job_number("", envvar.value());
+      jobs = extract_job_number("", *envvar);
       if (jobs < 1) {
         std::cerr << "Value of CMAKE_INSTALL_PARALLEL_LEVEL environment"
                      " variable must be a positive integer.\n";
@@ -1009,6 +1033,13 @@ int do_install(int ac, char const* const* av)
   }
 
   auto doInstall = [&handler, &verbose, &jobs, &instrumentation]() -> int {
+    for (auto const& script : handler.GetScripts()) {
+      if (!cmSystemTools::FileExists(script.path, true)) {
+        cmSystemTools::Error(
+          cmStrCat("Install script does not exist:\n  "_s, script.path));
+        return 1;
+      }
+    }
     int ret_ = 0;
     if (handler.IsParallel()) {
       ret_ = handler.Install(jobs, instrumentation);
@@ -1057,7 +1088,7 @@ int do_install(int ac, char const* const* av)
       instrumentation.HasQuery(),
       [&instrumentation, &cmd, &doInstall]() -> int {
         return instrumentation.InstrumentCommand(
-          "cmakeInstall", cmd,
+          cmInstrumentation::SnippetType::CMakeInstall, cmd,
           [&doInstall]() -> cmInstrumentation::CommandResult {
             return { doInstall(), cm::nullopt, cm::nullopt, cm::nullopt };
           });
@@ -1141,12 +1172,12 @@ int do_workflow(int ac, char const* const* av)
     if (!(matched && parsed)) {
       if (!matched) {
         presetsArgs.Clear();
-        std::string error = cmStrCat("Unknown argument ", arg);
+        std::string error = cmStrCat("Unknown argument "_s, arg);
         std::string const suggestion =
           cmFindClosestCommandLineArgument(arg, arguments);
         if (!suggestion.empty()) {
           error =
-            cmStrCat(std::move(error), ". Did you mean: ", suggestion, '?');
+            cmStrCat(std::move(error), ". Did you mean: "_s, suggestion, '?');
         }
         std::cerr << error << std::endl;
       }
@@ -1241,21 +1272,10 @@ int main(int ac, char const* const* av)
   ac = args.argc();
   av = args.argv();
 
-  cmSystemTools::InitializeLibUV();
-  cmSystemTools::FindCMakeResources(av[0]);
+  // Dispatch "cmake -E" and "--print-config-dir" before the start-up
+  // work below, which they do not need.  cmcmd does that work itself
+  // for the "-E" commands that do.
   if (ac > 1) {
-    if (strcmp(av[1], "--build") == 0) {
-      return do_build(ac, av);
-    }
-    if (strcmp(av[1], "--install") == 0) {
-      return do_install(ac, av);
-    }
-    if (strcmp(av[1], "--open") == 0) {
-      return do_open(ac, av);
-    }
-    if (strcmp(av[1], "--workflow") == 0) {
-      return do_workflow(ac, av);
-    }
     if (strcmp(av[1], "-E") == 0) {
       return do_command(ac, av, std::move(console));
     }
@@ -1267,7 +1287,37 @@ int main(int ac, char const* const* av)
       return 0;
     }
   }
+
+  cmSystemTools::InitializeCMake(av[0]);
+  if (ac > 1) {
+    if (strcmp(av[1], "--build") == 0) {
+      return do_build(ac, av);
+    }
+    if (strcmp(av[1], "--install") == 0) {
+#ifndef CMAKE_BOOTSTRAP
+      std::string error;
+      if (!cmListFileCoverage::Start(error)) {
+        cmSystemTools::Error(error);
+        return 1;
+      }
+      int const ret = do_install(ac, av);
+      cmListFileCoverage::Finish();
+      return ret;
+#else
+      return do_install(ac, av);
+#endif
+    }
+    if (strcmp(av[1], "--open") == 0) {
+      return do_open(ac, av);
+    }
+    if (strcmp(av[1], "--workflow") == 0) {
+      return do_workflow(ac, av);
+    }
+  }
   int ret = do_cmake(ac, av);
+#ifndef CMAKE_BOOTSTRAP
+  cmListFileCoverage::Finish();
+#endif
   if (uv_loop_t* loop = uv_default_loop()) {
     uv_loop_close(loop);
   }

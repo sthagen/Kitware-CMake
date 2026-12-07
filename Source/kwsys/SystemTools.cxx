@@ -375,7 +375,13 @@ static inline void Realpath(std::string const& path,
 #  include <unistd.h>
 static inline int Mkdir(std::string const& dir, mode_t const* mode)
 {
-  return mkdir(dir.c_str(), mode ? *mode : 00777);
+  int ret = mkdir(dir.c_str(), mode ? *mode : 00777);
+  if (ret == 0 && mode) {
+    // mkdir(2) is subject to the process umask, but callers that ask for
+    // an explicit mode expect that mode to be applied exactly.
+    KWSYS_NAMESPACE::SystemTools::SetPermissions(dir, *mode);
+  }
+  return ret;
 }
 static inline int Rmdir(std::string const& dir)
 {
@@ -2401,6 +2407,7 @@ SystemTools::CopyStatus SystemTools::CopyFileContentBlockwise(
   // Copy the file a block at a time and detect short reads/writes.
   while (status.IsSuccess()) {
     auto bytesRead = fread(buffer, 1, bufferSize, fin);
+    auto read_err = errno;
     if (bytesRead > 0 && fwrite(buffer, 1, bytesRead, fout) != bytesRead) {
       status = Status::POSIX_errno();
       path = CopyStatus::DestPath;
@@ -2409,7 +2416,7 @@ SystemTools::CopyStatus SystemTools::CopyFileContentBlockwise(
 
     if (bytesRead < bufferSize) {
       if (ferror(fin)) {
-        status = Status::POSIX_errno();
+        status = Status::POSIX(read_err);
         path = CopyStatus::SourcePath;
       }
       break;
@@ -2611,7 +2618,7 @@ SystemTools::CopyStatus SystemTools::CopyAFile(std::string const& source,
       break;
   }
   // Should not reach here
-  return CopyStatus{ Status::POSIX_errno(), CopyStatus::NoPath };
+  return CopyStatus{ Status::POSIX(EINVAL), CopyStatus::NoPath };
 }
 
 SystemTools::CopyStatus SystemTools::CopyAFile(std::string const& source,
@@ -3279,9 +3286,9 @@ static void SystemToolsAppendComponents(
   std::vector<std::string>::iterator first,
   std::vector<std::string>::iterator last)
 {
-  static std::string const up = "..";
-  static std::string const cur = ".";
-  for (std::vector<std::string>::const_iterator i = first; i != last; ++i) {
+  static constexpr char up[] = "..";
+  static constexpr char cur[] = ".";
+  for (std::vector<std::string>::iterator i = first; i != last; ++i) {
     if (*i == up) {
       // Remove the previous component if possible.  Ignore ../ components
       // that try to go above the root.  Keep ../ components if they are

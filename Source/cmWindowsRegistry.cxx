@@ -19,9 +19,8 @@
 #  include <cstring>
 #  include <exception>
 #  include <iterator>
+#  include <memory>
 #  include <vector>
-
-#  include <cm/memory>
 
 #  include <windows.h>
 
@@ -38,7 +37,7 @@ int Strucmp(cm::string_view l, cm::string_view r)
     return 0;
   }
   if (l.empty() || r.empty()) {
-    return static_cast<int>(l.size() - r.size());
+    return l.empty() ? -1 : 1;
   }
 
   int lc;
@@ -51,7 +50,13 @@ int Strucmp(cm::string_view l, cm::string_view r)
     rc = cmsysString_tolower(r[ri++]);
   } while (lc == rc && li < l.size() && ri < r.size());
 
-  return lc == rc ? static_cast<int>(l.size() - r.size()) : lc - rc;
+  if (lc != rc) {
+    return lc - rc;
+  }
+  if (l.size() == r.size()) {
+    return 0;
+  }
+  return l.size() < r.size() ? -1 : 1;
 }
 
 #if defined(_WIN32) && !defined(__CYGWIN__)
@@ -155,7 +160,7 @@ KeyHandler KeyHandler::OpenKey(cm::string_view rootKey, cm::string_view subKey,
   } else if (rootKey == "HKU"_s || rootKey == "HKEY_USERS"_s) {
     hRootKey = HKEY_USERS;
   } else {
-    throw registry_error(cmStrCat(rootKey, ": invalid root key."));
+    throw registry_error(cmStrCat(rootKey, ": invalid root key."_s));
   }
   // Update path format
   auto key = ToWide(subKey);
@@ -218,7 +223,7 @@ std::wstring KeyHandler::ToWide(cm::string_view str)
     MultiByteToWideChar(KWSYS_ENCODING_DEFAULT_CODEPAGE, 0, str.data(),
                         int(str.size()), nullptr, 0);
   if (wlength > 0) {
-    auto wdata = cm::make_unique<wchar_t[]>(wlength);
+    auto wdata = std::make_unique<wchar_t[]>(wlength);
     auto const r =
       MultiByteToWideChar(KWSYS_ENCODING_DEFAULT_CODEPAGE, 0, str.data(),
                           int(str.size()), wdata.get(), wlength);
@@ -246,7 +251,7 @@ std::string KeyHandler::ToNarrow(wchar_t const* wstr, int size)
     WideCharToMultiByte(KWSYS_ENCODING_DEFAULT_CODEPAGE, 0, wstr, size,
                         nullptr, 0, nullptr, nullptr);
   if (length > 0) {
-    auto data = cm::make_unique<char[]>(length);
+    auto data = std::make_unique<char[]>(length);
     auto const r =
       WideCharToMultiByte(KWSYS_ENCODING_DEFAULT_CODEPAGE, 0, wstr, size,
                           data.get(), length, nullptr, nullptr);
@@ -278,7 +283,7 @@ std::string KeyHandler::ReadValue(cm::string_view name,
                                  &size, nullptr, nullptr)) != ERROR_SUCCESS) {
     throw registry_error(this->FormatSystemError(status));
   }
-  auto data = cm::make_unique<BYTE[]>(size);
+  auto data = std::make_unique<BYTE[]>(size);
   DWORD type;
   auto valueName = this->ToWide(name);
   if ((status = RegQueryValueExW(this->Handler, valueName.c_str(), nullptr,
@@ -288,7 +293,7 @@ std::string KeyHandler::ReadValue(cm::string_view name,
 
   auto valueType = ToValueType(type);
   if (!valueType || !supportedTypes.contains(*valueType)) {
-    throw registry_error(cmStrCat(type, ": unsupported type."));
+    throw registry_error(cmStrCat(type, ": unsupported type."_s));
   }
 
   switch (type) {
@@ -298,7 +303,7 @@ std::string KeyHandler::ReadValue(cm::string_view name,
     case REG_EXPAND_SZ: {
       auto expandSize = ExpandEnvironmentStringsW(
         reinterpret_cast<wchar_t*>(data.get()), nullptr, 0);
-      auto expandData = cm::make_unique<wchar_t[]>(expandSize + 1);
+      auto expandData = std::make_unique<wchar_t[]>(expandSize + 1);
       if (ExpandEnvironmentStringsW(reinterpret_cast<wchar_t*>(data.get()),
                                     expandData.get(), expandSize + 1) == 0) {
         throw registry_error(this->FormatSystemError(GetLastError()));
@@ -322,7 +327,7 @@ std::string KeyHandler::ReadValue(cm::string_view name,
       return this->ToNarrow(reinterpret_cast<wchar_t*>(data.get()));
     } break;
     default:
-      throw registry_error(cmStrCat(type, ": unsupported type."));
+      throw registry_error(cmStrCat(type, ": unsupported type."_s));
   }
 }
 
@@ -337,7 +342,7 @@ std::vector<std::string> KeyHandler::GetValueNames()
     throw registry_error(this->FormatSystemError(status));
   }
   // increment size for final null
-  auto data = cm::make_unique<wchar_t[]>(++maxSize);
+  auto data = std::make_unique<wchar_t[]>(++maxSize);
   DWORD index = 0;
   DWORD size = maxSize;
 
@@ -370,7 +375,7 @@ std::vector<std::string> KeyHandler::GetSubKeys()
     throw registry_error(this->FormatSystemError(status));
   }
   // increment size for final null
-  auto data = cm::make_unique<wchar_t[]>(++size);
+  auto data = std::make_unique<wchar_t[]>(++size);
   DWORD index = 0;
   std::vector<std::string> subKeys;
 
@@ -413,14 +418,14 @@ public:
     auto result = this->RegistryFormat.find(this->Expression);
 
     if (result) {
-      auto separator = cm::string_view{
-        this->Expression.data() + this->RegistryFormat.start(1),
-        this->RegistryFormat.end(1) - this->RegistryFormat.start(1)
-      };
-      if (separator.empty()) {
-        separator = this->Separator;
-      } else {
-        separator = separator.substr(1, separator.length() - 2);
+      auto separator = this->Separator;
+      // the separator group is optional and has no position when unmatched
+      if (this->RegistryFormat.start(1) != std::string::npos) {
+        // strip the surrounding braces
+        separator = cm::string_view{
+          this->Expression.data() + this->RegistryFormat.start(1) + 1,
+          this->RegistryFormat.end(1) - this->RegistryFormat.start(1) - 2
+        };
       }
 
       this->RootKey = cm::string_view{
@@ -585,7 +590,7 @@ std::vector<cmWindowsRegistry::View> cmWindowsRegistry::ComputeViews(View view)
         default:
           break;
       }
-      CM_FALLTHROUGH;
+      [[fallthrough]];
     case View::Host:
       return std::vector<View>{ Is64BitWindows() ? View::Reg64 : View::Reg32 };
       break;

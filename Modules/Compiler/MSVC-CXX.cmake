@@ -42,10 +42,20 @@ if ((CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 19.0.24215.1 AND
     set(CMAKE_CXX_STANDARD_LATEST 20)
   endif()
 
-  if(CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 19.29.30129)
+  if(CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 19.52.37029)
+    set(CMAKE_CXX23_STANDARD_COMPILE_OPTION "-std:c++23")
+    set(CMAKE_CXX23_EXTENSION_COMPILE_OPTION "-std:c++23")
+    set(CMAKE_CXX_STANDARD_LATEST 23)
+  elseif(CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 19.29.30129)
     set(CMAKE_CXX23_STANDARD_COMPILE_OPTION "-std:c++latest")
     set(CMAKE_CXX23_EXTENSION_COMPILE_OPTION "-std:c++latest")
     set(CMAKE_CXX_STANDARD_LATEST 23)
+  endif()
+
+  if(CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 19.52.37029)
+    set(CMAKE_CXX26_STANDARD_COMPILE_OPTION "-std:c++latest")
+    set(CMAKE_CXX26_EXTENSION_COMPILE_OPTION "-std:c++latest")
+    set(CMAKE_CXX_STANDARD_LATEST 26)
   endif()
 
   __compiler_check_default_language_standard(CXX 19.0 14)
@@ -105,3 +115,48 @@ if (CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL "19.34")
   set(CMAKE_CXX_MODULE_MAP_FLAG "@<MODULE_MAP_FILE>")
   set(CMAKE_CXX_MODULE_BMI_ONLY_FLAG "-ifcOnly;-ifcOutput;<OBJECT>")
 endif ()
+
+if(CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 19.14)
+  # VS 2017 15.7 and above can report the selected C++ standard in the
+  # __cplusplus macro instead of 199711L.  See policy CMP0232.
+  set(CMAKE_CXX_COMPILE_OPTIONS_MSVC_CPLUSPLUS_MACRO "-Zc:__cplusplus")
+endif()
+
+if(CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 19.25)
+  # VS 2019 16.5 and above have the conformant preprocessor.  It is passed
+  # when extensions are off for C or C++.  See policy CMP0234.
+  set(CMAKE_CXX_COMPILE_OPTION_MSVC_PREPROCESSOR "-Zc:preprocessor")
+  # Passed with C++ sources of targets whose C sources need it, as the Visual
+  # Studio generators compile both with one set of options.
+  set(CMAKE_CXX_COMPILE_OPTION_MSVC_TRADITIONAL_PREPROCESSOR "-Zc:preprocessor-")
+endif()
+
+if(CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 19.32)
+  # VS 2022 17.2 and above have /Zc:__STDC__.  It has no effect on C++, but
+  # is passed with the C++ sources of targets that also have C sources
+  # compiled with it, as the Visual Studio generators do.  See policy CMP0233.
+  set(CMAKE_CXX_COMPILE_OPTION_MSVC_STDC "-Zc:__STDC__")
+endif()
+
+if(CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 19.10)
+  # /std:c++14 and earlier, and /std:c++17, stay permissive until
+  # /permissive- is passed.  /std:c++latest implies /permissive- since
+  # VS 2019 16.8 (19.28), and /std:c++20 and later do so as well.
+  set(_msvc_permissive_std_opt_default_nonstrict 98 11 14 17)
+
+  # Keep this list in sync with the standards set above.
+  foreach(_msvc_permissive_std IN ITEMS 98 11 14 17 20 23 26)
+    if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS 19.28 OR
+        _msvc_permissive_std IN_LIST _msvc_permissive_std_opt_default_nonstrict)
+      if(DEFINED CMAKE_CXX${_msvc_permissive_std}_STANDARD_COMPILE_OPTION)
+        set(CMAKE_CXX${_msvc_permissive_std}_STANDARD_COMPILE_OPTION_PERMISSIVE
+          "-permissive-")
+      endif()
+    elseif(DEFINED CMAKE_CXX${_msvc_permissive_std}_EXTENSION_COMPILE_OPTION)
+      set(CMAKE_CXX${_msvc_permissive_std}_EXTENSION_COMPILE_OPTION_PERMISSIVE
+        "-permissive")
+    endif()
+  endforeach()
+  unset(_msvc_permissive_std)
+  unset(_msvc_permissive_std_opt_default_nonstrict)
+endif()

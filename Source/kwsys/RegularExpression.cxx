@@ -69,13 +69,13 @@ RegularExpression& RegularExpression::operator=(RegularExpression const& rxp)
   if (this == &rxp) {
     return *this;
   }
+  delete[] this->program;
   if (!rxp.program) {
     this->program = nullptr;
     return *this;
   }
   int ind;
-  this->progsize = rxp.progsize; // Copy regular expression size
-  delete[] this->program;
+  this->progsize = rxp.progsize;            // Copy regular expression size
   this->program = new char[this->progsize]; // Allocate storage
   for (ind = this->progsize; ind-- != 0;)   // Copy regular expression
     this->program[ind] = rxp.program[ind];
@@ -853,9 +853,42 @@ class RegExpFind
 public:
   char const* reginput;   // String-input pointer.
   char const* regbol;     // Beginning of input, for ^ check.
+  char const* reglimit;   // One past the bounded input, or nullptr.
   char const** regstartp; // Pointer to startp array.
   char const** regendp;   // Ditto for endp.
   char const* regreject; // Reject matches ending here, for NONEMPTY_AT_OFFSET.
+
+  bool atEnd(char const* s) const { return s == reglimit || *s == '\0'; }
+
+  char const* findChar(char const* s, char c) const
+  {
+    if (!reglimit) {
+      return strchr(s, c);
+    }
+    for (; !atEnd(s); ++s) {
+      if (*s == c) {
+        return s;
+      }
+    }
+    return nullptr;
+  }
+
+  bool matchesLiteral(char const* s, char const* literal, size_t n) const
+  {
+    return (!reglimit || n <= static_cast<size_t>(reglimit - s)) &&
+      strncmp(s, literal, n) == 0;
+  }
+
+  char const* findEnd(char const* s) const
+  {
+    if (!reglimit) {
+      return s + strlen(s);
+    }
+    while (!atEnd(s)) {
+      ++s;
+    }
+    return s;
+  }
 
   int regtry(char const*, char const**, char const**, char const*);
   int regmatch(char const*);
@@ -868,6 +901,29 @@ bool RegularExpression::find(char const* string,
                              RegularExpressionMatch& rmatch,
                              std::string::size_type offset,
                              unsigned options) const
+{
+  return this->findInternal(string, nullptr, rmatch, offset, options);
+}
+
+bool RegularExpression::find(char const* string, std::string::size_type size,
+                             RegularExpressionMatch& rmatch,
+                             std::string::size_type offset,
+                             unsigned options) const
+{
+  if (offset > size || (!string && size != 0)) {
+    rmatch.clear();
+    return false;
+  }
+  if (!string) {
+    string = "";
+  }
+  return this->findInternal(string, string + size, rmatch, offset, options);
+}
+
+bool RegularExpression::findInternal(char const* string, char const* limit,
+                                     RegularExpressionMatch& rmatch,
+                                     std::string::size_type offset,
+                                     unsigned options) const
 {
   char const* s;
 
@@ -886,11 +942,14 @@ bool RegularExpression::find(char const* string,
     return false;
   }
 
+  RegExpFind regFind;
+  regFind.reglimit = limit;
+
   // If there is a "must appear" string, look for it.
   if (this->regmust) {
     s = string + offset;
-    while ((s = strchr(s, this->regmust[0]))) {
-      if (strncmp(s, this->regmust, this->regmlen) == 0)
+    while ((s = regFind.findChar(s, this->regmust[0]))) {
+      if (regFind.matchesLiteral(s, this->regmust, this->regmlen))
         break; // Found it.
       s++;
     }
@@ -898,7 +957,6 @@ bool RegularExpression::find(char const* string,
       return false;
   }
 
-  RegExpFind regFind;
   s = string + offset;
 
   // Mark beginning of line for ^ .
@@ -912,17 +970,20 @@ bool RegularExpression::find(char const* string,
   // Messy cases:  unanchored match.
   if (this->regstart != '\0')
     // We know what char it must start with.
-    while ((s = strchr(s, this->regstart))) {
+    while ((s = regFind.findChar(s, this->regstart))) {
       if (regFind.regtry(s, rmatch.startp, rmatch.endp, this->program))
         return true;
       s++;
     }
   else
     // We don't -- general case.
-    do {
+    for (;;) {
       if (regFind.regtry(s, rmatch.startp, rmatch.endp, this->program))
         return true;
-    } while (*s++ != '\0');
+      if (regFind.atEnd(s))
+        break;
+      ++s;
+    }
 
   // Failure.
   return false;
@@ -985,11 +1046,11 @@ int RegExpFind::regmatch(char const* prog)
           return (0);
         break;
       case EOL:
-        if (*reginput != '\0')
+        if (!atEnd(reginput))
           return (0);
         break;
       case ANY:
-        if (*reginput == '\0')
+        if (atEnd(reginput))
           return (0);
         reginput++;
         break;
@@ -999,20 +1060,20 @@ int RegExpFind::regmatch(char const* prog)
 
         opnd = OPERAND(scan);
         // Inline the first character, for speed.
-        if (*opnd != *reginput)
+        if (atEnd(reginput) || *opnd != *reginput)
           return (0);
         len = strlen(opnd);
-        if (len > 1 && strncmp(opnd, reginput, len) != 0)
+        if (len > 1 && !matchesLiteral(reginput, opnd, len))
           return (0);
         reginput += len;
       } break;
       case ANYOF:
-        if (*reginput == '\0' || !strchr(OPERAND(scan), *reginput))
+        if (atEnd(reginput) || !strchr(OPERAND(scan), *reginput))
           return (0);
         reginput++;
         break;
       case ANYBUT:
-        if (*reginput == '\0' || strchr(OPERAND(scan), *reginput))
+        if (atEnd(reginput) || strchr(OPERAND(scan), *reginput))
           return (0);
         reginput++;
         break;
@@ -1159,7 +1220,7 @@ int RegExpFind::regmatch(char const* prog)
         no = regrepeat(OPERAND(scan));
         while (no >= min_no) {
           // If it could work, try it.
-          if (nextch == '\0' || *reginput == nextch)
+          if (nextch == '\0' || (!atEnd(reginput) && *reginput == nextch))
             if (regmatch(next))
               return (1);
           // Couldn't or didn't -- back up.
@@ -1205,23 +1266,23 @@ int RegExpFind::regrepeat(char const* p)
   opnd = OPERAND(p);
   switch (OP(p)) {
     case ANY:
-      count = int(strlen(scan));
-      scan += count;
+      scan = findEnd(scan);
+      count = int(scan - reginput);
       break;
     case EXACTLY:
-      while (*opnd == *scan) {
+      while (!atEnd(scan) && *opnd == *scan) {
         count++;
         scan++;
       }
       break;
     case ANYOF:
-      while (*scan != '\0' && strchr(opnd, *scan)) {
+      while (!atEnd(scan) && strchr(opnd, *scan)) {
         count++;
         scan++;
       }
       break;
     case ANYBUT:
-      while (*scan != '\0' && !strchr(opnd, *scan)) {
+      while (!atEnd(scan) && !strchr(opnd, *scan)) {
         count++;
         scan++;
       }

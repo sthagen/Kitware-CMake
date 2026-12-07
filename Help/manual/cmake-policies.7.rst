@@ -36,10 +36,10 @@ For example:
 
 .. code-block:: cmake
 
-  cmake_minimum_required(VERSION 3.10...4.4)
+  cmake_minimum_required(VERSION 3.10...4.5)
 
 This uses the ``<min>...<policy_max>`` syntax to enable the ``NEW`` behaviors
-of policies introduced in CMake 4.4 and earlier while only requiring a
+of policies introduced in CMake 4.5 and earlier while only requiring a
 minimum version of CMake 3.10.  The project is expected to work with
 both the ``OLD`` and ``NEW`` behaviors of policies introduced between
 those versions.
@@ -93,6 +93,23 @@ Supported Policies
 ==================
 
 The following policies are supported.
+
+Policies Introduced by CMake 4.6
+--------------------------------
+
+.. toctree::
+   :maxdepth: 1
+
+   CMP0236: separate_arguments and get_filename_component PROGRAM splitting works on Windows. </policy/CMP0236>
+   CMP0235: Targets reusing a precompiled header have their own compiler PDB. </policy/CMP0235>
+   CMP0234: MSVC conformant preprocessor is controlled by C_EXTENSIONS and CXX_EXTENSIONS. </policy/CMP0234>
+   CMP0233: MSVC C and UCRT extensions are controlled by C_EXTENSIONS. </policy/CMP0233>
+   CMP0232: MSVC flag /Zc:__cplusplus is passed for C++ targets. </policy/CMP0232>
+   CMP0231: MSVC permissive mode is controlled by CXX_EXTENSIONS. </policy/CMP0231>
+   CMP0230: CMakeAddFortranSubdirectory builds the MinGW project with the parent configuration. </policy/CMP0230>
+   CMP0229: The CMAKE_SKIP_INSTALL_RPATH variable takes effect at target creation. </policy/CMP0229>
+   CMP0228: File set usage requirements are evaluated for the consumer. </policy/CMP0228>
+   CMP0227: AIX shared objects are named with VERSION and SOVERSION. </policy/CMP0227>
 
 Policies Introduced by CMake 4.5
 --------------------------------

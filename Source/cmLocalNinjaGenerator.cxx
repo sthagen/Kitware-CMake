@@ -10,6 +10,7 @@
 #include <utility>
 
 #include <cm/unordered_set>
+#include <cmext/algorithm>
 #include <cmext/string_view>
 
 #include "cmsys/FStream.hxx"
@@ -173,7 +174,7 @@ std::string cmLocalNinjaGenerator::GetObjectOutputRoot(
     return cmStrCat(this->GetBinaryDirectory(), '/',
                     this->GetGlobalGenerator()->GetShortBinaryOutputDir());
   }
-  return cmStrCat(this->GetCurrentBinaryDirectory(), "/CMakeFiles");
+  return cmStrCat(this->GetCurrentBinaryDirectory(), "/CMakeFiles"_s);
 }
 
 // Non-virtual public methods.
@@ -207,7 +208,7 @@ std::string cmLocalNinjaGenerator::GetLinkDependencyFile(
 {
   return cmStrCat(target->GetSupportDirectory(),
                   this->GetGlobalNinjaGenerator()->ConfigDirectory(config),
-                  "/link.d");
+                  "/link.d"_s);
 }
 
 // Virtual protected methods.
@@ -433,7 +434,7 @@ std::string cmLocalNinjaGenerator::WriteCommandScript(
   if (target) {
     scriptPath = target->GetSupportDirectory();
   } else {
-    scriptPath = cmStrCat(this->GetCurrentBinaryDirectory(), "/CMakeFiles");
+    scriptPath = cmStrCat(this->GetCurrentBinaryDirectory(), "/CMakeFiles"_s);
   }
   scriptPath += this->GetGlobalNinjaGenerator()->ConfigDirectory(outputConfig);
   cmSystemTools::MakeDirectory(scriptPath);
@@ -509,7 +510,7 @@ bool RuleNeedsCMD(std::string const& cmd)
 std::string cmLocalNinjaGenerator::BuildCommandLine(
   std::vector<std::string> const& cmdLines, std::string const& outputConfig,
   std::string const& commandConfig, std::string const& customStep,
-  cmGeneratorTarget const* target) const
+  cmGeneratorTarget const* target, CommandLineContext context) const
 {
   // If we have no commands but we need to build a command anyway, use noop.
   // This happens when building a POST_BUILD value for link targets that
@@ -549,6 +550,7 @@ std::string cmLocalNinjaGenerator::BuildCommandLine(
 
   std::ostringstream cmd;
 #ifdef _WIN32
+  (void)context;
   cmGlobalNinjaGenerator const* gg = this->GetGlobalNinjaGenerator();
   bool const needCMD =
     cmdLines.size() > 1 || (customStep.empty() && RuleNeedsCMD(cmdLines[0]));
@@ -577,12 +579,16 @@ std::string cmLocalNinjaGenerator::BuildCommandLine(
     cmd << *li;
   }
 #  ifndef CMAKE_BOOTSTRAP
-  if (this->GetCMakeInstance()->GetInstrumentation()->HasOption(
+  if (context == CommandLineContext::Build &&
+      this->GetCMakeInstance()->GetInstrumentation()->HasOption(
         cmInstrumentationQuery::Option::ProcessMetrics)) {
     // Prevent shell exec optimization from passing accumulated child resource
-    // usage to the final instrumentation wrapper.
+    // usage to the final instrumentation wrapper. Keep this build-only shell
+    // syntax out of compile_commands.json, for compiler tooling support
     cmd << " && :";
   }
+#  else
+  (void)context;
 #  endif
 #endif
   return cmd.str();
@@ -658,8 +664,17 @@ void cmLocalNinjaGenerator::WriteCustomCommandBuildStatement(
       // dependencies.
       auto j = targets.begin();
       assert(j != targets.end());
-      this->GetGlobalNinjaGenerator()->AppendTargetDependsClosure(
-        *j, orderOnlyDeps, ccg.GetOutputConfig(), fileConfig, ccgs.size() > 1);
+      if (targets.size() == 1) {
+        std::string const& phony = gg->GetTargetDependsClosurePhony(
+          *j, ccg.GetOutputConfig(), fileConfig, ccgs.size() > 1);
+        if (!phony.empty()) {
+          orderOnlyDeps.insert(phony);
+        }
+      } else {
+        gg->AppendTargetDependsClosure(*j, orderOnlyDeps,
+                                       ccg.GetOutputConfig(), fileConfig,
+                                       ccgs.size() > 1);
+      }
       ++j;
 
       for (; j != targets.end(); ++j) {
@@ -667,7 +682,7 @@ void cmLocalNinjaGenerator::WriteCustomCommandBuildStatement(
         this->GetGlobalNinjaGenerator()->AppendTargetDependsClosure(
           *j, jDeps, ccg.GetOutputConfig(), fileConfig, ccgs.size() > 1);
         cm::erase_if(orderOnlyDeps, [&jDeps](std::string const& dep) {
-          return jDeps.find(dep) == jDeps.end();
+          return !cm::contains(jDeps, dep);
         });
       }
     }
@@ -703,7 +718,7 @@ void cmLocalNinjaGenerator::WriteCustomCommandBuildStatement(
 
     if (cmdLines.empty()) {
       cmNinjaBuild build("phony");
-      build.Comment = cmStrCat("Phony custom command for ", mainOutput);
+      build.Comment = cmStrCat("Phony custom command for "_s, mainOutput);
       build.Outputs = std::move(ccOutputs.ExplicitOuts);
       build.WorkDirOuts = std::move(ccOutputs.WorkDirOuts);
       build.ExplicitDeps = std::move(ninjaDeps);
@@ -735,7 +750,7 @@ void cmLocalNinjaGenerator::WriteCustomCommandBuildStatement(
                 cmPolicies::GetPolicyWarning(cmPolicies::CMP0116),
                 cc->GetBacktrace());
             }
-            CM_FALLTHROUGH;
+            [[fallthrough]];
           case cmPolicies::OLD:
             break;
           case cmPolicies::NEW:
@@ -744,7 +759,7 @@ void cmLocalNinjaGenerator::WriteCustomCommandBuildStatement(
         }
       }
 
-      std::string comment = cmStrCat("Custom command for ", mainOutput);
+      std::string comment = cmStrCat("Custom command for "_s, mainOutput);
       gg->WriteCustomCommandBuild(
         this->BuildCommandLine(cmdLines, ccg.GetOutputConfig(), fileConfig,
                                customStep),
@@ -813,7 +828,7 @@ std::string cmLocalNinjaGenerator::CreateUtilityOutput(
   }
 
   std::string const base = cmStrCat(this->GetCurrentBinaryDirectory(),
-                                    "/CMakeFiles/", targetName, '-');
+                                    "/CMakeFiles/"_s, targetName, '-');
   // The output is not actually created so mark it symbolic.
   for (std::string const& config : this->GetConfigNames()) {
     std::string const force = cmStrCat(base, config);
@@ -836,7 +851,7 @@ cmLocalNinjaGenerator::MakeCustomCommandGenerators(
   bool transformDepfile = false;
   switch (cc.GetCMP0116Status()) {
     case cmPolicies::WARN:
-      CM_FALLTHROUGH;
+      [[fallthrough]];
     case cmPolicies::OLD:
       break;
     case cmPolicies::NEW:

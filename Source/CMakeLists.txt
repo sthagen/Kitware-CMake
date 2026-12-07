@@ -143,6 +143,7 @@ add_library(
   cmCMakeString.hxx
   cmCMakeString.cxx
   cmCommandLineArgument.h
+  cmCommandTypes.h
   cmCommonTargetGenerator.cxx
   cmCommonTargetGenerator.h
   cmComputeComponentGraph.cxx
@@ -163,6 +164,8 @@ add_library(
   cmCryptoHash.h
   cmCurl.cxx
   cmCurl.h
+  cmRuleHelper.cxx
+  cmRuleHelper.h
   cmRule.cxx
   cmRule.h
   cmCustomRule.cxx
@@ -421,6 +424,10 @@ add_library(
   cmList.cxx
   cmListFileCache.cxx
   cmListFileCache.h
+  cmLcovTracefile.cxx
+  cmLcovTracefile.h
+  cmListFileCoverage.cxx
+  cmListFileCoverage.h
   cmLocalCommonGenerator.cxx
   cmLocalCommonGenerator.h
   cmLocalGenerator.cxx
@@ -1104,7 +1111,7 @@ if(CMake_BUILD_PCH)
     "$<$<COMPILE_LANGUAGE:CXX>:<iostream$<ANGLE-R>>"
     "$<$<COMPILE_LANGUAGE:CXX>:<sstream$<ANGLE-R>>"
     "$<$<COMPILE_LANGUAGE:CXX>:<iomanip$<ANGLE-R>>"
-    "$<$<COMPILE_LANGUAGE:CXX>:<cm/memory$<ANGLE-R>>"
+    "$<$<COMPILE_LANGUAGE:CXX>:<memory$<ANGLE-R>>"
     "$<$<COMPILE_LANGUAGE:CXX>:<cm3p/cppdap/protocol.h$<ANGLE-R>>"
     "$<$<COMPILE_LANGUAGE:CXX>:cmMakefile.h>"
     "$<$<COMPILE_LANGUAGE:CXX>:cmGlobalGenerator.h>"
@@ -1418,11 +1425,11 @@ if(APPLE)
   check_include_file("CoreServices/CoreServices.h" HAVE_CoreServices)
   if(HAVE_CoreServices)
     target_link_libraries(CPackLib PUBLIC "-framework CoreServices")
-  else()
+  elseif(NOT CMake_NO_WARN_CoreServices)
     message(WARNING "This compiler does not appear to support\n"
       "  #include <CoreServices/CoreServices.h>\n"
       "Some CPack functionality may be limited.\n"
-      "See CMakeFiles/CMakeError.log for details of the failure.")
+      "See CMakeFiles/CMakeConfigureLog.yaml for details of the failure.")
   endif()
 endif()
 
@@ -1444,6 +1451,19 @@ list(APPEND _tools ctest)
 add_executable(cpack CPack/cpack.cxx)
 target_link_libraries(cpack PRIVATE CPackLib ManifestLib)
 list(APPEND _tools cpack)
+
+if(MSVC)
+  # Many runs of these tools, such as most "cmake -E" commands, use none
+  # of these system libraries.  Load them on first use instead of at
+  # start-up.
+  foreach(tool IN ITEMS cmake ctest cpack)
+    foreach(dll IN ITEMS bcrypt crypt32 dbghelp iphlpapi ole32 oleaut32
+                         powrprof psapi secur32 shell32 user32 ws2_32)
+      target_link_options(${tool} PRIVATE "-DELAYLOAD:${dll}.dll")
+    endforeach()
+    target_link_libraries(${tool} PRIVATE delayimp)
+  endforeach()
+endif()
 
 # Curses GUI
 if(BUILD_CursesDialog)

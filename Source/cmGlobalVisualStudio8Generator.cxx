@@ -4,12 +4,13 @@
 
 #include <algorithm>
 #include <functional>
+#include <memory>
 #include <ostream>
 #include <utility>
 
-#include <cm/memory>
 #include <cmext/algorithm>
 #include <cmext/memory>
+#include <cmext/string_view>
 
 #include "cmCustomCommand.h"
 #include "cmCustomCommandLines.h"
@@ -124,14 +125,14 @@ bool cmGlobalVisualStudio8Generator::ParseGeneratorPlatform(
       mf->IssueMessage(
         MessageType::FATAL_ERROR,
         cmStrCat("Generator\n"
-                 "  ",
+                 "  "_s,
                  this->GetName(),
                  "\n"
                  "given platform specification\n"
-                 "  ",
+                 "  "_s,
                  p,
                  "\n"
-                 "that contains a field after the first ',' with no '='."));
+                 "that contains a field after the first ',' with no '='."_s));
       return false;
     }
     std::string const key = fi->substr(0, pos);
@@ -139,29 +140,29 @@ bool cmGlobalVisualStudio8Generator::ParseGeneratorPlatform(
     if (!handled.insert(key).second) {
       mf->IssueMessage(MessageType::FATAL_ERROR,
                        cmStrCat("Generator\n"
-                                "  ",
+                                "  "_s,
                                 this->GetName(),
                                 "\n"
                                 "given platform specification\n"
-                                "  ",
+                                "  "_s,
                                 p,
                                 "\n"
-                                "that contains duplicate field key '",
-                                key, "'."));
+                                "that contains duplicate field key '"_s,
+                                key, "'."_s));
       return false;
     }
     if (!this->ProcessGeneratorPlatformField(key, value)) {
       mf->IssueMessage(MessageType::FATAL_ERROR,
                        cmStrCat("Generator\n"
-                                "  ",
+                                "  "_s,
                                 this->GetName(),
                                 "\n"
                                 "given platform specification\n"
-                                "  ",
+                                "  "_s,
                                 p,
                                 "\n"
-                                "that contains invalid field '",
-                                *fi, "'."));
+                                "that contains invalid field '"_s,
+                                *fi, "'."_s));
       return false;
     }
   }
@@ -214,7 +215,7 @@ bool cmGlobalVisualStudio8Generator::AddCheckTarget()
   auto& lg =
     cm::static_reference_cast<cmLocalVisualStudio7Generator>(generators[0]);
 
-  auto cc = cm::make_unique<cmCustomCommand>();
+  auto cc = std::make_unique<cmCustomCommand>();
   cmTarget* tgt = lg.AddUtilityCommand(CMAKE_CHECK_BUILD_SYSTEM_TARGET, false,
                                        std::move(cc));
 
@@ -229,7 +230,7 @@ bool cmGlobalVisualStudio8Generator::AddCheckTarget()
   auto new_end = std::unique(listFiles.begin(), listFiles.end());
   listFiles.erase(new_end, listFiles.end());
 
-  auto ptr = cm::make_unique<cmGeneratorTarget>(tgt, &lg);
+  auto ptr = std::make_unique<cmGeneratorTarget>(tgt, &lg);
   auto* gt = ptr.get();
   lg.AddGeneratorTarget(std::move(ptr));
 
@@ -242,7 +243,7 @@ bool cmGlobalVisualStudio8Generator::AddCheckTarget()
   // Create a list of all stamp files for this project.
   std::vector<std::string> stamps;
   std::string stampList = cmStrCat(
-    "CMakeFiles/", cmGlobalVisualStudio8Generator::GetGenerateStampList());
+    "CMakeFiles/"_s, cmGlobalVisualStudio8Generator::GetGenerateStampList());
   {
     std::string stampListFile =
       cmStrCat(generators[0]->GetMakefile()->GetCurrentBinaryDirectory(), '/',
@@ -251,7 +252,7 @@ bool cmGlobalVisualStudio8Generator::AddCheckTarget()
     cmGeneratedFileStream fout(stampListFile);
     for (auto const& gi : generators) {
       stampFile = cmStrCat(gi->GetMakefile()->GetCurrentBinaryDirectory(),
-                           "/CMakeFiles/generate.stamp");
+                           "/CMakeFiles/generate.stamp"_s);
       fout << stampFile << '\n';
       stamps.push_back(stampFile);
     }
@@ -270,7 +271,7 @@ bool cmGlobalVisualStudio8Generator::AddCheckTarget()
       std::vector<std::string> byproducts;
       byproducts.push_back(cm->GetGlobVerifyStamp());
 
-      cc = cm::make_unique<cmCustomCommand>();
+      cc = std::make_unique<cmCustomCommand>();
       cc->SetByproducts(byproducts);
       cc->SetCommandLines(verifyCommandLines);
       cc->SetComment("Checking File Globs");
@@ -286,8 +287,8 @@ bool cmGlobalVisualStudio8Generator::AddCheckTarget()
     }
 
     // Create a rule to re-run CMake.
-    std::string argS = cmStrCat("-S", lg.GetSourceDirectory());
-    std::string argB = cmStrCat("-B", lg.GetBinaryDirectory());
+    std::string argS = cmStrCat("-S"_s, lg.GetSourceDirectory());
+    std::string argB = cmStrCat("-B"_s, lg.GetBinaryDirectory());
     std::string const sln =
       this->GetSLNFile(lg.GetBinaryDirectory(), lg.GetProjectName());
     cmCustomCommandLines commandLines = cmMakeSingleCommandLine(
@@ -304,7 +305,7 @@ bool cmGlobalVisualStudio8Generator::AddCheckTarget()
     // file as the main dependency because it would get
     // overwritten by the CreateVCProjBuildRule.
     // (this could be avoided with per-target source files)
-    cc = cm::make_unique<cmCustomCommand>();
+    cc = std::make_unique<cmCustomCommand>();
     cc->SetOutputs(stamps);
     cc->SetDepends(listFiles);
     cc->SetCommandLines(commandLines);
@@ -315,7 +316,7 @@ bool cmGlobalVisualStudio8Generator::AddCheckTarget()
           lg.AddCustomCommandToOutput(std::move(cc), true)) {
       gt->AddSource(file->ResolveFullPath());
     } else {
-      cmSystemTools::Error(cmStrCat("Error adding rule for ", stamps[0]));
+      cmSystemTools::Error(cmStrCat("Error adding rule for "_s, stamps[0]));
     }
   }
 

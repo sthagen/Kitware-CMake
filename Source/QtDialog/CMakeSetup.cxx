@@ -2,12 +2,13 @@
    file LICENSE.rst or https://cmake.org/licensing for details.  */
 #include <iostream>
 
+#include <cmext/string_view>
+
 #include <QApplication>
 #include <QDir>
 #include <QLocale>
 #include <QString>
 #include <QTranslator>
-#include <QtPlugin>
 
 #include "cmsys/CommandLineArguments.hxx"
 #include "cmsys/Encoding.hxx"
@@ -51,10 +52,6 @@ static int cmOSXInstall(std::string dir);
 static void cmAddPluginPath();
 #endif
 
-#if defined(USE_QXcbIntegrationPlugin)
-Q_IMPORT_PLUGIN(QXcbIntegrationPlugin);
-#endif
-
 int CMakeGUIExec(CMakeSetupDialog* window);
 void SetupDefaultQSettings();
 void OpenReferenceManual(QString const& filename);
@@ -68,8 +65,7 @@ int main(int argc, char** argv)
   int argc2 = encoding_args.argc();
   char const* const* argv2 = encoding_args.argv();
 
-  cmSystemTools::InitializeLibUV();
-  cmSystemTools::FindCMakeResources(argv2[0]);
+  cmSystemTools::InitializeCMake(argv2[0]);
   // check docs first so that X is not need to get docs
   // do docs, if args were given
   cmDocumentation doc;
@@ -105,13 +101,6 @@ int main(int argc, char** argv)
 // searching for the platform plugins
 #if defined(Q_OS_MAC)
   cmAddPluginPath();
-#endif
-
-// HighDpiScaling is always enabled starting with Qt6, but will still issue a
-// deprecation warning if you try to set the attribute for it
-#if (QT_VERSION >= QT_VERSION_CHECK(5, 6, 0) &&                               \
-     QT_VERSION < QT_VERSION_CHECK(6, 0, 0))
-  QGuiApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
 #endif
 
   SetupDefaultQSettings();
@@ -220,7 +209,7 @@ int main(int argc, char** argv)
         cmSystemTools::ToNormalizedPathOnDisk(args[1].toStdString());
 
       // check if argument is a directory containing CMakeCache.txt
-      std::string buildFilePath = cmStrCat(filePath, "/CMakeCache.txt");
+      std::string buildFilePath = cmStrCat(filePath, "/CMakeCache.txt"_s);
 
       // check if argument is a CMakeCache.txt file
       if (cmSystemTools::GetFilenameName(filePath) == "CMakeCache.txt" &&
@@ -229,7 +218,7 @@ int main(int argc, char** argv)
       }
 
       // check if argument is a directory containing CMakeLists.txt
-      std::string srcFilePath = cmStrCat(filePath, "/CMakeLists.txt");
+      std::string srcFilePath = cmStrCat(filePath, "/CMakeLists.txt"_s);
 
       if (cmSystemTools::FileExists(buildFilePath.c_str())) {
         dialog.setBinaryDirectory(QString::fromStdString(

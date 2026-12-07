@@ -5,8 +5,6 @@
 #include <QCompleter>
 #include <QMetaProperty>
 
-#include "QCMakeSizeType.h"
-
 static int const NumTypes = 4;
 static int const DefaultTypeIndex = 0;
 static QByteArray const TypeStrings[NumTypes] = { "BOOL", "PATH", "FILEPATH",
@@ -42,10 +40,8 @@ AddCacheEntry::AddCacheEntry(QWidget* p, QStringList const& varNames,
   AddCacheEntry::setTabOrder(string, this->Description);
   QCompleter* completer = new QCompleter(this->VarNames, this);
   this->Name->setCompleter(completer);
-  connect(
-    completer,
-    static_cast<void (QCompleter::*)(QString const&)>(&QCompleter::activated),
-    this, &AddCacheEntry::onCompletionActivated);
+  connect(completer, qOverload<QString const&>(&QCompleter::activated), this,
+          &AddCacheEntry::onCompletionActivated);
 }
 
 QString AddCacheEntry::name() const
@@ -90,7 +86,7 @@ QString AddCacheEntry::typeString() const
 
 void AddCacheEntry::onCompletionActivated(QString const& text)
 {
-  cm_qsizetype idx = this->VarNames.indexOf(text);
+  qsizetype idx = this->VarNames.indexOf(text);
   if (idx != -1) {
     QString vartype = this->VarTypes[idx];
     for (int i = 0; i < NumTypes; i++) {

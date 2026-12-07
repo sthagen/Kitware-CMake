@@ -3,9 +3,9 @@
 #include "cmFindProgramCommand.h"
 
 #include <algorithm>
+#include <memory>
 #include <string>
 
-#include <cm/memory>
 #include <cmext/string_view>
 
 #include "cmFindCommon.h"
@@ -192,7 +192,7 @@ bool cmFindProgramCommand::InitialPass(std::vector<std::string> const& argsIn)
 
   this->FullDebugMode = this->ComputeIfDebugModeWanted(this->VariableName);
   if (this->FullDebugMode || !this->ComputeIfImplicitDebugModeSuppressed()) {
-    this->DebugState = cm::make_unique<cmFindBaseDebugState>(this);
+    this->DebugState = std::make_unique<cmFindBaseDebugState>(this);
   }
 
   if (this->IsFound()) {
@@ -280,15 +280,37 @@ std::string cmFindProgramCommand::FindNormalProgramDirsPerName()
 std::string cmFindProgramCommand::FindAppBundle()
 {
   for (std::string const& name : this->Names) {
+    std::string const appName = cmStrCat(name, ".app"_s);
 
-    std::string appName = name + std::string(".app");
-    std::string appPath =
-      cmSystemTools::FindDirectory(appName, this->SearchPaths, true);
-
-    if (!appPath.empty()) {
-      std::string executable = this->GetBundleExecutable(appPath);
-      if (!executable.empty()) {
-        return cmSystemTools::CollapseFullPath(executable);
+    // Search every directory.  The first entry with this name that is
+    // not a usable bundle ends the search for this name, but a bundle
+    // rejected by the validator does not.
+    for (std::string const& sp : this->SearchPaths) {
+      std::string appPath = sp;
+      if (appPath.empty() || appPath.back() != '/') {
+        appPath += '/';
+      }
+      appPath += appName;
+      if (!cmSystemTools::FileExists(appPath)) {
+        continue;
+      }
+      if (!cmSystemTools::FileIsDirectory(appPath)) {
+        break;
+      }
+      std::string executable =
+        this->GetBundleExecutable(cmSystemTools::CollapseFullPath(appPath));
+      if (executable.empty()) {
+        break;
+      }
+      executable = cmSystemTools::CollapseFullPath(executable);
+      if (this->Validate(executable)) {
+        if (this->DebugState) {
+          this->DebugState->FoundAt(executable);
+        }
+        return executable;
+      }
+      if (this->DebugState) {
+        this->DebugState->FailedAt(executable);
       }
     }
   }
@@ -319,17 +341,23 @@ std::string cmFindProgramCommand::GetBundleExecutable(
   // Make a bundle instance using the URLRef.
   CFBundleRef appBundle = CFBundleCreate(kCFAllocatorDefault, bundleURL);
 
-  // returned executableURL is relative to <appbundle>/Contents/MacOS/
+  // The returned executableURL is relative to <appbundle>/Contents/MacOS/
+  // for a new bundle, but absolute for a bundle CoreFoundation has cached.
+  // Take only its file name so the given bundle path is kept as is.
   CFURLRef executableURL = CFBundleCopyExecutableURL(appBundle);
 
   if (executableURL) {
+    CFStringRef executableName = CFURLCopyLastPathComponent(executableURL);
     int const MAX_OSX_PATH_SIZE = 1024;
-    UInt8 buffer[MAX_OSX_PATH_SIZE];
+    char buffer[MAX_OSX_PATH_SIZE];
 
-    if (CFURLGetFileSystemRepresentation(executableURL, false, buffer,
-                                         MAX_OSX_PATH_SIZE)) {
-      executable = cmStrCat(bundlePath, "/Contents/MacOS/",
-                            reinterpret_cast<char const*>(buffer));
+    if (executableName &&
+        CFStringGetFileSystemRepresentation(executableName, buffer,
+                                            MAX_OSX_PATH_SIZE)) {
+      executable = cmStrCat(bundlePath, "/Contents/MacOS/"_s, buffer);
+    }
+    if (executableName) {
+      CFRelease(executableName);
     }
     // Only release CFURLRef if it's not null
     CFRelease(executableURL);

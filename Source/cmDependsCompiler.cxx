@@ -89,9 +89,9 @@ bool cmDependsCompiler::CheckDependencies(
     if (forceReadDeps || depFileTime.Compare(internalDepFileTime) >= 0) {
       status = false;
       if (this->Verbose) {
-        cmSystemTools::Stdout(cmStrCat("Dependencies file \"", depFile,
-                                       "\" is newer than depends file \"",
-                                       internalDepFile, "\".\n"));
+        cmSystemTools::Stdout(cmStrCat("Dependencies file \""_s, depFile,
+                                       "\" is newer than depends file \""_s,
+                                       internalDepFile, "\".\n"_s));
       }
 
       std::vector<std::string> depends;
@@ -222,26 +222,26 @@ void cmDependsCompiler::WriteDependencies(
           makeDepends << ' ' << lineContinue << "  " << dep;
         }
       } else {
-        makeDepends << target << ": " << dep << std::endl;
+        makeDepends << target << ": " << dep << '\n';
       }
 
       phonyTargets.emplace(dep.data(), dep.length());
     }
-    makeDepends << std::endl << std::endl;
+    makeDepends << "\n\n";
   }
 
   // add phony targets
   for (auto const& target : phonyTargets) {
-    makeDepends << std::endl << target << ':' << std::endl;
+    makeDepends << '\n' << target << ":\n";
   }
 
   // internal dependencies file
   for (auto const& node : dependencies) {
-    internalDepends << node.first << std::endl;
+    internalDepends << node.first << '\n';
     for (auto const& dep : node.second) {
-      internalDepends << ' ' << dep << std::endl;
+      internalDepends << ' ' << dep << '\n';
     }
-    internalDepends << std::endl;
+    internalDepends << '\n';
   }
 }
 

@@ -6,13 +6,13 @@
 #include <algorithm>
 #include <cassert>
 #include <cstddef>
+#include <iterator>
 #include <set>
 #include <stdexcept>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
-#include <cm/iterator>
 #include <cm/optional>
 #include <cm/string_view>
 #include <cmext/algorithm>
@@ -74,8 +74,7 @@ bool TargetUsesSYCLCompileFeatures(cmMakefile* makefile,
         globalGenerator->FindGeneratorTarget(targetName)) {
     std::set<std::string> const languages =
       generatorTarget->GetAllConfigCompileLanguages();
-    return languages.find("SYCL") != languages.end() &&
-      languages.find("CXX") == languages.end();
+    return cm::contains(languages, "SYCL") && !cm::contains(languages, "CXX");
   }
 
   bool hasCxxSource = false;
@@ -162,17 +161,23 @@ struct StandardLevelComputer
     auto const& stdsStrings = this->LevelsAsStrings;
 
     cmValue defaultStd = makefile->GetDefinition(
-      cmStrCat("CMAKE_", this->Language, "_STANDARD_DEFAULT"));
+      cmStrCat("CMAKE_"_s, this->Language, "_STANDARD_DEFAULT"_s));
     if (!cmNonempty(defaultStd)) {
       // this compiler has no notion of language standard levels
       return std::string{};
     }
+    bool const defaultStdUnknown =
+      makefile
+        ->GetDefinition(cmStrCat("CMAKE_"_s, this->Language,
+                                 "_STANDARD_COMPUTED_DEFAULT_UNKNOWN"_s))
+        .IsOn();
 
     cmPolicies::PolicyStatus const cmp0128{ makefile->GetPolicyStatus(
       cmPolicies::CMP0128) };
     bool const defaultExt{ makefile
-                             ->GetDefinition(cmStrCat("CMAKE_", this->Language,
-                                                      "_EXTENSIONS_DEFAULT"))
+                             ->GetDefinition(cmStrCat("CMAKE_"_s,
+                                                      this->Language,
+                                                      "_EXTENSIONS_DEFAULT"_s))
                              .IsOn() };
     bool ext = true;
 
@@ -186,13 +191,27 @@ struct StandardLevelComputer
 
     std::string const type{ ext ? "EXTENSION" : "STANDARD" };
 
+    auto const strictPermissiveOption = [&](std::string const& stdNum) {
+      if (target->GetPolicyStatusCMP0231() != cmPolicies::NEW) {
+        return std::string{};
+      }
+      std::string option =
+        cmStrCat("CMAKE_"_s, this->Language, stdNum,
+                 ext ? "_EXTENSION_COMPILE_OPTION_PERMISSIVE"_s
+                     : "_STANDARD_COMPILE_OPTION_PERMISSIVE"_s);
+      if (makefile->GetDefinition(option).IsEmpty()) {
+        return std::string{};
+      }
+      return option;
+    };
+
     cmValue standardProp = target->GetLanguageStandard(this->Language, config);
     if (!standardProp) {
       if (cmp0128 == cmPolicies::NEW) {
         // Add extension flag if compiler's default doesn't match.
         if (ext != defaultExt) {
-          return cmStrCat("CMAKE_", this->Language, *defaultStd, '_', type,
-                          "_COMPILE_OPTION");
+          return cmStrCat("CMAKE_"_s, this->Language, *defaultStd, '_', type,
+                          "_COMPILE_OPTION"_s);
         }
       } else {
         if (cmp0128 == cmPolicies::WARN &&
@@ -201,8 +220,9 @@ struct StandardLevelComputer
             ext != defaultExt) {
           char const* state{};
           if (ext) {
-            if (!makefile->GetDefinition(cmStrCat(
-                  "CMAKE_", this->Language, "_EXTENSION_COMPILE_OPTION"))) {
+            if (!makefile->GetDefinition(
+                  cmStrCat("CMAKE_"_s, this->Language,
+                           "_EXTENSION_COMPILE_OPTION"_s))) {
               state = "enabled";
             }
           } else {
@@ -218,39 +238,44 @@ struct StandardLevelComputer
         }
 
         if (ext) {
-          return cmStrCat("CMAKE_", this->Language,
-                          "_EXTENSION_COMPILE_OPTION");
+          return cmStrCat("CMAKE_"_s, this->Language,
+                          "_EXTENSION_COMPILE_OPTION"_s);
         }
+      }
+      if (cmp0128 == cmPolicies::NEW) {
+        return strictPermissiveOption(*defaultStd);
       }
       return std::string{};
     }
 
     if (target->GetLanguageStandardRequired(this->Language)) {
-      std::string option_flag = cmStrCat(
-        "CMAKE_", this->Language, *standardProp, '_', type, "_COMPILE_OPTION");
+      std::string option_flag =
+        cmStrCat("CMAKE_"_s, this->Language, *standardProp, '_', type,
+                 "_COMPILE_OPTION"_s);
 
       cmValue opt = target->Target->GetMakefile()->GetDefinition(option_flag);
       if (!opt) {
         makefile->IssueMessage(
           MessageType::FATAL_ERROR,
-          cmStrCat("Target \"", target->GetName(),
-                   "\" requires the language dialect \"", this->Language,
-                   *standardProp, "\" ",
+          cmStrCat("Target \""_s, target->GetName(),
+                   "\" requires the language dialect \""_s, this->Language,
+                   *standardProp, "\" "_s,
                    ext ? "(with compiler extensions)" : "",
-                   ". But the current compiler \"",
+                   ". But the current compiler \""_s,
                    makefile->GetSafeDefinition(
-                     cmStrCat("CMAKE_", this->Language, "_COMPILER_ID")),
+                     cmStrCat("CMAKE_"_s, this->Language, "_COMPILER_ID"_s)),
                    "\" does not support this, or "
-                   "CMake does not know the flags to enable it."));
+                   "CMake does not know the flags to enable it."_s));
       }
       return option_flag;
     }
 
     // If the request matches the compiler's defaults we don't need to add
     // anything.
-    if (*standardProp == *defaultStd && ext == defaultExt) {
+    if (!defaultStdUnknown && *standardProp == *defaultStd &&
+        ext == defaultExt) {
       if (cmp0128 == cmPolicies::NEW) {
-        return std::string{};
+        return strictPermissiveOption(*standardProp);
       }
 
       if (cmp0128 == cmPolicies::WARN &&
@@ -269,21 +294,21 @@ struct StandardLevelComputer
     }
 
     auto stdIt =
-      std::find(cm::cbegin(stds), cm::cend(stds), ParseStd(standardStr));
-    if (stdIt == cm::cend(stds)) {
+      std::find(std::cbegin(stds), std::cend(stds), ParseStd(standardStr));
+    if (stdIt == std::cend(stds)) {
       std::string e = cmStrCat(
         cmStandardLevelResolver::GetStandardPropertyName(this->Language),
-        " is set to invalid value '", standardStr, '\'');
+        " is set to invalid value '"_s, standardStr, '\'');
       makefile->GetCMakeInstance()->IssueMessage(MessageType::FATAL_ERROR, e,
                                                  target->GetBacktrace());
       return std::string{};
     }
 
     auto defaultStdIt =
-      std::find(cm::cbegin(stds), cm::cend(stds), ParseStd(*defaultStd));
-    if (defaultStdIt == cm::cend(stds)) {
-      std::string e = cmStrCat("CMAKE_", this->Language,
-                               "_STANDARD_DEFAULT is set to invalid value '",
+      std::find(std::cbegin(stds), std::cend(stds), ParseStd(*defaultStd));
+    if (defaultStdIt == std::cend(stds)) {
+      std::string e = cmStrCat("CMAKE_"_s, this->Language,
+                               "_STANDARD_DEFAULT is set to invalid value '"_s,
                                *defaultStd, '\'');
       makefile->IssueMessage(MessageType::INTERNAL_ERROR, e);
       return std::string{};
@@ -293,20 +318,21 @@ struct StandardLevelComputer
     // extension mode doesn't match then we need to use a flag.
     if ((cmp0128 != cmPolicies::NEW && stdIt <= defaultStdIt) ||
         (cmp0128 == cmPolicies::NEW &&
-         (stdIt < defaultStdIt || ext != defaultExt))) {
-      auto offset = std::distance(cm::cbegin(stds), stdIt);
-      return cmStrCat("CMAKE_", this->Language, stdsStrings[offset], '_', type,
-                      "_COMPILE_OPTION");
+         (stdIt < defaultStdIt || ext != defaultExt ||
+          (defaultStdUnknown && stdIt == defaultStdIt)))) {
+      auto offset = std::distance(std::cbegin(stds), stdIt);
+      return cmStrCat("CMAKE_"_s, this->Language, stdsStrings[offset], '_',
+                      type, "_COMPILE_OPTION"_s);
     }
 
     // The compiler's default is at least as new as the requested standard,
     // and the requested standard is not required.  Decay to the newest
     // standard for which a flag is defined.
     for (; defaultStdIt < stdIt; --stdIt) {
-      auto offset = std::distance(cm::cbegin(stds), stdIt);
+      auto offset = std::distance(std::cbegin(stds), stdIt);
       std::string option_flag =
-        cmStrCat("CMAKE_", this->Language, stdsStrings[offset], '_', type,
-                 "_COMPILE_OPTION");
+        cmStrCat("CMAKE_"_s, this->Language, stdsStrings[offset], '_', type,
+                 "_COMPILE_OPTION"_s);
       if (target->Target->GetMakefile()->GetDefinition(option_flag)) {
         return option_flag;
       }
@@ -323,17 +349,23 @@ struct StandardLevelComputer
     auto const& stdsStrings = this->LevelsAsStrings;
 
     cmValue defaultStd = makefile->GetDefinition(
-      cmStrCat("CMAKE_", this->Language, "_STANDARD_DEFAULT"));
+      cmStrCat("CMAKE_"_s, this->Language, "_STANDARD_DEFAULT"_s));
     if (!cmNonempty(defaultStd)) {
       // this compiler has no notion of language standard levels
       return std::string{};
     }
+    bool const defaultStdUnknown =
+      makefile
+        ->GetDefinition(cmStrCat("CMAKE_"_s, this->Language,
+                                 "_STANDARD_COMPUTED_DEFAULT_UNKNOWN"_s))
+        .IsOn();
 
     cmPolicies::PolicyStatus const cmp0128{ makefile->GetPolicyStatus(
       cmPolicies::CMP0128) };
     bool const defaultExt{ makefile
-                             ->GetDefinition(cmStrCat("CMAKE_", this->Language,
-                                                      "_EXTENSIONS_DEFAULT"))
+                             ->GetDefinition(cmStrCat("CMAKE_"_s,
+                                                      this->Language,
+                                                      "_EXTENSIONS_DEFAULT"_s))
                              .IsOn() };
     bool ext = true;
 
@@ -368,7 +400,8 @@ struct StandardLevelComputer
 
     // If the request matches the compiler's defaults we don't need to add
     // anything.
-    if (*standardProp == *defaultStd && ext == defaultExt) {
+    if (!defaultStdUnknown && *standardProp == *defaultStd &&
+        ext == defaultExt) {
       if (cmp0128 == cmPolicies::NEW) {
         return std::string{};
       }
@@ -380,14 +413,14 @@ struct StandardLevelComputer
     }
 
     auto stdIt =
-      std::find(cm::cbegin(stds), cm::cend(stds), ParseStd(standardStr));
-    if (stdIt == cm::cend(stds)) {
+      std::find(std::cbegin(stds), std::cend(stds), ParseStd(standardStr));
+    if (stdIt == std::cend(stds)) {
       return std::string{};
     }
 
     auto defaultStdIt =
-      std::find(cm::cbegin(stds), cm::cend(stds), ParseStd(*defaultStd));
-    if (defaultStdIt == cm::cend(stds)) {
+      std::find(std::cbegin(stds), std::cend(stds), ParseStd(*defaultStd));
+    if (defaultStdIt == std::cend(stds)) {
       return std::string{};
     }
 
@@ -395,8 +428,9 @@ struct StandardLevelComputer
     // extension mode doesn't match then we need to use a flag.
     if ((cmp0128 != cmPolicies::NEW && stdIt <= defaultStdIt) ||
         (cmp0128 == cmPolicies::NEW &&
-         (stdIt < defaultStdIt || ext != defaultExt))) {
-      auto offset = std::distance(cm::cbegin(stds), stdIt);
+         (stdIt < defaultStdIt || ext != defaultExt ||
+          (defaultStdUnknown && stdIt == defaultStdIt)))) {
+      auto offset = std::distance(std::cbegin(stds), stdIt);
       return stdsStrings[offset];
     }
 
@@ -404,10 +438,10 @@ struct StandardLevelComputer
     // and the requested standard is not required.  Decay to the newest
     // standard for which a flag is defined.
     for (; defaultStdIt < stdIt; --stdIt) {
-      auto offset = std::distance(cm::cbegin(stds), stdIt);
+      auto offset = std::distance(std::cbegin(stds), stdIt);
       std::string option_flag =
-        cmStrCat("CMAKE_", this->Language, stdsStrings[offset], '_', type,
-                 "_COMPILE_OPTION");
+        cmStrCat("CMAKE_"_s, this->Language, stdsStrings[offset], '_', type,
+                 "_COMPILE_OPTION"_s);
       if (target->Target->GetMakefile()->GetDefinition(option_flag)) {
         return stdsStrings[offset];
       }
@@ -432,23 +466,23 @@ struct StandardLevelComputer
     cmValue existingStandard = currentLangStandardValue;
     if (!existingStandard) {
       cmValue defaultStandard = makefile->GetDefinition(
-        cmStrCat("CMAKE_", this->Language, "_STANDARD_DEFAULT"));
+        cmStrCat("CMAKE_"_s, this->Language, "_STANDARD_DEFAULT"_s));
       if (cmNonempty(defaultStandard)) {
         existingStandard = defaultStandard;
       }
     }
 
-    auto existingLevelIter = cm::cend(this->Levels);
+    auto existingLevelIter = std::cend(this->Levels);
     if (existingStandard) {
       existingLevelIter =
-        std::find(cm::cbegin(this->Levels), cm::cend(this->Levels),
+        std::find(std::cbegin(this->Levels), std::cend(this->Levels),
                   ParseStd(*existingStandard));
-      if (existingLevelIter == cm::cend(this->Levels)) {
+      if (existingLevelIter == std::cend(this->Levels)) {
         std::string const e = cmStrCat(
-          "The ",
+          "The "_s,
           cmStandardLevelResolver::GetStandardPropertyName(this->Language),
-          " property on target \"", targetName,
-          "\" contained an invalid value: \"", *existingStandard, "\".");
+          " property on target \""_s, targetName,
+          "\" contained an invalid value: \""_s, *existingStandard, "\"."_s);
         if (error) {
           *error = e;
         } else {
@@ -461,7 +495,7 @@ struct StandardLevelComputer
     if (featureLevel) {
       // Ensure the C++ language level is high enough to support
       // the needed C++ features.
-      if (existingLevelIter == cm::cend(this->Levels) ||
+      if (existingLevelIter == std::cend(this->Levels) ||
           existingLevelIter < this->Levels.begin() + featureLevel->Index()) {
         newRequiredStandard = this->LevelsAsStrings[featureLevel->Index()];
       }
@@ -476,23 +510,23 @@ struct StandardLevelComputer
                              std::string const& feature) const
   {
     cmValue defaultStandard = makefile->GetDefinition(
-      cmStrCat("CMAKE_", this->Language, "_STANDARD_DEFAULT"));
+      cmStrCat("CMAKE_"_s, this->Language, "_STANDARD_DEFAULT"_s));
     if (!defaultStandard) {
       makefile->IssueMessage(
         MessageType::INTERNAL_ERROR,
-        cmStrCat("CMAKE_", this->Language,
+        cmStrCat("CMAKE_"_s, this->Language,
                  "_STANDARD_DEFAULT is not set.  COMPILE_FEATURES support "
-                 "not fully configured for this compiler."));
+                 "not fully configured for this compiler."_s));
       // Return true so the caller does not try to lookup the default standard.
       return true;
     }
     // convert defaultStandard to an integer
-    if (std::find(cm::cbegin(this->Levels), cm::cend(this->Levels),
-                  ParseStd(*defaultStandard)) == cm::cend(this->Levels)) {
-      std::string const e = cmStrCat("The CMAKE_", this->Language,
+    if (std::find(std::cbegin(this->Levels), std::cend(this->Levels),
+                  ParseStd(*defaultStandard)) == std::cend(this->Levels)) {
+      std::string const e = cmStrCat("The CMAKE_"_s, this->Language,
                                      "_STANDARD_DEFAULT variable contains an "
-                                     "invalid value: \"",
-                                     *defaultStandard, "\".");
+                                     "invalid value: \""_s,
+                                     *defaultStandard, "\"."_s);
       makefile->IssueMessage(MessageType::INTERNAL_ERROR, e);
       return false;
     }
@@ -504,14 +538,14 @@ struct StandardLevelComputer
     }
 
     auto existingLevelIter =
-      std::find(cm::cbegin(this->Levels), cm::cend(this->Levels),
+      std::find(std::cbegin(this->Levels), std::cend(this->Levels),
                 ParseStd(*existingStandard));
-    if (existingLevelIter == cm::cend(this->Levels)) {
+    if (existingLevelIter == std::cend(this->Levels)) {
       std::string const e = cmStrCat(
-        "The ",
+        "The "_s,
         cmStandardLevelResolver::GetStandardPropertyName(this->Language),
-        " property on target \"", target->GetName(),
-        "\" contained an invalid value: \"", *existingStandard, "\".");
+        " property on target \""_s, target->GetName(),
+        "\" contained an invalid value: \""_s, *existingStandard, "\"."_s);
       makefile->IssueMessage(MessageType::FATAL_ERROR, e);
       return false;
     }
@@ -526,11 +560,11 @@ struct StandardLevelComputer
   cm::optional<cmStandardLevel> CompileFeatureStandardLevel(
     cmMakefile* makefile, std::string const& feature) const
   {
-    std::string prefix = cmStrCat("CMAKE_", this->Language);
+    std::string prefix = cmStrCat("CMAKE_"_s, this->Language);
     cm::optional<cmStandardLevel> maxLevel;
     for (size_t i = 0; i < this->Levels.size(); ++i) {
-      if (cmValue prop = makefile->GetDefinition(
-            cmStrCat(prefix, this->LevelsAsStrings[i], "_COMPILE_FEATURES"))) {
+      if (cmValue prop = makefile->GetDefinition(cmStrCat(
+            prefix, this->LevelsAsStrings[i], "_COMPILE_FEATURES"_s))) {
         cmList props{ *prop };
         if (cm::contains(props, feature)) {
           maxLevel = cmStandardLevel(i);
@@ -546,9 +580,9 @@ struct StandardLevelComputer
     cm::optional<cmStandardLevel> langLevel;
     auto const& stds = this->Levels;
     auto stdIt =
-      std::find(cm::cbegin(stds), cm::cend(stds), ParseStd(standardStr));
-    if (stdIt != cm::cend(stds)) {
-      langLevel = cmStandardLevel(std::distance(cm::cbegin(stds), stdIt));
+      std::find(std::cbegin(stds), std::cend(stds), ParseStd(standardStr));
+    if (stdIt != std::cend(stds)) {
+      langLevel = cmStandardLevel(std::distance(std::cbegin(stds), stdIt));
     }
     return langLevel;
   }
@@ -556,10 +590,10 @@ struct StandardLevelComputer
   bool IsLaterStandard(int lhs, int rhs) const
   {
     auto rhsIt =
-      std::find(cm::cbegin(this->Levels), cm::cend(this->Levels), rhs);
+      std::find(std::cbegin(this->Levels), std::cend(this->Levels), rhs);
 
-    return std::find(rhsIt, cm::cend(this->Levels), lhs) !=
-      cm::cend(this->Levels);
+    return std::find(rhsIt, std::cend(this->Levels), lhs) !=
+      std::cend(this->Levels);
   }
 
   std::string Language;
@@ -603,7 +637,7 @@ std::unordered_map<std::string,
 std::string cmStandardLevelResolver::GetStandardPropertyName(
   std::string const& lang)
 {
-  return lang == "SYCL" ? "SYCL_CXX_STANDARD" : cmStrCat(lang, "_STANDARD");
+  return lang == "SYCL" ? "SYCL_CXX_STANDARD" : cmStrCat(lang, "_STANDARD"_s);
 }
 
 std::string cmStandardLevelResolver::GetCompileOptionDef(
@@ -611,11 +645,125 @@ std::string cmStandardLevelResolver::GetCompileOptionDef(
   std::string const& config) const
 {
   auto const& mapping = StandardComputerMapping.find(lang);
-  if (mapping == cm::cend(StandardComputerMapping)) {
+  if (mapping == std::cend(StandardComputerMapping)) {
     return std::string{};
   }
 
   return mapping->second.GetCompileOptionDef(this->Makefile, target, config);
+}
+
+std::string cmStandardLevelResolver::GetPermissiveCompileOption(
+  cmGeneratorTarget const* target, std::string const& optionFlagDef) const
+{
+  if (optionFlagDef.empty() ||
+      target->GetPolicyStatusCMP0231() != cmPolicies::NEW) {
+    return {};
+  }
+  return this->Makefile->GetSafeDefinition(
+    cmStrCat(optionFlagDef, "_PERMISSIVE"_s));
+}
+
+std::string cmStandardLevelResolver::GetMsvcStdcCompileOption(
+  cmGeneratorTarget const* target, std::string const& lang,
+  std::string const& config) const
+{
+  // CMP0233: the compiler modules define a companion of the C standard
+  // option variable for the standards that support /Zc:__STDC__.  Only the
+  // STANDARD (not EXTENSION) variables have one, so it is found only when
+  // extensions are off.
+  if (target->GetPolicyStatusCMP0233() != cmPolicies::NEW) {
+    return {};
+  }
+  bool const isC = lang == "C"_s;
+  if (!isC) {
+    if (lang != "CXX"_s) {
+      return {};
+    }
+    // The Visual Studio generators compile the C and C++ sources of a
+    // target with one set of options, so pass the flag with the C++
+    // sources of targets that have C sources too in every generator.
+    if (!target->IsLanguageUsed("C", config)) {
+      return {};
+    }
+  }
+  std::string const cOptionDef =
+    this->GetCompileOptionDef(target, "C", config);
+  if (cOptionDef.empty() ||
+      this->Makefile->GetDefinition(cmStrCat(cOptionDef, "_MSVC_STDC"_s))
+        .IsEmpty()) {
+    return {};
+  }
+  if (isC) {
+    return this->Makefile->GetSafeDefinition(
+      cmStrCat(cOptionDef, "_MSVC_STDC"_s));
+  }
+  return this->Makefile->GetSafeDefinition(
+    "CMAKE_CXX_COMPILE_OPTION_MSVC_STDC");
+}
+
+std::string cmStandardLevelResolver::GetMsvcPreprocessorCompileOption(
+  cmGeneratorTarget const* target, std::string const& lang,
+  std::string const& config) const
+{
+  // CMP0234: the compiler modules define CMAKE_<LANG>_COMPILE_OPTION_
+  // MSVC_PREPROCESSOR only for compilers that support the flag.
+  if (target->GetPolicyStatusCMP0234() != cmPolicies::NEW ||
+      (lang != "C"_s && lang != "CXX"_s)) {
+    return {};
+  }
+  std::string option = this->Makefile->GetSafeDefinition(
+    cmStrCat("CMAKE_"_s, lang, "_COMPILE_OPTION_MSVC_PREPROCESSOR"_s));
+  if (option.empty()) {
+    return {};
+  }
+
+  // Extensions are enabled unless the target or, with CMP0128 NEW, the
+  // compiler default disables them.  This matches the standard option
+  // selection.
+  auto const extensionsOff = [this, target](std::string const& l) {
+    bool ext = true;
+    if (this->Makefile->GetPolicyStatus(cmPolicies::CMP0128) ==
+        cmPolicies::NEW) {
+      ext = this->Makefile
+              ->GetDefinition(cmStrCat("CMAKE_"_s, l, "_EXTENSIONS_DEFAULT"_s))
+              .IsOn();
+    }
+    if (cmValue extPropValue = target->GetLanguageExtensions(l)) {
+      ext = extPropValue.IsOn();
+    }
+    return !ext;
+  };
+
+  // The Visual Studio generators compile the C and C++ sources of a target
+  // with one set of options, so the conformant preprocessor is used for
+  // both languages if either one disables extensions, in every generator.
+  std::string const otherLang = lang == "C"_s ? "CXX" : "C";
+  bool const conformant = extensionsOff(lang) ||
+    (target->IsLanguageUsed(otherLang, config) && extensionsOff(otherLang));
+
+  // The C standard options /std:c11 and later imply the conformant
+  // preprocessor for C sources.
+  bool const cStandardImpliesConformant =
+    this->Makefile->GetDefinition("CMAKE_C_STANDARD_IMPLIES_MSVC_PREPROCESSOR")
+      .IsOn() &&
+    (lang == "C"_s || target->IsLanguageUsed("C", config)) &&
+    !this->Makefile
+       ->GetSafeDefinition(this->GetCompileOptionDef(target, "C", config))
+       .empty();
+
+  if (conformant) {
+    // No flag is needed for C sources that already imply it.
+    return lang == "C"_s && cStandardImpliesConformant ? std::string{}
+                                                       : option;
+  }
+  if (cStandardImpliesConformant) {
+    // Keep the traditional preprocessor with /Zc:preprocessor-.  The Visual
+    // Studio generators use the C++ options of a target that has C++ sources
+    // for the C sources too, so the flag is passed with them as well.
+    return this->Makefile->GetSafeDefinition(cmStrCat(
+      "CMAKE_"_s, lang, "_COMPILE_OPTION_MSVC_TRADITIONAL_PREPROCESSOR"_s));
+  }
+  return {};
 }
 
 std::string cmStandardLevelResolver::GetEffectiveStandard(
@@ -623,7 +771,7 @@ std::string cmStandardLevelResolver::GetEffectiveStandard(
   std::string const& config) const
 {
   auto const& mapping = StandardComputerMapping.find(lang);
-  if (mapping == cm::cend(StandardComputerMapping)) {
+  if (mapping == std::cend(StandardComputerMapping)) {
     return std::string{};
   }
 
@@ -699,13 +847,13 @@ bool cmStandardLevelResolver::CheckCompileFeaturesAvailable(
 
   cmList availableFeatures{ features };
   if (!cm::contains(availableFeatures, feature)) {
-    std::string e = cmStrCat("The compiler feature \"", feature,
-                             "\" is not known to ", lang, " compiler\n\"",
+    std::string e = cmStrCat("The compiler feature \""_s, feature,
+                             "\" is not known to "_s, lang, " compiler\n\""_s,
                              this->Makefile->GetSafeDefinition(
-                               cmStrCat("CMAKE_", lang, "_COMPILER_ID")),
-                             "\"\nversion ",
-                             this->Makefile->GetSafeDefinition(
-                               cmStrCat("CMAKE_", lang, "_COMPILER_VERSION")),
+                               cmStrCat("CMAKE_"_s, lang, "_COMPILER_ID"_s)),
+                             "\"\nversion "_s,
+                             this->Makefile->GetSafeDefinition(cmStrCat(
+                               "CMAKE_"_s, lang, "_COMPILER_VERSION"_s)),
                              '.');
     if (error) {
       *error = std::move(e);
@@ -725,18 +873,18 @@ bool cmStandardLevelResolver::CompileFeatureKnown(
   assert(cmGeneratorExpression::Find(feature) == std::string::npos);
 
   bool isCFeature =
-    std::find_if(cm::cbegin(C_FEATURES) + 1, cm::cend(C_FEATURES),
-                 cmStrCmp(feature)) != cm::cend(C_FEATURES);
+    std::find_if(std::cbegin(C_FEATURES) + 1, std::cend(C_FEATURES),
+                 cmStrCmp(feature)) != std::cend(C_FEATURES);
   if (isCFeature) {
     lang = "C";
     return true;
   }
   bool isCxxFeature =
-    std::find_if(cm::cbegin(CXX_FEATURES) + 1, cm::cend(CXX_FEATURES),
-                 cmStrCmp(feature)) != cm::cend(CXX_FEATURES);
+    std::find_if(std::cbegin(CXX_FEATURES) + 1, std::cend(CXX_FEATURES),
+                 cmStrCmp(feature)) != std::cend(CXX_FEATURES);
   bool isSYCLFeature =
-    std::find_if(cm::cbegin(SYCL_FEATURES) + 1, cm::cend(SYCL_FEATURES),
-                 cmStrCmp(feature)) != cm::cend(SYCL_FEATURES);
+    std::find_if(std::cbegin(SYCL_FEATURES) + 1, std::cend(SYCL_FEATURES),
+                 cmStrCmp(feature)) != std::cend(SYCL_FEATURES);
   if (isSYCLFeature &&
       (!isCxxFeature ||
        TargetUsesSYCLCompileFeatures(this->Makefile, targetName))) {
@@ -748,22 +896,22 @@ bool cmStandardLevelResolver::CompileFeatureKnown(
     return true;
   }
   bool isCudaFeature =
-    std::find_if(cm::cbegin(CUDA_FEATURES) + 1, cm::cend(CUDA_FEATURES),
-                 cmStrCmp(feature)) != cm::cend(CUDA_FEATURES);
+    std::find_if(std::cbegin(CUDA_FEATURES) + 1, std::cend(CUDA_FEATURES),
+                 cmStrCmp(feature)) != std::cend(CUDA_FEATURES);
   if (isCudaFeature) {
     lang = "CUDA";
     return true;
   }
   bool isHIPFeature =
-    std::find_if(cm::cbegin(HIP_FEATURES) + 1, cm::cend(HIP_FEATURES),
-                 cmStrCmp(feature)) != cm::cend(HIP_FEATURES);
+    std::find_if(std::cbegin(HIP_FEATURES) + 1, std::cend(HIP_FEATURES),
+                 cmStrCmp(feature)) != std::cend(HIP_FEATURES);
   if (isHIPFeature) {
     lang = "HIP";
     return true;
   }
   std::string e =
-    cmStrCat(error ? "specified" : "Specified", " unknown feature \"", feature,
-             "\" for target \"", targetName, "\".");
+    cmStrCat(error ? "specified" : "Specified", " unknown feature \""_s,
+             feature, "\" for target \""_s, targetName, "\"."_s);
   if (error) {
     *error = std::move(e);
   } else {
@@ -777,7 +925,7 @@ cmStandardLevelResolver::CompileFeatureStandardLevel(
   std::string const& lang, std::string const& feature) const
 {
   auto mapping = StandardComputerMapping.find(lang);
-  if (mapping == cm::cend(StandardComputerMapping)) {
+  if (mapping == std::cend(StandardComputerMapping)) {
     return cm::nullopt;
   }
   return mapping->second.CompileFeatureStandardLevel(this->Makefile, feature);
@@ -787,7 +935,7 @@ cm::optional<cmStandardLevel> cmStandardLevelResolver::LanguageStandardLevel(
   std::string const& lang, std::string const& standardStr) const
 {
   auto mapping = StandardComputerMapping.find(lang);
-  if (mapping == cm::cend(StandardComputerMapping)) {
+  if (mapping == std::cend(StandardComputerMapping)) {
     return cm::nullopt;
   }
   return mapping->second.LanguageStandardLevel(standardStr);
@@ -797,8 +945,9 @@ cmValue cmStandardLevelResolver::CompileFeaturesAvailable(
   std::string const& lang, std::string* error) const
 {
   if (!this->Makefile->GetGlobalGenerator()->GetLanguageEnabled(lang)) {
-    std::string e = cmStrCat(error ? "cannot"_s : "Cannot"_s,
-                             " use features from non-enabled language ", lang);
+    std::string e =
+      cmStrCat(error ? "cannot"_s : "Cannot"_s,
+               " use features from non-enabled language "_s, lang);
     if (error) {
       *error = std::move(e);
     } else {
@@ -808,16 +957,16 @@ cmValue cmStandardLevelResolver::CompileFeaturesAvailable(
   }
 
   cmValue featuresKnown = this->Makefile->GetDefinition(
-    cmStrCat("CMAKE_", lang, "_COMPILE_FEATURES"));
+    cmStrCat("CMAKE_"_s, lang, "_COMPILE_FEATURES"_s));
 
   if (!cmNonempty(featuresKnown)) {
-    std::string e = cmStrCat(error ? "no"_s : "No"_s, " known features for ",
-                             lang, " compiler\n\"",
+    std::string e = cmStrCat(error ? "no"_s : "No"_s, " known features for "_s,
+                             lang, " compiler\n\""_s,
                              this->Makefile->GetSafeDefinition(
-                               cmStrCat("CMAKE_", lang, "_COMPILER_ID")),
-                             "\"\nversion ",
-                             this->Makefile->GetSafeDefinition(
-                               cmStrCat("CMAKE_", lang, "_COMPILER_VERSION")),
+                               cmStrCat("CMAKE_"_s, lang, "_COMPILER_ID"_s)),
+                             "\"\nversion "_s,
+                             this->Makefile->GetSafeDefinition(cmStrCat(
+                               "CMAKE_"_s, lang, "_COMPILER_VERSION"_s)),
                              '.');
     if (error) {
       *error = std::move(e);
@@ -843,7 +992,7 @@ bool cmStandardLevelResolver::GetNewRequiredStandard(
   featureLevel = this->CompileFeatureStandardLevel(lang, feature);
 
   auto mapping = StandardComputerMapping.find(lang);
-  if (mapping != cm::cend(StandardComputerMapping)) {
+  if (mapping != std::cend(StandardComputerMapping)) {
     return mapping->second.GetNewRequiredStandard(
       this->Makefile, targetName, featureLevel, currentLangStandardValue,
       newRequiredStandard, error);
@@ -856,7 +1005,7 @@ bool cmStandardLevelResolver::HaveStandardAvailable(
   std::string const& config, std::string const& feature) const
 {
   auto mapping = StandardComputerMapping.find(lang);
-  if (mapping != cm::cend(StandardComputerMapping)) {
+  if (mapping != std::cend(StandardComputerMapping)) {
     return mapping->second.HaveStandardAvailable(this->Makefile, target,
                                                  config, feature);
   }
@@ -868,7 +1017,7 @@ bool cmStandardLevelResolver::IsLaterStandard(std::string const& lang,
                                               std::string const& rhs) const
 {
   auto mapping = StandardComputerMapping.find(lang);
-  if (mapping != cm::cend(StandardComputerMapping)) {
+  if (mapping != std::cend(StandardComputerMapping)) {
     return mapping->second.IsLaterStandard(std::stoi(lhs), std::stoi(rhs));
   }
   return false;

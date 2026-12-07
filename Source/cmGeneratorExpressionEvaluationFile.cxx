@@ -56,10 +56,11 @@ void cmGeneratorExpressionEvaluationFile::Generate(
       return;
     }
     if (condResult != "1") {
-      lg->IssueMessage(MessageType::FATAL_ERROR,
-                       cmStrCat("Evaluation file condition \"", rawCondition,
-                                "\" did not evaluate to valid content. Got \"",
-                                condResult, "\"."));
+      lg->IssueMessage(
+        MessageType::FATAL_ERROR,
+        cmStrCat("Evaluation file condition \""_s, rawCondition,
+                 "\" did not evaluate to valid content. Got \""_s, condResult,
+                 "\"."_s));
       return;
     }
   }
@@ -76,11 +77,12 @@ void cmGeneratorExpressionEvaluationFile::Generate(
     }
     lg->IssueMessage(
       MessageType::FATAL_ERROR,
-      cmStrCat("Evaluation file to be written multiple times with different "
-               "content. "
-               "This is generally caused by the content evaluating the "
-               "configuration type, language, or location of object files:\n ",
-               outputFileName));
+      cmStrCat(
+        "Evaluation file to be written multiple times with different "
+        "content. "
+        "This is generally caused by the content evaluating the "
+        "configuration type, language, or location of object files:\n "_s,
+        outputFileName));
     return;
   }
 
@@ -88,34 +90,37 @@ void cmGeneratorExpressionEvaluationFile::Generate(
   this->Files.push_back(outputFileName);
   outputFiles[outputFileName] = outputContent;
 
-  bool openWithBinaryFlag = false;
-  if (!this->NewLineCharacter.empty()) {
-    openWithBinaryFlag = true;
+  // If no new line character is specified, use the platform's native one,
+  // as writing "\n" in text mode would.
+  std::string newLine = this->NewLineCharacter;
+  if (newLine.empty()) {
+#ifdef _WIN32
+    newLine = "\r\n";
+#else
+    newLine = "\n";
+#endif
   }
-  cmGeneratedFileStream fout;
-  fout.Open(outputFileName, false, openWithBinaryFlag);
-  if (!fout) {
+  std::string fileContent;
+  fileContent.reserve(outputContent.size());
+  std::istringstream iss(outputContent);
+  std::string line;
+  bool hasNewLine = false;
+  while (cmSystemTools::GetLineFromStream(iss, line, &hasNewLine)) {
+    fileContent += line;
+    if (hasNewLine || !this->NewLineCharacter.empty()) {
+      fileContent += newLine;
+    }
+  }
+
+  bool written = false;
+  if (!cmGeneratedFileStream::WriteIfDifferent(outputFileName, fileContent,
+                                               false, &written)) {
     lg->IssueMessage(MessageType::FATAL_ERROR,
                      "Could not open file for write in copy operation " +
                        outputFileName);
     return;
   }
-  fout.SetCopyIfDifferent(true);
-  std::istringstream iss(outputContent);
-  std::string line;
-  bool hasNewLine = false;
-  while (cmSystemTools::GetLineFromStream(iss, line, &hasNewLine)) {
-    fout << line;
-    if (!this->NewLineCharacter.empty()) {
-      fout << this->NewLineCharacter;
-    } else if (hasNewLine) {
-      // if new line character is not specified, the file will be opened in
-      // text mode. So, "\n" will be translated to the correct newline
-      // ending based on the platform.
-      fout << "\n";
-    }
-  }
-  if (fout.Close() && perm) {
+  if (written && perm) {
     cmSystemTools::SetPermissions(outputFileName.c_str(), perm);
   }
 }
@@ -156,9 +161,9 @@ void cmGeneratorExpressionEvaluationFile::Generate(cmLocalGenerator* lg)
     }
     cmsys::ifstream fin(inputFileName.c_str());
     if (!fin) {
-      lg->IssueMessage(
-        MessageType::FATAL_ERROR,
-        cmStrCat("Evaluation file \"", inputFileName, "\" cannot be read."));
+      lg->IssueMessage(MessageType::FATAL_ERROR,
+                       cmStrCat("Evaluation file \""_s, inputFileName,
+                                "\" cannot be read."_s));
       return;
     }
 
@@ -241,7 +246,7 @@ std::string cmGeneratorExpressionEvaluationFile::FixRelativePath(
           "\nThis is not defined behavior unless CMP0070 is set to NEW.  "
           "For compatibility with older versions of CMake, the previous "
           "undefined behavior will be used."_s));
-      CM_FALLTHROUGH;
+      [[fallthrough]];
     case cmPolicies::OLD:
       // OLD behavior is to use the relative path unchanged,
       // which ends up being used relative to the working dir.

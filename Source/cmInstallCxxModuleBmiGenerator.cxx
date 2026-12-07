@@ -5,6 +5,8 @@
 #include <ostream>
 #include <utility>
 
+#include <cmext/string_view>
+
 #include "cmDiagnosticContext.h"
 #include "cmGeneratorExpression.h"
 #include "cmGeneratorTarget.h"
@@ -43,6 +45,15 @@ bool cmInstallCxxModuleBmiGenerator::Compute(cmLocalGenerator* lg)
   return true;
 }
 
+void cmInstallCxxModuleBmiGenerator::GetInstallBuildDependencies(
+  std::string const& config, std::vector<BuildDependency>& dependencies) const
+{
+  if (this->Target && this->Target->HaveInterfaceCxx20ModuleSources() &&
+      !this->GetDestination(config).empty()) {
+    dependencies.push_back({ this->Target, BuildDependencyType::Normal });
+  }
+}
+
 std::string cmInstallCxxModuleBmiGenerator::GetScriptLocation(
   std::string const& config) const
 {
@@ -52,7 +63,7 @@ std::string cmInstallCxxModuleBmiGenerator::GetScriptLocation(
   }
 
   return cmStrCat(this->Target->GetCMFSupportDirectory(),
-                  "/install-cxx-module-bmi-", configName, ".cmake");
+                  "/install-cxx-module-bmi-"_s, configName, ".cmake"_s);
 }
 
 std::string cmInstallCxxModuleBmiGenerator::GetDestination(

@@ -11,12 +11,18 @@ cmake_policy(GET CMP0194 _CMAKE_ASM_CMP0194)
 if(NOT CMAKE_ASM${ASM_DIALECT}_COMPILER)
   # prefer the environment variable ASM
   if(NOT $ENV{ASM${ASM_DIALECT}} STREQUAL "")
-    get_filename_component(CMAKE_ASM${ASM_DIALECT}_COMPILER_INIT $ENV{ASM${ASM_DIALECT}} PROGRAM PROGRAM_ARGS CMAKE_ASM${ASM_DIALECT}_FLAGS_ENV_INIT)
+    block(SCOPE_FOR POLICIES)
+      cmake_policy(SET CMP0236 NEW)
+      get_filename_component(CMAKE_ASM${ASM_DIALECT}_COMPILER_INIT "$ENV{ASM${ASM_DIALECT}}" PROGRAM PROGRAM_ARGS CMAKE_ASM${ASM_DIALECT}_FLAGS_ENV_INIT)
+    endblock()
     if(CMAKE_ASM${ASM_DIALECT}_FLAGS_ENV_INIT)
       set(CMAKE_ASM${ASM_DIALECT}_COMPILER_ARG1 "${CMAKE_ASM${ASM_DIALECT}_FLAGS_ENV_INIT}" CACHE STRING "Arguments to ASM${ASM_DIALECT} compiler")
     endif()
     if(NOT EXISTS ${CMAKE_ASM${ASM_DIALECT}_COMPILER_INIT})
-      message(FATAL_ERROR "Could not find the compiler specified in the environment variable ASM${ASM_DIALECT}:\n$ENV{ASM${ASM_DIALECT}}.")
+      message(FATAL_ERROR
+        "Could not find the compiler specified in the environment variable ASM${ASM_DIALECT}:\n"
+        "  $ENV{ASM${ASM_DIALECT}}\n"
+        "  ${CMAKE_ASM${ASM_DIALECT}_COMPILER_INIT}")
     endif()
   endif()
 
@@ -43,9 +49,9 @@ if(NOT CMAKE_ASM${ASM_DIALECT}_COMPILER)
       else()
         # List all default C and CXX compilers
         set(CMAKE_ASM_COMPILER_LIST
-             ${_CMAKE_TOOLCHAIN_PREFIX}cc  ${_CMAKE_TOOLCHAIN_PREFIX}gcc xlc
+             ${_CMAKE_TOOLCHAIN_PREFIX}cc  ${_CMAKE_TOOLCHAIN_PREFIX}gcc bcc64x xlc
              ${_CMAKE_ASM_MAYBE_CL}
-          CC ${_CMAKE_TOOLCHAIN_PREFIX}c++ ${_CMAKE_TOOLCHAIN_PREFIX}g++ xlC)
+          CC ${_CMAKE_TOOLCHAIN_PREFIX}c++ ${_CMAKE_TOOLCHAIN_PREFIX}g++ bcc64x xlC)
         unset(_CMAKE_ASM_MAYBE_CL)
         unset(_CMAKE_ASM_REGEX_CL)
         unset(_CMAKE_ASM_REGEX_MSVC)

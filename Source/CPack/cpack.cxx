@@ -15,6 +15,7 @@
 
 #include <cm/optional>
 #include <cmext/algorithm>
+#include <cmext/string_view>
 
 #include "cmsys/Encoding.hxx"
 
@@ -29,6 +30,7 @@
 #include "cmGlobalGenerator.h"
 #include "cmJSONState.h"
 #include "cmList.h"
+#include "cmListFileCoverage.h"
 #include "cmMakefile.h"
 #include "cmState.h"
 #include "cmStateSnapshot.h"
@@ -80,12 +82,17 @@ std::vector<cmDocumentationEntry> makeGeneratorDocs(
 
   std::transform(
     generators.cbegin(), generators.cend(), std::back_inserter(docs),
-    [](std::decay<decltype(generators)>::type::value_type const& gen) {
+    [](std::decay_t<decltype(generators)>::value_type const& gen) {
       return cmDocumentationEntry{ gen.first, gen.second };
     });
   return docs;
 }
 
+// Write the CMake listfile coverage of this process on every return.
+struct ListFileCoverageFinisher
+{
+  ~ListFileCoverageFinisher() { cmListFileCoverage::Finish(); }
+};
 } // namespace
 
 // this is CPack.
@@ -102,8 +109,7 @@ int main(int argc, char const* const* argv)
   inputArgs.reserve(argc - 1);
   cm::append(inputArgs, argv + 1, argv + argc);
 
-  cmSystemTools::InitializeLibUV();
-  cmSystemTools::FindCMakeResources(argv[0]);
+  cmSystemTools::InitializeCMake(argv[0]);
   cmCPackLog log;
 
   log.SetErrorPrefix("CPack Error: ");
@@ -263,12 +269,12 @@ int main(int argc, char const* const* argv)
       }
     }
     if (!matched && cmHasPrefix(arg, '-')) {
-      std::string error = cmStrCat("Unknown argument: ", arg);
+      std::string error = cmStrCat("Unknown argument: "_s, arg);
       std::string const suggestion =
         cmFindClosestCommandLineArgument(arg, arguments);
       if (!suggestion.empty()) {
         error =
-          cmStrCat(std::move(error), ". Did you mean: ", suggestion, '?');
+          cmStrCat(std::move(error), ". Did you mean: "_s, suggestion, '?');
       }
       cmCPack_Log(&log, cmCPackLog::LOG_ERROR, error << '\n');
       parsed = false;
@@ -286,8 +292,8 @@ int main(int argc, char const* const* argv)
       [&generators](cmCMakePresetsGraph::PackagePreset const& p) {
         return std::all_of(p.Generators.begin(), p.Generators.end(),
                            [&generators](std::string const& gen) {
-                             return generators.GetGeneratorsList().count(
-                                      gen) != 0;
+                             return cm::contains(
+                               generators.GetGeneratorsList(), gen);
                            });
       };
     auto configureUsabilityCheck =
@@ -314,9 +320,9 @@ int main(int argc, char const* const* argv)
     auto resolveResult = presetsGraph.ResolvePreset(
       presetsArgs.PresetName, presetsGraph.PackagePresets);
     auto resolveError = cmCMakePresetsGraph::FormatPresetError<
-      cmCMakePresetsGraph::PackagePreset>(resolveResult.StatusCode,
-                                          resolveResult.ErrorPresetName,
-                                          workingDirectory);
+      cmCMakePresetsGraph::PackagePreset>(
+      resolveResult.StatusCode, resolveResult.ErrorPresetName,
+      resolveResult.Suggestion, workingDirectory);
     if (resolveError) {
       cmCPack_Log(&log, cmCPackLog::LOG_ERROR, *resolveError << "\n");
       presetsGraph.PrintPackagePresetList(
@@ -429,7 +435,7 @@ int main(int argc, char const* const* argv)
     cpackConfigFile = cmSystemTools::ToNormalizedPathOnDisk(cpackConfigFile);
   } else {
     cpackConfigFile = cmStrCat(cmSystemTools::GetLogicalWorkingDirectory(),
-                               "/CPackConfig.cmake");
+                               "/CPackConfig.cmake"_s);
     cpackConfigFileSpecified = false;
   }
 
@@ -445,7 +451,16 @@ int main(int argc, char const* const* argv)
   // This part is used for cpack documentation lookup as well.
   cminst.AddCMakePaths();
 
+  ListFileCoverageFinisher const coverageFinisher{};
   if (parsed && !help) {
+    // Record coverage of the CMake code that cpack runs, such as the CPack
+    // generator modules and the install scripts of the project.
+    std::string error;
+    if (!cmListFileCoverage::Start(error)) {
+      cmCPack_Log(&log, cmCPackLog::LOG_ERROR, error << '\n');
+      return 1;
+    }
+
     // find out which system cpack is running on, so it can setup the search
     // paths, so FIND_XXX() commands can be used in scripts
     std::string systemFile =

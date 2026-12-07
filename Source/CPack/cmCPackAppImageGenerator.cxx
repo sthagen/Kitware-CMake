@@ -8,6 +8,8 @@
 #include <utility>
 #include <vector>
 
+#include <cmext/string_view>
+
 #include <fcntl.h>
 
 #include <sys/types.h>
@@ -56,6 +58,10 @@ int cmCPackAppImageGenerator::InitializeInternal()
         << std::endl);
 
     return 0;
+  }
+
+  if (cmValue packageVersion = this->GetOption("CPACK_PACKAGE_VERSION")) {
+    this->SetOptionIfNotSet("CPACK_APPIMAGE_VERSION", packageVersion);
   }
 
   return Superclass::InitializeInternal();
@@ -184,16 +190,41 @@ int cmCPackAppImageGenerator::PackageFiles()
   }
 
   std::string const appRunFile = this->toplevel + "/AppRun";
-  if (cmSystemTools::PathExists(appRunFile)) {
+  if (cmValue const customAppRun =
+        this->GetOption("CPACK_APPIMAGE_APPRUN_FILE")) {
+    // User provided an AppRun file outside of the installed tree
+    if (!cmSystemTools::FileExists(*customAppRun, true)) {
+      cmCPackLogger(cmCPackLog::LOG_ERROR,
+                    "CPACK_APPIMAGE_APPRUN_FILE does not point to a file: \""
+                      << *customAppRun << '"' << std::endl);
+      return 0;
+    }
+    if (cmSystemTools::PathExists(appRunFile)) {
+      cmCPackLogger(cmCPackLog::LOG_WARNING,
+                    "CPACK_APPIMAGE_APPRUN_FILE overrides the installed "
+                    "AppRun file: \""
+                      << appRunFile << '"' << std::endl);
+    }
+    cmCPackLogger(cmCPackLog::LOG_OUTPUT,
+                  cmStrCat("Using AppRun file: \""_s, *customAppRun, '"')
+                    << std::endl);
+    auto status = cmSystemTools::CopyFileAlways(*customAppRun, appRunFile);
+    if (!status.IsSuccess()) {
+      cmCPackLogger(cmCPackLog::LOG_ERROR,
+                    "Error copying AppRun file: " << status.GetString()
+                                                  << std::endl);
+      return 0;
+    }
+  } else if (cmSystemTools::PathExists(appRunFile)) {
     // User provided an AppRun file
     cmCPackLogger(cmCPackLog::LOG_OUTPUT,
-                  cmStrCat("Found AppRun file: \"", appRunFile, '"')
+                  cmStrCat("Found AppRun file: \""_s, appRunFile, '"')
                     << std::endl);
   } else {
     // Generate a default AppRun script that will run our application
     cmCPackLogger(
       cmCPackLog::LOG_OUTPUT,
-      cmStrCat("No AppRun found, generating a default one that will run: \"",
+      cmStrCat("No AppRun found, generating a default one that will run: \""_s,
                application, '"')
         << std::endl);
     cmGeneratedFileStream appRun(appRunFile);
@@ -240,7 +271,7 @@ int cmCPackAppImageGenerator::PackageFiles()
     this->AppimagetoolPath,
     this->toplevel,
   };
-  command.emplace_back(cmStrCat("../",
+  command.emplace_back(cmStrCat("../"_s,
                                 *this->GetOption("CPACK_PACKAGE_FILE_NAME"),
                                 this->GetOutputExtension()));
 
@@ -273,6 +304,13 @@ int cmCPackAppImageGenerator::PackageFiles()
     }
   };
 
+  auto addEnvOption = [this](std::string const& op, std::string envName) {
+    auto opt = this->GetOption(op);
+    if (opt) {
+      cmSystemTools::PutEnv(cmStrCat(envName, '=', *opt));
+    }
+  };
+
   addOption("CPACK_APPIMAGE_UPDATE_INFORMATION", "--updateinformation");
 
   addOptionFlag("CPACK_APPIMAGE_GUESS_UPDATE_INFORMATION", "--guess");
@@ -290,6 +328,13 @@ int cmCPackAppImageGenerator::PackageFiles()
   addOptionFlag("CPACK_APPIMAGE_SIGN", "--sign");
 
   addOption("CPACK_APPIMAGE_SIGN_KEY", "--sign-key");
+
+  addEnvOption("CPACK_APPIMAGE_ARCH", "ARCH");
+
+  addEnvOption("CPACK_APPIMAGE_SIGN_PASSPHRASE",
+               "APPIMAGETOOL_SIGN_PASSPHRASE");
+
+  addEnvOption("CPACK_APPIMAGE_VERSION", "VERSION");
 
   cmCPackLogger(cmCPackLog::LOG_OUTPUT,
                 "Running AppImageTool: "
@@ -312,7 +357,10 @@ cm::optional<std::string> cmCPackAppImageGenerator::FindFile(
   std::string const& filename) const
 {
   for (std::string const& file : this->files) {
-    if (cmSystemTools::GetFilenameName(file) == filename) {
+    // The list of files also contains directories, which could share the
+    // name we are looking for (e.g. "include/app" and "bin/app")
+    if (cmSystemTools::GetFilenameName(file) == filename &&
+        !cmSystemTools::FileIsDirectory(file)) {
       cmCPackLogger(cmCPackLog::LOG_DEBUG, "Found file:" << file << std::endl);
       return file;
     }

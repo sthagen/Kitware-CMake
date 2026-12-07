@@ -1,6 +1,6 @@
 include(RunCMake)
 
-if(CMake_TEST_SYCL)
+if(CMake_TEST_SYCL OR CMake_TEST_Rust)
   list(APPEND RunCMake_TEST_OPTIONS -Wno-experimental)
 endif()
 
@@ -48,6 +48,13 @@ if(CMake_TEST_ISPC)
 endif()
 if(CMake_TEST_OBJC)
   list(APPEND langs OBJC OBJCXX)
+endif()
+if(CMake_TEST_Rust)
+  list(APPEND langs Rust)
+endif()
+if(CMake_TEST_Swift AND RunCMake_GENERATOR MATCHES "^Ninja")
+  # FIXME(#19283): Swift is not supported by the Makefile generator yet
+  list(APPEND langs Swift)
 endif()
 
 foreach(lang ${langs})

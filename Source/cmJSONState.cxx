@@ -8,6 +8,8 @@
 #include <memory>
 #include <sstream>
 
+#include <cmext/string_view>
+
 #include <cm3p/json/reader.h>
 #include <cm3p/json/value.h>
 #include <cm3p/json/version.h>
@@ -23,7 +25,7 @@ cmJSONState::cmJSONState(std::string jsonFile, Json::Value* root,
 {
   cmsys::ifstream fin(this->Filename.c_str(), std::ios::in | std::ios::binary);
   if (!fin) {
-    this->AddError(cmStrCat("File not found: ", this->Filename));
+    this->AddError(cmStrCat("File not found: "_s, this->Filename));
     return;
   }
 
@@ -54,7 +56,8 @@ void cmJSONState::AddErrorAtValue(std::string const& errMsg,
 void cmJSONState::AddErrorAtOffset(std::string const& errMsg,
                                    std::ptrdiff_t offset)
 {
-  if (doc.empty()) {
+  if (doc.empty() || offset < 0 ||
+      static_cast<std::size_t>(offset) > doc.size()) {
     this->AddError(errMsg);
   } else {
     Location loc = LocateInDocument(offset);
@@ -70,7 +73,7 @@ std::string cmJSONState::GetErrorMessage(bool showContext)
     Location loc = error.GetLocation();
     if (!filenameName.empty() && loc.line > 0) {
       message =
-        cmStrCat(std::move(message), filenameName, ':', loc.line, ": ");
+        cmStrCat(std::move(message), filenameName, ':', loc.line, ": "_s);
     }
     message = cmStrCat(std::move(message), error.GetErrorMessage(), '\n');
     if (showContext && loc.line > 0) {
@@ -95,8 +98,11 @@ std::string cmJSONState::key_after(std::string const& k)
 {
   for (auto it = this->parseStack.begin(); it != this->parseStack.end();
        ++it) {
-    if (it->first == k && (++it) != this->parseStack.end()) {
-      return it->first;
+    if (it->first == k) {
+      auto next = std::next(it);
+      if (next != this->parseStack.end()) {
+        return next->first;
+      }
     }
   }
   return "";
@@ -106,8 +112,11 @@ Json::Value const* cmJSONState::value_after(std::string const& k)
 {
   for (auto it = this->parseStack.begin(); it != this->parseStack.end();
        ++it) {
-    if (it->first == k && (++it) != this->parseStack.end()) {
-      return it->second;
+    if (it->first == k) {
+      auto next = std::next(it);
+      if (next != this->parseStack.end()) {
+        return next->second;
+      }
     }
   }
   return nullptr;
@@ -143,6 +152,9 @@ void cmJSONState::ReadJSONStream(std::istream& jsonIStream, Json::Value* root,
   if (strictMode == StrictMode::Strict) {
     Json::CharReaderBuilder::strictMode(&builder.settings_);
   }
+  // ReadBOM already removed the BOM. Skipping another one would accept an
+  // invalid document and make jsoncpp's offsets relative to a different start.
+  builder["skipBom"] = false;
   std::string errMsg;
 
 #if JSONCPP_VERSION_HEXA >= 0x01090600
@@ -164,9 +176,10 @@ void cmJSONState::ReadJSONStream(std::istream& jsonIStream, Json::Value* root,
 #  if JSON_USE_EXCEPTION
   } catch (Json::Exception const& e) {
     if (this->Filename.empty()) {
-      errMsg = cmStrCat("JSON Parse Error:\n ", e.what());
+      errMsg = cmStrCat("JSON Parse Error:\n "_s, e.what());
     } else {
-      errMsg = cmStrCat("JSON Parse Error: ", this->Filename, ":\n", e.what());
+      errMsg =
+        cmStrCat("JSON Parse Error: "_s, this->Filename, ":\n"_s, e.what());
     }
     this->AddError(errMsg);
   }
@@ -175,9 +188,9 @@ void cmJSONState::ReadJSONStream(std::istream& jsonIStream, Json::Value* root,
   // No StructuredError Available, Use error string from jsonCpp
   if (!Json::parseFromStream(builder, jsonIStream, root, &errMsg)) {
     if (this->Filename.empty()) {
-      errMsg = cmStrCat("JSON Parse Error:\n ", std::move(errMsg));
+      errMsg = cmStrCat("JSON Parse Error:\n "_s, std::move(errMsg));
     } else {
-      errMsg = cmStrCat("JSON Parse Error: ", this->Filename, ":\n",
+      errMsg = cmStrCat("JSON Parse Error: "_s, this->Filename, ":\n"_s,
                         std::move(errMsg));
     }
     this->AddError(errMsg);
@@ -207,7 +220,7 @@ cmJSONState::Location cmJSONState::LocateInDocument(ptrdiff_t offset)
         if (beginDoc + 1 != last && beginDoc[1] == '\n') {
           continue; // consume CRLF as a single token.
         }
-        CM_FALLTHROUGH; // CR without a following LF is same as LF
+        [[fallthrough]]; // CR without a following LF is same as LF
       case '\n':
         col = 1;
         ++line;

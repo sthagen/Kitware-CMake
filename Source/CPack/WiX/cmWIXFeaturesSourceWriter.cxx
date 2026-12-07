@@ -2,6 +2,8 @@
    file LICENSE.rst or https://cmake.org/licensing for details.  */
 #include "cmWIXFeaturesSourceWriter.h"
 
+#include <cmext/string_view>
+
 #include "cmStringAlgorithms.h"
 
 cmWIXFeaturesSourceWriter::cmWIXFeaturesSourceWriter(
@@ -12,7 +14,8 @@ cmWIXFeaturesSourceWriter::cmWIXFeaturesSourceWriter(
 }
 
 void cmWIXFeaturesSourceWriter::CreateCMakePackageRegistryEntry(
-  std::string const& package, std::string const& upgradeGuid)
+  std::string const& package, std::string const& upgradeGuid,
+  cmWIXInstallScope installScope)
 {
   BeginElement("Component");
   AddAttribute("Id", "CM_PACKAGE_REGISTRY");
@@ -20,10 +23,17 @@ void cmWIXFeaturesSourceWriter::CreateCMakePackageRegistryEntry(
   AddAttribute("Guid", CreateGuidFromComponentId("CM_PACKAGE_REGISTRY"));
 
   std::string registryKey =
-    cmStrCat(R"(Software\Kitware\CMake\Packages\)", package);
+    cmStrCat(R"(Software\Kitware\CMake\Packages\)"_s, package);
+
+  std::string root = "HKLM";
+  if (installScope == cmWIXInstallScope::PER_USER) {
+    root = "HKCU";
+  } else if (installScope == cmWIXInstallScope::PER_USER_OR_MACHINE) {
+    root = "HKMU";
+  }
 
   BeginElement("RegistryValue");
-  AddAttribute("Root", "HKLM");
+  AddAttribute("Root", root);
   AddAttribute("Key", registryKey);
   AddAttribute("Name", upgradeGuid);
   AddAttribute("Type", "string");
@@ -38,7 +48,7 @@ void cmWIXFeaturesSourceWriter::EmitFeatureForComponentGroup(
   cmCPackComponentGroup const& group, cmWIXPatch& patch)
 {
   BeginElement("Feature");
-  AddAttribute("Id", cmStrCat("CM_G_", group.Name));
+  AddAttribute("Id", cmStrCat("CM_G_"_s, group.Name));
 
   if (group.IsExpandedByDefault) {
     AddAttribute("Display", "expand");
@@ -47,7 +57,7 @@ void cmWIXFeaturesSourceWriter::EmitFeatureForComponentGroup(
   AddAttributeUnlessEmpty("Title", group.DisplayName);
   AddAttributeUnlessEmpty("Description", group.Description);
 
-  patch.ApplyFragment(cmStrCat("CM_G_", group.Name), *this);
+  patch.ApplyFragment(cmStrCat("CM_G_"_s, group.Name), *this);
 
   for (cmCPackComponentGroup* subgroup : group.Subgroups) {
     EmitFeatureForComponentGroup(*subgroup, patch);
@@ -64,7 +74,7 @@ void cmWIXFeaturesSourceWriter::EmitFeatureForComponent(
   cmCPackComponent const& component, cmWIXPatch& patch)
 {
   BeginElement("Feature");
-  AddAttribute("Id", cmStrCat("CM_C_", component.Name));
+  AddAttribute("Id", cmStrCat("CM_C_"_s, component.Name));
 
   AddAttributeUnlessEmpty("Title", component.DisplayName);
   AddAttributeUnlessEmpty("Description", component.Description);
@@ -85,7 +95,7 @@ void cmWIXFeaturesSourceWriter::EmitFeatureForComponent(
     AddAttribute("Level", "2");
   }
 
-  patch.ApplyFragment(cmStrCat("CM_C_", component.Name), *this);
+  patch.ApplyFragment(cmStrCat("CM_C_"_s, component.Name), *this);
 
   EndElement("Feature");
 }

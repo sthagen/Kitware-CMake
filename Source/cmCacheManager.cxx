@@ -1,11 +1,16 @@
 /* Distributed under the OSI-approved BSD 3-Clause License.  See accompanying
    file LICENSE.rst or https://cmake.org/licensing for details.  */
+
 #include "cmCacheManager.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <utility>
+
+#include <cmext/algorithm>
+#include <cmext/string_view>
 
 #include "cmsys/FStream.hxx"
 #include "cmsys/Glob.hxx"
@@ -21,7 +26,7 @@
 
 void cmCacheManager::CleanCMakeFiles(std::string const& path)
 {
-  std::string glob = cmStrCat(path, "/CMakeFiles/*.cmake");
+  std::string glob = cmStrCat(path, "/CMakeFiles/*.cmake"_s);
   cmsys::Glob globIt;
   globIt.FindFiles(glob);
   std::vector<std::string> files = globIt.GetFiles();
@@ -32,7 +37,7 @@ bool cmCacheManager::LoadCache(std::string const& path, bool internal,
                                std::set<std::string>& excludes,
                                std::set<std::string>& includes)
 {
-  std::string cacheFile = cmStrCat(path, "/CMakeCache.txt");
+  std::string cacheFile = cmStrCat(path, "/CMakeCache.txt"_s);
   // clear the old cache, if we are reading in internal values
   if (internal) {
     this->Cache.clear();
@@ -82,35 +87,50 @@ bool cmCacheManager::LoadCache(std::string const& path, bool internal,
       }
     }
     e.SetProperty("HELPSTRING", helpString);
-    if (cmState::ParseCacheEntry(realbuffer, entryKey, e.Value, e.Type)) {
-      if (excludes.find(entryKey) == excludes.end()) {
+    std::string entryValue;
+    if (cmState::ParseCacheEntry(realbuffer, entryKey, entryValue, e.Type)) {
+      e.SetValueString(std::move(entryValue));
+      if (!cm::contains(excludes, entryKey)) {
         // Load internal values if internal is set.
         // If the entry is not internal to the cache being loaded
         // or if it is in the list of internal entries to be
         // imported, load it.
         if (internal || (e.Type != cmStateEnums::INTERNAL) ||
-            (includes.find(entryKey) != includes.end())) {
+            (cm::contains(includes, entryKey))) {
           // If we are loading the cache from another project,
           // make all loaded entries internal so that it is
           // not visible in the gui
           if (!internal) {
             e.Type = cmStateEnums::INTERNAL;
-            helpString = cmStrCat("DO NOT EDIT, ", entryKey,
+            helpString = cmStrCat("DO NOT EDIT, "_s, entryKey,
                                   " loaded from external file.  "
-                                  "To change this value edit this file: ",
-                                  path, "/CMakeCache.txt");
+                                  "To change this value edit this file: "_s,
+                                  path, "/CMakeCache.txt"_s);
             e.SetProperty("HELPSTRING", helpString);
           }
           if (!this->ReadPropertyEntry(entryKey, e)) {
             e.Initialized = true;
+            // INTERNAL entries serialize persistent properties before the
+            // value.  Preserve properties from the uninitialized stub that
+            // those preceding property entries created.
+            auto const existing = this->Cache.find(entryKey);
+            if (existing != this->Cache.end() &&
+                !existing->second.Initialized) {
+              for (std::string const& prop :
+                   existing->second.GetPropertyList()) {
+                if (cmValue value = existing->second.GetProperty(prop)) {
+                  e.SetProperty(prop, *value);
+                }
+              }
+            }
             this->Cache[entryKey] = e;
           }
         }
       }
     } else {
-      cmSystemTools::Error(cmStrCat("Parse error in cache file ", cacheFile,
-                                    " on line ", lineno,
-                                    ". Offending entry: ", realbuffer));
+      cmSystemTools::Error(cmStrCat("Parse error in cache file "_s, cacheFile,
+                                    " on line "_s, lineno,
+                                    ". Offending entry: "_s, realbuffer));
     }
   }
   this->CacheMajorVersion = 0;
@@ -146,16 +166,16 @@ bool cmCacheManager::LoadCache(std::string const& path, bool internal,
     std::string currentcwd = path;
     std::string oldcwd = *oldDir;
     cmSystemTools::ConvertToUnixSlashes(currentcwd);
-    currentcwd = cmStrCat(std::move(currentcwd), "/CMakeCache.txt");
-    oldcwd = cmStrCat(std::move(oldcwd), "/CMakeCache.txt");
+    currentcwd = cmStrCat(std::move(currentcwd), "/CMakeCache.txt"_s);
+    oldcwd = cmStrCat(std::move(oldcwd), "/CMakeCache.txt"_s);
     if (!cmSystemTools::SameFile(oldcwd, currentcwd)) {
       cmValue dir = this->GetInitializedCacheValue("CMAKE_CACHEFILE_DIR");
       std::string message =
-        cmStrCat("The current CMakeCache.txt directory ", currentcwd,
-                 " is different than the directory ", (dir ? *dir : ""),
+        cmStrCat("The current CMakeCache.txt directory "_s, currentcwd,
+                 " is different than the directory "_s, (dir ? *dir : ""),
                  " where CMakeCache.txt was created. This may result "
                  "in binaries being created in the wrong place. If you "
-                 "are not sure, reedit the CMakeCache.txt");
+                 "are not sure, reedit the CMakeCache.txt"_s);
       cmSystemTools::Error(message);
     }
   }
@@ -182,11 +202,11 @@ bool cmCacheManager::ReadPropertyEntry(std::string const& entryKey,
       std::string key = entryKey.substr(0, entryKey.size() - plen);
       if (auto* entry = this->GetCacheEntry(key)) {
         // Store this property on its entry.
-        entry->SetProperty(p, e.Value);
+        entry->SetProperty(p, e.GetValue());
       } else {
         // Create an entry and store the property.
         CacheEntry& ne = this->Cache[key];
-        ne.SetProperty(p, e.Value);
+        ne.SetProperty(p, e.GetValue());
       }
       return true;
     }
@@ -202,7 +222,7 @@ void cmCacheManager::WritePropertyEntries(std::ostream& os,
   for (char const* p : cmCacheManager::PersistentProperties) {
     if (cmValue value = e.GetProperty(p)) {
       std::string helpstring =
-        cmStrCat(p, " property for variable: ", entryKey);
+        cmStrCat(p, " property for variable: "_s, entryKey);
       cmCacheManager::OutputHelpString(os, helpstring);
 
       std::string key = cmStrCat(entryKey, '-', p);
@@ -218,12 +238,12 @@ void cmCacheManager::WritePropertyEntries(std::ostream& os,
 
 bool cmCacheManager::SaveCache(std::string const& path, cmMessenger* messenger)
 {
-  std::string cacheFile = cmStrCat(path, "/CMakeCache.txt");
+  std::string cacheFile = cmStrCat(path, "/CMakeCache.txt"_s);
   cmGeneratedFileStream fout(cacheFile);
   fout.SetCopyIfDifferent(true);
   if (!fout) {
-    cmSystemTools::Error(
-      cmStrCat("Unable to open cache file for save. ", std::move(cacheFile)));
+    cmSystemTools::Error(cmStrCat("Unable to open cache file for save. "_s,
+                                  std::move(cacheFile)));
     cmSystemTools::ReportLastSystemError("");
     return false;
   }
@@ -302,10 +322,10 @@ bool cmCacheManager::SaveCache(std::string const& path, cmMessenger* messenger)
       }
       cmCacheManager::OutputKey(fout, i.first);
       fout << ':' << cmState::CacheEntryTypeToString(t) << '=';
-      cmCacheManager::OutputValue(fout, ce.Value);
+      cmCacheManager::OutputValue(fout, ce.GetValue());
       fout << '\n';
-      cmCacheManager::OutputNewlineTruncationWarning(fout, i.first, ce.Value,
-                                                     messenger);
+      cmCacheManager::OutputNewlineTruncationWarning(fout, i.first,
+                                                     ce.GetValue(), messenger);
       fout << '\n';
     }
   }
@@ -338,13 +358,13 @@ bool cmCacheManager::SaveCache(std::string const& path, cmMessenger* messenger)
   }
   fout << '\n';
   fout.Close();
-  std::string checkCacheFile = cmStrCat(path, "/CMakeFiles");
+  std::string checkCacheFile = cmStrCat(path, "/CMakeFiles"_s);
   cmSystemTools::MakeDirectory(checkCacheFile);
-  checkCacheFile = cmStrCat(std::move(checkCacheFile), "/cmake.check_cache");
+  checkCacheFile = cmStrCat(std::move(checkCacheFile), "/cmake.check_cache"_s);
   cmsys::ofstream checkCache(checkCacheFile.c_str());
   if (!checkCache) {
     cmSystemTools::Error(
-      cmStrCat("Unable to open check cache file for write. ",
+      cmStrCat("Unable to open check cache file for write. "_s,
                std::move(checkCacheFile)));
     return false;
   }
@@ -455,13 +475,13 @@ void cmCacheManager::OutputNewlineTruncationWarning(std::ostream& fout,
   if (value.find('\n') != std::string::npos) {
     if (messenger) {
       std::string message =
-        cmStrCat("Value of ", key, " contained a newline; truncating");
+        cmStrCat("Value of "_s, key, " contained a newline; truncating"_s);
       messenger->IssueMessage(MessageType::WARNING, message);
     }
 
     std::string comment =
-      cmStrCat("WARNING: Value of ", key,
-               " contained a newline and was truncated. Original value:");
+      cmStrCat("WARNING: Value of "_s, key,
+               " contained a newline and was truncated. Original value:"_s);
 
     OutputWarningComment(fout, comment, true);
     OutputWarningComment(fout, value, false);
@@ -509,7 +529,7 @@ void cmCacheManager::PrintCache(std::ostream& out) const
          "CMakeCache Contents:\n";
   for (auto const& i : this->Cache) {
     if (i.second.Type != cmStateEnums::INTERNAL) {
-      out << i.first << " = " << i.second.Value << '\n';
+      out << i.first << " = " << i.second.GetValue() << '\n';
     }
   }
   out << "\n\n"
@@ -527,15 +547,17 @@ void cmCacheManager::AddCacheEntry(std::string const& key, cmValue value,
   e.Type = type;
   // make sure we only use unix style paths
   if (type == cmStateEnums::FILEPATH || type == cmStateEnums::PATH) {
-    if (e.Value.find(';') != std::string::npos) {
-      cmList paths{ e.Value };
+    std::string path = e.GetValue();
+    if (path.find(';') != std::string::npos) {
+      cmList paths{ path };
       for (std::string& i : paths) {
         cmSystemTools::ConvertToUnixSlashes(i);
       }
-      e.Value = paths.to_string();
+      path = paths.to_string();
     } else {
-      cmSystemTools::ConvertToUnixSlashes(e.Value);
+      cmSystemTools::ConvertToUnixSlashes(path);
     }
+    e.SetValueString(std::move(path));
   }
   e.SetProperty(
     "HELPSTRING",
@@ -547,11 +569,16 @@ void cmCacheManager::AddCacheEntry(std::string const& key, cmValue value,
 void cmCacheManager::CacheEntry::SetValue(cmValue value)
 {
   if (value) {
-    this->Value = *value;
+    this->SetValueString(*value);
     this->Initialized = true;
   } else {
-    this->Value.clear();
+    this->Value.reset();
   }
+}
+
+void cmCacheManager::CacheEntry::SetValueString(std::string value)
+{
+  this->Value = std::make_shared<std::string const>(std::move(value));
 }
 
 std::vector<std::string> cmCacheManager::CacheEntry::GetPropertyList() const
@@ -565,7 +592,7 @@ cmValue cmCacheManager::CacheEntry::GetProperty(std::string const& prop) const
     return cmValue(cmState::CacheEntryTypeToString(this->Type));
   }
   if (prop == "VALUE") {
-    return cmValue(this->Value);
+    return cmValue(this->GetValue());
   }
   return this->Properties.GetPropertyValue(prop);
 }
@@ -582,7 +609,7 @@ void cmCacheManager::CacheEntry::SetProperty(std::string const& prop,
   if (prop == "TYPE") {
     this->Type = cmState::StringToCacheEntryType(value);
   } else if (prop == "VALUE") {
-    this->Value = value;
+    this->SetValueString(value);
   } else {
     this->Properties.SetProperty(prop, value);
   }
@@ -598,7 +625,7 @@ void cmCacheManager::CacheEntry::RemoveProperty(std::string const& prop)
   if (prop == "TYPE") {
     this->Type = cmState::StringToCacheEntryType("STRING");
   } else if (prop == "VALUE") {
-    this->Value.clear();
+    this->Value.reset();
   } else {
     this->Properties.RemoveProperty(prop);
   }
@@ -613,10 +640,12 @@ void cmCacheManager::CacheEntry::AppendProperty(std::string const& prop,
       cmState::StringToCacheEntryType(!value.empty() ? value : "STRING");
   } else if (prop == "VALUE") {
     if (!value.empty()) {
-      if (!this->Value.empty() && !asString) {
-        this->Value += ";";
+      std::string newValue = this->GetValue();
+      if (!newValue.empty() && !asString) {
+        newValue += ";";
       }
-      this->Value += value;
+      newValue += value;
+      this->SetValueString(std::move(newValue));
     }
   } else {
     this->Properties.AppendProperty(prop, value, asString);

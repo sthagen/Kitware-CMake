@@ -3,8 +3,9 @@
 #include "cmCPackWIXGenerator.h"
 
 #include <algorithm>
+#include <array>
+#include <memory>
 
-#include <cm/memory>
 #include <cm/string_view>
 #include <cmext/algorithm>
 #include <cmext/string_view>
@@ -48,14 +49,41 @@ cmCPackWIXGenerator::~cmCPackWIXGenerator() = default;
 int cmCPackWIXGenerator::InitializeInternal()
 {
   componentPackageMethod = ONE_PACKAGE;
-  this->Patch = cm::make_unique<cmWIXPatch>(this->Logger);
+  this->Patch = std::make_unique<cmWIXPatch>(this->Logger);
+
+  // A per-machine install into these would land in the installing admin's
+  // profile.  Only Program Files is redirected per-user.
+  static std::array<cm::string_view, 9> const profileFolders{ {
+    "AppDataFolder"_s,
+    "FavoritesFolder"_s,
+    "LocalAppDataFolder"_s,
+    "MyPicturesFolder"_s,
+    "NetHoodFolder"_s,
+    "PersonalFolder"_s,
+    "PrintHoodFolder"_s,
+    "RecentFolder"_s,
+    "SendToFolder"_s,
+  } };
+  cmValue rootFolderId = GetOption("CPACK_WIX_ROOT_FOLDER_ID");
+  if (GetOption("CPACK_WIX_INSTALL_SCOPE") == "perUserOrMachine"_s &&
+      !GetOption("CPACK_WIX_SKIP_PROGRAM_FOLDER").IsOn() && rootFolderId &&
+      cm::contains(profileFolders, *rootFolderId)) {
+    cmCPackLogger(cmCPackLog::LOG_ERROR,
+                  "CPACK_WIX_ROOT_FOLDER_ID '"
+                    << *rootFolderId
+                    << "' is a per-user folder and cannot be used with "
+                       "CPACK_WIX_INSTALL_SCOPE perUserOrMachine.  "
+                       "Use perUser instead."
+                    << std::endl);
+    return 0;
+  }
 
   return this->Superclass::InitializeInternal();
 }
 
 bool cmCPackWIXGenerator::RunWiXCommand(std::string const& command)
 {
-  std::string logFileName = cmStrCat(this->CPackTopLevel, "/wix.log");
+  std::string logFileName = cmStrCat(this->CPackTopLevel, "/wix.log"_s);
 
   cmCPackLogger(cmCPackLog::LOG_DEBUG,
                 "Running WiX command: " << command << std::endl);
@@ -114,7 +142,7 @@ bool cmCPackWIXGenerator::RunCandleCommand(std::string const& sourceFile,
   }
 
   if (!cmHasPrefix(sourceFile, this->CPackTopLevel)) {
-    command << ' ' << QuotePath(cmStrCat("-I", this->CPackTopLevel));
+    command << ' ' << QuotePath(cmStrCat("-I"_s, this->CPackTopLevel));
   }
 
   AddCustomFlags("CPACK_WIX_CANDLE_EXTRA_FLAGS", command);
@@ -144,6 +172,12 @@ bool cmCPackWIXGenerator::RunLightCommand(std::string const& objectFiles)
   cmValue const cultures = GetOption("CPACK_WIX_CULTURES");
   if (cultures) {
     command << " -cultures:" << cultures;
+  }
+
+  // ICE57 flags the HKMU key paths of shortcut components because ICEs
+  // ignore ALLUSERS.  At install time the shortcut folders follow it too.
+  if (GetInstallScope() == cmWIXInstallScope::PER_USER_OR_MACHINE) {
+    command << " -sice:ICE57";
   }
 
   AddCustomFlags("CPACK_WIX_LIGHT_EXTRA_FLAGS", command);
@@ -210,7 +244,7 @@ bool cmCPackWIXGenerator::InitializeWiXConfiguration()
 
   if (!GetOption("CPACK_WIX_LICENSE_RTF")) {
     std::string licenseFilename =
-      cmStrCat(this->CPackTopLevel, "/License.rtf");
+      cmStrCat(this->CPackTopLevel, "/License.rtf"_s);
     SetOption("CPACK_WIX_LICENSE_RTF", licenseFilename);
 
     if (!CreateLicenseFile()) {
@@ -365,7 +399,7 @@ bool cmCPackWIXGenerator::PackageWithWix3()
     usedBaseNames.insert(uniqueBaseName);
 
     std::string objectFilename =
-      cmStrCat(this->CPackTopLevel, '/', uniqueBaseName, ".wixobj");
+      cmStrCat(this->CPackTopLevel, '/', uniqueBaseName, ".wixobj"_s);
 
     if (!RunCandleCommand(CMakeToWixPath(sourceFilename),
                           CMakeToWixPath(objectFilename))) {
@@ -407,7 +441,7 @@ void cmCPackWIXGenerator::AppendUserSuppliedExtraObjects(std::ostream& stream)
 void cmCPackWIXGenerator::CreateWiXVariablesIncludeFile()
 {
   std::string includeFilename =
-    cmStrCat(this->CPackTopLevel, "/cpack_variables.wxi");
+    cmStrCat(this->CPackTopLevel, "/cpack_variables.wxi"_s);
 
   cmWIXSourceWriter includeFile(this->WixVersion, this->Logger,
                                 includeFilename, this->ComponentGuidType,
@@ -434,7 +468,7 @@ void cmCPackWIXGenerator::CreateWiXVariablesIncludeFile()
 void cmCPackWIXGenerator::CreateWiXPropertiesIncludeFile()
 {
   std::string includeFilename =
-    cmStrCat(this->CPackTopLevel, "/properties.wxi");
+    cmStrCat(this->CPackTopLevel, "/properties.wxi"_s);
 
   cmWIXSourceWriter includeFile(this->WixVersion, this->Logger,
                                 includeFilename, this->ComponentGuidType,
@@ -484,7 +518,7 @@ void cmCPackWIXGenerator::CreateWiXPropertiesIncludeFile()
 void cmCPackWIXGenerator::CreateWiXProductFragmentIncludeFile()
 {
   std::string includeFilename =
-    cmStrCat(this->CPackTopLevel, "/product_fragment.wxi");
+    cmStrCat(this->CPackTopLevel, "/product_fragment.wxi"_s);
 
   cmWIXSourceWriter includeFile(this->WixVersion, this->Logger,
                                 includeFilename, this->ComponentGuidType,
@@ -528,7 +562,8 @@ void cmCPackWIXGenerator::AddDefinition(cmWIXSourceWriter& source,
                                         std::string const& name,
                                         std::string const& value)
 {
-  source.AddProcessingInstruction("define", cmStrCat(name, "=\"", value, '"'));
+  source.AddProcessingInstruction("define",
+                                  cmStrCat(name, "=\""_s, value, '"'));
 }
 
 bool cmCPackWIXGenerator::CreateWiXSourceFiles()
@@ -536,7 +571,7 @@ bool cmCPackWIXGenerator::CreateWiXSourceFiles()
   // if install folder is supposed to be set absolutely, the default
   // component guid "*" cannot be used
   std::string directoryDefinitionsFilename =
-    cmStrCat(this->CPackTopLevel, "/directories.wxs");
+    cmStrCat(this->CPackTopLevel, "/directories.wxs"_s);
 
   this->WixSources.push_back(directoryDefinitionsFilename);
 
@@ -546,8 +581,8 @@ bool cmCPackWIXGenerator::CreateWiXSourceFiles()
     GetOption("CPACK_WIX_COMPONENT_KEYS_REGISTRY_PATH");
   if (componentKeysRegistryPath.empty()) {
     componentKeysRegistryPath =
-      cmStrCat("Software\\", GetOption("CPACK_PACKAGE_VENDOR"), '\\',
-               GetOption("CPACK_PACKAGE_NAME"), "\\Components");
+      cmStrCat("Software\\"_s, GetOption("CPACK_PACKAGE_VENDOR"), '\\',
+               GetOption("CPACK_PACKAGE_NAME"), "\\Components"_s);
   }
   cmSystemTools::ReplaceString(componentKeysRegistryPath, "/", "\\");
 
@@ -576,7 +611,7 @@ bool cmCPackWIXGenerator::CreateWiXSourceFiles()
       "INSTALL_ROOT");
 
   std::string fileDefinitionsFilename =
-    cmStrCat(this->CPackTopLevel, "/files.wxs");
+    cmStrCat(this->CPackTopLevel, "/files.wxs"_s);
 
   this->WixSources.push_back(fileDefinitionsFilename);
 
@@ -588,7 +623,7 @@ bool cmCPackWIXGenerator::CreateWiXSourceFiles()
   fileDefinitions.BeginElement("Fragment");
 
   std::string featureDefinitionsFilename =
-    cmStrCat(this->CPackTopLevel, "/features.wxs");
+    cmStrCat(this->CPackTopLevel, "/features.wxs"_s);
 
   this->WixSources.push_back(featureDefinitionsFilename);
 
@@ -598,6 +633,24 @@ bool cmCPackWIXGenerator::CreateWiXSourceFiles()
   InjectXmlNamespaces(featureDefinitions);
 
   featureDefinitions.BeginElement("Fragment");
+
+  // A per-machine install of a perUser package would land in the installing
+  // admin's profile.
+  if (installScope == cmWIXInstallScope::PER_USER) {
+    std::string const message =
+      "[ProductName] can only be installed for the current user.";
+    if (this->WixVersion >= 4) {
+      featureDefinitions.BeginElement("Launch");
+      featureDefinitions.AddAttribute("Condition", "NOT ALLUSERS");
+      featureDefinitions.AddAttribute("Message", message);
+      featureDefinitions.EndElement("Launch");
+    } else {
+      featureDefinitions.BeginElement("Condition");
+      featureDefinitions.AddAttribute("Message", message);
+      featureDefinitions.AddTextNode("NOT ALLUSERS");
+      featureDefinitions.EndElement("Condition");
+    }
+  }
 
   featureDefinitions.BeginElement("Feature");
   featureDefinitions.AddAttribute("Id", "ProductFeature");
@@ -628,7 +681,7 @@ bool cmCPackWIXGenerator::CreateWiXSourceFiles()
   cmValue package = GetOption("CPACK_WIX_CMAKE_PACKAGE_REGISTRY");
   if (package) {
     featureDefinitions.CreateCMakePackageRegistryEntry(
-      *package, GetOption("CPACK_WIX_UPGRADE_GUID"));
+      *package, GetOption("CPACK_WIX_UPGRADE_GUID"), installScope);
   }
 
   if (removeFolderComponentId.has_value()) {
@@ -662,7 +715,8 @@ bool cmCPackWIXGenerator::CreateWiXSourceFiles()
 
       std::string componentPath = cmStrCat(toplevel, '/', component.Name);
 
-      std::string const componentFeatureId = cmStrCat("CM_C_", component.Name);
+      std::string const componentFeatureId =
+        cmStrCat("CM_C_"_s, component.Name);
 
       cmWIXShortcuts featureShortcuts;
       AddComponentsToFeature(componentPath, componentFeatureId,
@@ -778,7 +832,8 @@ bool cmCPackWIXGenerator::GenerateMainSourceFileFromTemplate()
     return false;
   }
 
-  std::string mainSourceFilePath = cmStrCat(this->CPackTopLevel, "/main.wxs");
+  std::string mainSourceFilePath =
+    cmStrCat(this->CPackTopLevel, "/main.wxs"_s);
 
   if (!ConfigureFile(wixTemplate, mainSourceFilePath)) {
     cmCPackLogger(cmCPackLog::LOG_ERROR,
@@ -963,7 +1018,7 @@ bool cmCPackWIXGenerator::CreateShortcutsOfSpecificType(
   this->Patch->ApplyFragment(componentId, fileDefinitions);
 
   std::string registryKey =
-    cmStrCat("Software\\", cpackVendor, '\\', cpackPackageName);
+    cmStrCat("Software\\"_s, cpackVendor, '\\', cpackPackageName);
 
   shortcuts.EmitShortcuts(type, registryKey, cpackComponentName,
                           fileDefinitions);
@@ -973,7 +1028,7 @@ bool cmCPackWIXGenerator::CreateShortcutsOfSpecificType(
       GetOption("CPACK_WIX_PROGRAM_MENU_FOLDER");
     if (cpackWixProgramMenuFolder && cpackWixProgramMenuFolder != "."_s) {
       fileDefinitions.EmitRemoveFolder(
-        cmStrCat("CM_REMOVE_PROGRAM_MENU_FOLDER", idSuffix));
+        cmStrCat("CM_REMOVE_PROGRAM_MENU_FOLDER"_s, idSuffix));
     }
   }
 
@@ -1091,7 +1146,7 @@ void cmCPackWIXGenerator::AddDirectoryAndFileDefinitions(
     std::string id = PathToId(relativePath);
 
     if (cmSystemTools::FileIsDirectory(fullPath)) {
-      std::string subDirectoryId = cmStrCat("CM_D", id);
+      std::string subDirectoryId = cmStrCat("CM_D"_s, id);
 
       directoryDefinitions.BeginElement("Directory");
       directoryDefinitions.AddAttribute("Id", subDirectoryId);
@@ -1129,7 +1184,7 @@ void cmCPackWIXGenerator::AddDirectoryAndFileDefinitions(
         std::string const& textLabel = packageExecutables[j];
 
         if (cmSystemTools::LowerCase(fileName) ==
-            cmStrCat(cmSystemTools::LowerCase(executableName), ".exe")) {
+            cmStrCat(cmSystemTools::LowerCase(executableName), ".exe"_s)) {
           cmWIXShortcut shortcut;
           shortcut.label = textLabel;
           shortcut.workingDirectoryId = directoryId;
@@ -1354,10 +1409,10 @@ void cmCPackWIXGenerator::CollectXmlNamespaces(std::string const& variableName,
       !cm::contains(namespaces, "ui")) {
     xmlns =
       cmStrCat(std::move(xmlns),
-               "\n    xmlns:ui=\"http://wixtoolset.org/schemas/v4/wxs/ui\"");
+               "\n    xmlns:ui=\"http://wixtoolset.org/schemas/v4/wxs/ui\""_s);
   }
   for (auto& ns : namespaces) {
-    xmlns = cmStrCat(std::move(xmlns), "\n    xmlns:", ns.first, "=\"",
+    xmlns = cmStrCat(std::move(xmlns), "\n    xmlns:"_s, ns.first, "=\""_s,
                      cmWIXSourceWriter::EscapeAttributeValue(ns.second), '"');
   }
   SetOption("CPACK_WIX_CUSTOM_XMLNS_EXPANDED", xmlns);
@@ -1393,7 +1448,7 @@ std::string cmCPackWIXGenerator::RelativePathWithoutComponentPrefix(
 void cmCPackWIXGenerator::InjectXmlNamespaces(cmWIXSourceWriter& sourceWriter)
 {
   for (auto& ns : this->CustomXmlNamespaces) {
-    sourceWriter.AddAttributeUnlessEmpty(cmStrCat("xmlns:", ns.first),
+    sourceWriter.AddAttributeUnlessEmpty(cmStrCat("xmlns:"_s, ns.first),
                                          ns.second);
   }
 }
@@ -1407,6 +1462,9 @@ cmWIXInstallScope cmCPackWIXGenerator::GetInstallScope() const
   }
   if (value == "perMachine"_s) {
     return cmWIXInstallScope::PER_MACHINE;
+  }
+  if (value == "perUserOrMachine"_s) {
+    return cmWIXInstallScope::PER_USER_OR_MACHINE;
   }
   if (value == "NONE"_s) {
     return cmWIXInstallScope::NONE;

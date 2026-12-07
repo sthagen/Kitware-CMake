@@ -6,11 +6,11 @@
 #include <cstdio>
 #include <functional>
 #include <iterator>
+#include <memory>
 #include <set>
 #include <sstream>
 #include <utility>
 
-#include <cm/memory>
 #include <cm/optional>
 #include <cm/string_view>
 #include <cmext/algorithm>
@@ -23,6 +23,7 @@
 #include "cmsys/String.h"
 
 #include "cmCustomCommand.h"
+#include "cmCustomCommandGenerator.h"
 #include "cmCxxModuleMapper.h"
 #include "cmDiagnostics.h"
 #include "cmDyndepCollation.h"
@@ -76,9 +77,11 @@ namespace {
 bool DetectGCCOnWindows(cm::string_view compilerId, cm::string_view simulateId,
                         cm::string_view compilerFrontendVariant)
 {
-  return ((compilerId == "Clang"_s && compilerFrontendVariant == "GNU"_s) ||
+  return (((compilerId == "Clang"_s || compilerId == "DPClang"_s) &&
+           compilerFrontendVariant == "GNU"_s) ||
           (simulateId != "MSVC"_s &&
            (compilerId == "GNU"_s || compilerId == "QCC"_s ||
+            compilerId == "LLVMFlang"_s ||
             cmHasLiteralSuffix(compilerId, "Clang"))));
 }
 #endif
@@ -166,7 +169,7 @@ cmGlobalNinjaGenerator::CreateLinkLineComputer(
   cmStateDirectory const& /* stateDir */) const
 {
   return std::unique_ptr<cmLinkLineComputer>(
-    cm::make_unique<cmNinjaLinkLineComputer>(
+    std::make_unique<cmNinjaLinkLineComputer>(
       outputConverter,
       this->LocalGenerators[0]->GetStateSnapshot().GetDirectory(), this));
 }
@@ -222,14 +225,15 @@ void cmGlobalNinjaGenerator::WriteBuild(std::ostream& os,
   // Make sure there is a rule.
   if (build.Rule.empty()) {
     cmSystemTools::Error(cmStrCat(
-      "No rule for WriteBuild! called with comment: ", build.Comment));
+      "No rule for WriteBuild! called with comment: "_s, build.Comment));
     return;
   }
 
   // Make sure there is at least one output file.
   if (build.Outputs.empty()) {
-    cmSystemTools::Error(cmStrCat(
-      "No output files for WriteBuild! called with comment: ", build.Comment));
+    cmSystemTools::Error(
+      cmStrCat("No output files for WriteBuild! called with comment: "_s,
+               build.Comment));
     return;
   }
 
@@ -246,7 +250,7 @@ void cmGlobalNinjaGenerator::WriteBuild(std::ostream& os,
     if (!build.ImplicitOuts.empty()) {
       // Assume Ninja is new enough to support implicit outputs.
       // Callers should not populate this field otherwise.
-      buildStr = cmStrCat(std::move(buildStr), " |");
+      buildStr = cmStrCat(std::move(buildStr), " |"_s);
       for (std::string const& implicitOut : build.ImplicitOuts) {
         buildStr =
           cmStrCat(std::move(buildStr), ' ', this->EncodePath(implicitOut));
@@ -260,16 +264,16 @@ void cmGlobalNinjaGenerator::WriteBuild(std::ostream& os,
     if (!build.WorkDirOuts.empty()) {
       if (this->SupportsImplicitOuts() && build.ImplicitOuts.empty()) {
         // Make them implicit outputs if supported by this version of Ninja.
-        buildStr = cmStrCat(std::move(buildStr), " |");
+        buildStr = cmStrCat(std::move(buildStr), " |"_s);
       }
       for (std::string const& workdirOut : build.WorkDirOuts) {
-        buildStr = cmStrCat(std::move(buildStr), " ${cmake_ninja_workdir}",
+        buildStr = cmStrCat(std::move(buildStr), " ${cmake_ninja_workdir}"_s,
                             this->EncodePath(workdirOut));
       }
     }
 
     // Write the rule.
-    buildStr = cmStrCat(std::move(buildStr), ": ", build.Rule);
+    buildStr = cmStrCat(std::move(buildStr), ": "_s, build.Rule);
   }
 
   std::string arguments;
@@ -319,7 +323,7 @@ void cmGlobalNinjaGenerator::WriteBuild(std::ostream& os,
         (cmdLineLimit > 0 &&
          (arguments.size() + buildStr.size() + assignments.size() + 1000) >
            static_cast<size_t>(cmdLineLimit))) {
-      variable_assignments.str(std::string());
+      variable_assignments.str(std::string()); //-V530
       cmGlobalNinjaGenerator::WriteVariable(variable_assignments, "RSP_FILE",
                                             build.RspFile, "", 1);
       assignments += variable_assignments.str();
@@ -423,14 +427,14 @@ void cmGlobalNinjaGenerator::AddMacOSXContentRule()
 {
   {
     cmNinjaRule rule("COPY_OSX_CONTENT_FILE");
-    rule.Command = cmStrCat(this->CMakeCmd(), " -E copy $in $out");
+    rule.Command = cmStrCat(this->CMakeCmd(), " -E copy $in $out"_s);
     rule.Description = "Copying OS X Content $out";
     rule.Comment = "Rule for copying OS X bundle content file, with style.";
     this->AddRule(rule);
   }
   {
     cmNinjaRule rule("COPY_OSX_CONTENT_DIR");
-    rule.Command = cmStrCat(this->CMakeCmd(), " -E copy_directory $in $out");
+    rule.Command = cmStrCat(this->CMakeCmd(), " -E copy_directory $in $out"_s);
     rule.Description = "Copying OS X Content $out";
     rule.Comment = "Rule for copying OS X bundle content dir, with style.";
     this->AddRule(rule);
@@ -458,14 +462,15 @@ void cmGlobalNinjaGenerator::WriteRule(std::ostream& os,
   // Make sure the rule has a name.
   if (rule.Name.empty()) {
     cmSystemTools::Error(cmStrCat(
-      "No name given for WriteRule! called with comment: ", rule.Comment));
+      "No name given for WriteRule! called with comment: "_s, rule.Comment));
     return;
   }
 
   // Make sure a command is given.
   if (rule.Command.empty()) {
-    cmSystemTools::Error(cmStrCat(
-      "No command given for WriteRule! called with comment: ", rule.Comment));
+    cmSystemTools::Error(
+      cmStrCat("No command given for WriteRule! called with comment: "_s,
+               rule.Comment));
     return;
   }
 
@@ -473,7 +478,7 @@ void cmGlobalNinjaGenerator::WriteRule(std::ostream& os,
   if (!rule.RspFile.empty() && rule.RspContent.empty()) {
     cmSystemTools::Error(
       cmStrCat("rspfile but no rspfile_content given for WriteRule! "
-               "called with comment: ",
+               "called with comment: "_s,
                rule.Comment));
     return;
   }
@@ -517,7 +522,7 @@ void cmGlobalNinjaGenerator::WriteVariable(std::ostream& os,
   // Make sure we have a name.
   if (name.empty()) {
     cmSystemTools::Error(cmStrCat("No name given for WriteVariable! called "
-                                  "with comment: ",
+                                  "with comment: "_s,
                                   comment));
     return;
   }
@@ -526,8 +531,7 @@ void cmGlobalNinjaGenerator::WriteVariable(std::ostream& os,
   static std::unordered_set<std::string> const variablesShouldNotBeTrimmed = {
     "CODE_CHECK", "LAUNCHER"
   };
-  if (variablesShouldNotBeTrimmed.find(name) ==
-      variablesShouldNotBeTrimmed.end()) {
+  if (!cm::contains(variablesShouldNotBeTrimmed, name)) {
     val = cmTrimWhitespace(value);
     // If the value ends with `\n` and a `$` was left at the end of the trimmed
     // value, put the newline back. Otherwise the next stanza is hidden by the
@@ -589,7 +593,7 @@ std::unique_ptr<cmLocalGenerator> cmGlobalNinjaGenerator::CreateLocalGenerator(
   cmMakefile* mf)
 {
   return std::unique_ptr<cmLocalGenerator>(
-    cm::make_unique<cmLocalNinjaGenerator>(this, mf));
+    std::make_unique<cmLocalNinjaGenerator>(this, mf));
 }
 
 codecvt_Encoding cmGlobalNinjaGenerator::GetMakefileEncoding() const
@@ -621,9 +625,9 @@ void cmGlobalNinjaGenerator::Generate()
                                     RequiredNinjaVersion())) {
     this->GetCMakeInstance()->IssueMessage(
       MessageType::FATAL_ERROR,
-      cmStrCat("The detected version of Ninja (", this->NinjaVersion,
-               ") is less than the version of Ninja required by CMake (",
-               cmGlobalNinjaGenerator::RequiredNinjaVersion(), ")."));
+      cmStrCat("The detected version of Ninja ("_s, this->NinjaVersion,
+               ") is less than the version of Ninja required by CMake ("_s,
+               cmGlobalNinjaGenerator::RequiredNinjaVersion(), ")."_s));
     return;
   }
   this->InitOutputPathPrefix();
@@ -636,7 +640,9 @@ void cmGlobalNinjaGenerator::Generate()
 
   for (auto& it : this->Configs) {
     it.second.TargetDependsClosures.clear();
+    it.second.TargetDependsClosurePhonies.clear();
   }
+  this->ExistingDirectories.clear();
 
   this->TargetAll = this->NinjaOutputPath("all");
   this->CMakeCacheFile = this->NinjaOutputPath("CMakeCache.txt");
@@ -647,6 +653,7 @@ void cmGlobalNinjaGenerator::Generate()
   this->cmGlobalGenerator::Generate();
 
   this->WriteAssumedSourceDependencies();
+  this->WriteInstallPrepTargets();
   this->WriteTestPrepTargets();
   this->WriteTargetAliases(*this->GetCommonFileStream());
   this->WriteFolderTargets(*this->GetCommonFileStream());
@@ -696,10 +703,10 @@ void cmGlobalNinjaGenerator::CleanMetaData()
                                          nullptr,
                                          cmSystemTools::OUTPUT_NONE)) {
       this->GetCMakeInstance()->IssueMessage(MessageType::FATAL_ERROR,
-                                             cmStrCat("Running\n '",
+                                             cmStrCat("Running\n '"_s,
                                                       cmJoin(command, "' '"),
                                                       "'\n"
-                                                      "failed with:\n ",
+                                                      "failed with:\n "_s,
                                                       error));
       cmSystemTools::SetFatalErrorOccurred();
     }
@@ -765,9 +772,9 @@ bool cmGlobalNinjaGenerator::FindMakeProgram(cmMakefile* mf)
                                          nullptr,
                                          cmSystemTools::OUTPUT_NONE)) {
       mf->IssueMessage(MessageType::FATAL_ERROR,
-                       cmStrCat("Running\n '", cmJoin(command, "' '"),
+                       cmStrCat("Running\n '"_s, cmJoin(command, "' '"),
                                 "'\n"
-                                "failed with:\n ",
+                                "failed with:\n "_s,
                                 error));
       cmSystemTools::SetFatalErrorOccurred();
       return false;
@@ -850,10 +857,10 @@ void cmGlobalNinjaGenerator::CheckNinjaCodePage()
   if (!cmSystemTools::RunSingleCommand(command, &output, &error, &result,
                                        nullptr, cmSystemTools::OUTPUT_NONE)) {
     this->GetCMakeInstance()->IssueMessage(MessageType::FATAL_ERROR,
-                                           cmStrCat("Running\n '",
+                                           cmStrCat("Running\n '"_s,
                                                     cmJoin(command, "' '"),
                                                     "'\n"
-                                                    "failed with:\n ",
+                                                    "failed with:\n "_s,
                                                     error));
     cmSystemTools::SetFatalErrorOccurred();
   } else if (result == 0) {
@@ -922,13 +929,13 @@ bool cmGlobalNinjaGenerator::CheckCxxModuleSupport(CxxModuleSupportQuery query)
       MessageType::FATAL_ERROR,
       cmStrCat("The Ninja generator does not support C++20 modules "
                "using Ninja version \n"
-               "  ",
+               "  "_s,
                this->NinjaVersion,
                "\n"
                "due to lack of required features.  "
-               "Ninja ",
+               "Ninja "_s,
                RequiredNinjaVersionForDyndepsCxx(),
-               " or higher is required."));
+               " or higher is required."_s));
     cmSystemTools::SetFatalErrorOccurred();
   }
   return false;
@@ -944,13 +951,13 @@ bool cmGlobalNinjaGenerator::CheckFortran(cmMakefile* mf) const
     MessageType::FATAL_ERROR,
     cmStrCat("The Ninja generator does not support Fortran using Ninja "
              "version\n"
-             "  ",
+             "  "_s,
              this->NinjaVersion,
              "\n"
              "due to lack of required features.  "
-             "Ninja ",
+             "Ninja "_s,
              RequiredNinjaVersionForDyndepsFortran(),
-             " or higher is required."));
+             " or higher is required."_s));
   cmSystemTools::SetFatalErrorOccurred();
   return false;
 }
@@ -964,13 +971,13 @@ bool cmGlobalNinjaGenerator::CheckISPC(cmMakefile* mf) const
   mf->IssueMessage(
     MessageType::FATAL_ERROR,
     cmStrCat("The Ninja generator does not support ISPC using Ninja version\n"
-             "  ",
+             "  "_s,
              this->NinjaVersion,
              "\n"
              "due to lack of required features.  "
-             "Ninja ",
+             "Ninja "_s,
              RequiredNinjaVersionForMultipleOutputs(),
-             " or higher is required."));
+             " or higher is required."_s));
   cmSystemTools::SetFatalErrorOccurred();
   return false;
 }
@@ -990,11 +997,11 @@ void cmGlobalNinjaGenerator::EnableLanguage(
     this->ResolveLanguageCompiler(l, mf, optional);
 #ifdef _WIN32
     std::string const& compilerId =
-      mf->GetSafeDefinition(cmStrCat("CMAKE_", l, "_COMPILER_ID"));
+      mf->GetSafeDefinition(cmStrCat("CMAKE_"_s, l, "_COMPILER_ID"_s));
     std::string const& simulateId =
-      mf->GetSafeDefinition(cmStrCat("CMAKE_", l, "_SIMULATE_ID"));
+      mf->GetSafeDefinition(cmStrCat("CMAKE_"_s, l, "_SIMULATE_ID"_s));
     std::string const& compilerFrontendVariant = mf->GetSafeDefinition(
-      cmStrCat("CMAKE_", l, "_COMPILER_FRONTEND_VARIANT"));
+      cmStrCat("CMAKE_"_s, l, "_COMPILER_FRONTEND_VARIANT"_s));
     if (DetectGCCOnWindows(compilerId, simulateId, compilerFrontendVariant)) {
       this->MarkAsGCCOnWindows();
     }
@@ -1058,7 +1065,7 @@ void cmGlobalNinjaGenerator::AddRule(cmNinjaRule const& rule)
 
 bool cmGlobalNinjaGenerator::HasRule(std::string const& name)
 {
-  return (this->Rules.find(name) != this->Rules.end());
+  return cm::contains(this->Rules, name);
 }
 
 // Private virtual overrides
@@ -1102,7 +1109,7 @@ bool cmGlobalNinjaGenerator::OpenFileStream(
     // Compute Ninja's build file path.
     std::string path =
       cmStrCat(this->GetCMakeInstance()->GetHomeOutputDirectory(), '/', name);
-    stream = cm::make_unique<cmGeneratedFileStream>(
+    stream = std::make_unique<cmGeneratedFileStream>(
       path, false, this->GetMakefileEncoding());
     if (!(*stream)) {
       // An error message is generated by the constructor if it cannot
@@ -1130,7 +1137,7 @@ cm::optional<std::set<std::string>> cmGlobalNinjaGenerator::ListSubsetWithAll(
       } else {
         return cm::nullopt;
       }
-    } else if (all.count(item)) {
+    } else if (cm::contains(all, item)) {
       result.insert(item);
     } else {
       return cm::nullopt;
@@ -1235,11 +1242,11 @@ void cmGlobalNinjaGenerator::AddCXXCompileCommand(
     this->GetCMakeInstance()->GetHomeOutputDirectory();
   if (!this->CompileCommandsStream) {
     std::string buildFilePath =
-      cmStrCat(buildFileDir, "/compile_commands.json");
+      cmStrCat(buildFileDir, "/compile_commands.json"_s);
 
     // Get a stream where to generate things.
     this->CompileCommandsStream =
-      cm::make_unique<cmGeneratedFileStream>(buildFilePath);
+      std::make_unique<cmGeneratedFileStream>(buildFilePath);
     *this->CompileCommandsStream << "[\n";
   } else {
     *this->CompileCommandsStream << ",\n";
@@ -1298,9 +1305,73 @@ void cmGlobalNinjaGenerator::WriteAssumedSourceDependencies()
   }
 }
 
+void cmGlobalNinjaGenerator::WriteInstallPrepTargets()
+{
+  if (!this->AreInstallPrepTargetsEnabled()) {
+    return;
+  }
+  this->CheckInstallPrepTargets();
+
+  std::map<std::string, std::set<std::string>> configsByName;
+  auto writeConfig = [this, &configsByName](std::string const& config) {
+    auto writePrepTarget =
+      [this, &config, &configsByName](
+        std::string const& name,
+        cmGlobalGenerator::InstallPrepTargets::TargetMap const& targets,
+        std::set<std::string> const& files) {
+        std::string const prepName = this->ConvertToNinjaPath(name);
+        configsByName[prepName].insert(config);
+        cmNinjaBuild build("phony");
+        build.Outputs.push_back(this->BuildAlias(prepName, config));
+        for (std::string const& file : files) {
+          build.ExplicitDeps.push_back(this->ConvertToNinjaPath(file));
+        }
+        for (auto const& target : targets) {
+          if (target.second.Normal || target.second.InstallArtifact) {
+            this->AppendTargetOutputs(target.first, build.ExplicitDeps, config,
+                                      DependOnTargetArtifact);
+          }
+          for (std::string const& file : target.second.GeneratedFiles) {
+            build.ExplicitDeps.push_back(this->ConvertToNinjaPath(file));
+          }
+        }
+        std::sort(build.ExplicitDeps.begin(), build.ExplicitDeps.end());
+        build.ExplicitDeps.erase(
+          std::unique(build.ExplicitDeps.begin(), build.ExplicitDeps.end()),
+          build.ExplicitDeps.end());
+        this->WritePerConfigPhony(config, build);
+      };
+
+    InstallPrepTargets const prepTargets = this->GetInstallPrepTargets(config);
+    std::set<std::string> const noFiles;
+    for (auto const& component : prepTargets.Components) {
+      auto const it = prepTargets.ComponentFiles.find(component.first);
+      std::set<std::string> const& files =
+        it == prepTargets.ComponentFiles.end() ? noFiles : it->second;
+      writePrepTarget(cmStrCat("install_prep/"_s, component.first),
+                      component.second, files);
+    }
+    writePrepTarget("install_prep/all", prepTargets.All, prepTargets.AllFiles);
+  };
+
+  if (this->IsMultiConfig()) {
+    for (std::string const& config : this->GetConfigNames()) {
+      writeConfig(config);
+    }
+  } else {
+    writeConfig(this->GetConfigNames().front());
+  }
+  this->WritePerConfigPhonyAliases(configsByName);
+}
+
 void cmGlobalNinjaGenerator::WriteTestPrepTargets()
 {
-  auto writeConfig = [this](std::string const& config, std::ostream& os) {
+  if (this->Makefiles.front()->IsOn("CMAKE_SKIP_TEST_PREP_TARGETS")) {
+    return;
+  }
+
+  std::map<std::string, std::set<std::string>> configsByName;
+  auto writeConfig = [this, &configsByName](std::string const& config) {
     struct TestPrepTarget
     {
       std::string Comment;
@@ -1317,10 +1388,10 @@ void cmGlobalNinjaGenerator::WriteTestPrepTargets()
           continue;
         }
         std::string const depName = this->ConvertToNinjaPath(
-          cmStrCat("test_prep/", tester->GetTest()->GetName()));
+          cmStrCat("test_prep/"_s, tester->GetTest()->GetName()));
         // Merge with existing target if multiple tests have the same name
         auto& testPrepTarget = testPrepTargets[depName];
-        testPrepTarget.Comment = cmStrCat("Build dependencies for test ",
+        testPrepTarget.Comment = cmStrCat("Build dependencies for test "_s,
                                           tester->GetTest()->GetName());
 
         for (cmGeneratorTarget* depTarget : testDeps.Targets) {
@@ -1358,9 +1429,10 @@ void cmGlobalNinjaGenerator::WriteTestPrepTargets()
 
     std::vector<std::string> allDeps;
     for (auto& prepTarget : testPrepTargets) {
+      configsByName[prepTarget.first].insert(config);
       cmNinjaBuild build("phony");
       build.Comment = prepTarget.second.Comment;
-      build.Outputs.push_back(prepTarget.first);
+      build.Outputs.push_back(this->BuildAlias(prepTarget.first, config));
 
       // Avoid duplicate dependencies when merging test_prep/ targets
       auto& explicitDeps = prepTarget.second.ExplicitDeps;
@@ -1369,44 +1441,100 @@ void cmGlobalNinjaGenerator::WriteTestPrepTargets()
                          explicitDeps.end());
       build.ExplicitDeps = std::move(explicitDeps);
 
-      allDeps.push_back(prepTarget.first);
-      this->WriteBuild(os, build);
+      allDeps.push_back(build.Outputs.front());
+      this->WritePerConfigPhony(config, build);
     }
 
+    std::string const allName = this->ConvertToNinjaPath("test_prep/all");
+    configsByName[allName].insert(config);
     cmNinjaBuild build("phony");
     build.Comment = "Build dependencies for all tests";
-    build.Outputs.push_back(this->ConvertToNinjaPath("test_prep/all"));
+    build.Outputs.push_back(this->BuildAlias(allName, config));
     build.ExplicitDeps = std::move(allDeps);
-    this->WriteBuild(os, build);
-    return true;
+    this->WritePerConfigPhony(config, build);
   };
 
-  if (!this->Makefiles.front()->IsOn("CMAKE_TEST_BUILD_DEPENDS")) {
-    return;
-  }
   if (this->IsMultiConfig()) {
     for (std::string const& config : this->GetConfigNames()) {
-      if (!writeConfig(config, *this->GetConfigFileStream(config))) {
-        return;
-      }
+      writeConfig(config);
     }
   } else {
-    writeConfig(this->Makefiles.front()->GetSafeDefinition("CMAKE_BUILD_TYPE"),
-                *this->GetCommonFileStream());
+    writeConfig(
+      this->Makefiles.front()->GetSafeDefinition("CMAKE_BUILD_TYPE"));
+  }
+  this->WritePerConfigPhonyAliases(configsByName);
+}
+
+void cmGlobalNinjaGenerator::WritePerConfigPhony(std::string const& config,
+                                                 cmNinjaBuild const& build)
+{
+  this->WriteBuild(this->EnableCrossConfigBuild() &&
+                       cm::contains(this->CrossConfigs, config)
+                     ? *this->GetCommonFileStream()
+                     : *this->GetImplFileStream(config),
+                   build);
+}
+
+void cmGlobalNinjaGenerator::WritePerConfigPhonyAliases(
+  std::map<std::string, std::set<std::string>> const& configsByName)
+{
+  if (!this->IsMultiConfig()) {
+    return;
+  }
+
+  cmNinjaBuild build("phony");
+  build.Outputs.emplace_back();
+  for (auto const& entry : configsByName) {
+    std::string const& name = entry.first;
+    std::set<std::string> const& configs = entry.second;
+
+    // Add shortcut target in each config's build file
+    build.Outputs.front() = name;
+    for (std::string const& config : configs) {
+      build.ExplicitDeps = { this->BuildAlias(name, config) };
+      this->WriteBuild(*this->GetConfigFileStream(config), build);
+    }
+
+    // Add shortcut target in the default build file
+    if (!this->DefaultConfigs.empty()) {
+      build.ExplicitDeps.clear();
+      for (std::string const& config : this->DefaultConfigs) {
+        if (cm::contains(configs, config)) {
+          build.ExplicitDeps.push_back(this->BuildAlias(name, config));
+        }
+      }
+      if (!build.ExplicitDeps.empty()) {
+        this->WriteBuild(*this->GetDefaultFileStream(), build);
+      }
+    }
+
+    // Add target for all configs
+    if (this->EnableCrossConfigBuild()) {
+      build.ExplicitDeps.clear();
+      for (std::string const& config : this->CrossConfigs) {
+        if (cm::contains(configs, config)) {
+          build.ExplicitDeps.push_back(this->BuildAlias(name, config));
+        }
+      }
+      if (!build.ExplicitDeps.empty()) {
+        build.Outputs.front() = this->BuildAlias(name, "all");
+        this->WriteBuild(*this->GetCommonFileStream(), build);
+      }
+    }
   }
 }
 
 std::string cmGlobalNinjaGenerator::OrderDependsTargetForTarget(
   cmGeneratorTarget const* target, std::string const& /*config*/) const
 {
-  return cmStrCat("cmake_object_order_depends_target_", target->GetName());
+  return cmStrCat("cmake_object_order_depends_target_"_s, target->GetName());
 }
 
 std::string cmGlobalNinjaGenerator::OrderDependsTargetForTargetPrivate(
   cmGeneratorTarget const* target, std::string const& config) const
 {
   return cmStrCat(this->OrderDependsTargetForTarget(target, config),
-                  "_private");
+                  "_private"_s);
 }
 
 void cmGlobalNinjaGenerator::AppendTargetOutputs(
@@ -1417,7 +1545,9 @@ void cmGlobalNinjaGenerator::AppendTargetOutputs(
   // frameworks always appear versioned, and the build.ninja
   // will always attempt to manage symbolic links instead
   // of letting cmOSXBundleGenerator do it.
-  bool realname = target->IsFrameworkOnApple();
+  cmGeneratorTarget::NameType nameType = target->IsFrameworkOnApple()
+    ? cmGeneratorTarget::NameType::Real
+    : cmGeneratorTarget::NameType::Output;
 
   switch (target->GetType()) {
     case cm::TargetType::SHARED_LIBRARY:
@@ -1428,14 +1558,14 @@ void cmGlobalNinjaGenerator::AppendTargetOutputs(
         break;
       }
     }
-      CM_FALLTHROUGH;
+      [[fallthrough]];
     case cm::TargetType::EXECUTABLE: {
       if (target->IsApple() && target->HasImportLibrary(config)) {
         outputs.push_back(this->ConvertToNinjaPath(target->GetFullPath(
-          config, cmStateEnums::ImportLibraryArtifact, realname)));
+          config, cmStateEnums::ImportLibraryArtifact, nameType)));
       }
       outputs.push_back(this->ConvertToNinjaPath(target->GetFullPath(
-        config, cmStateEnums::RuntimeBinaryArtifact, realname)));
+        config, cmStateEnums::RuntimeBinaryArtifact, nameType)));
       break;
     }
     case cm::TargetType::OBJECT_LIBRARY: {
@@ -1444,7 +1574,7 @@ void cmGlobalNinjaGenerator::AppendTargetOutputs(
         break;
       }
     }
-      CM_FALLTHROUGH;
+      [[fallthrough]];
     case cm::TargetType::GLOBAL_TARGET:
     case cm::TargetType::INTERFACE_LIBRARY:
     case cm::TargetType::UTILITY: {
@@ -1520,78 +1650,166 @@ void cmGlobalNinjaGenerator::AppendTargetDepends(
   }
 }
 
-void cmGlobalNinjaGenerator::AppendTargetDependsClosure(
-  cmGeneratorTarget const* target, std::unordered_set<std::string>& outputs,
-  std::string const& config, std::string const& fileConfig, bool genexOutput,
-  bool omit_self)
+std::vector<cmGlobalNinjaGenerator::TargetDependsClosureEntry>
+cmGlobalNinjaGenerator::GetTargetDependsClosureDirectDepends(
+  cmGeneratorTarget const* target, std::string const& config,
+  std::string const& fileConfig, bool genexOutput)
 {
+  std::vector<TargetDependsClosureEntry> deps;
+  for (auto const& dep_target : this->GetTargetDirectDepends(target)) {
+    if (!dep_target->IsInBuildSystem()) {
+      continue;
+    }
 
-  // try to locate the target in the cache
+    if (!this->IsSingleConfigUtility(target) &&
+        !this->IsSingleConfigUtility(dep_target) &&
+        this->EnableCrossConfigBuild() && !dep_target.IsCross() &&
+        !genexOutput) {
+      continue;
+    }
+
+    deps.emplace_back(dep_target,
+                      &*this->TargetDependsClosureConfigs
+                          .insert(dep_target.IsCross() ? fileConfig : config)
+                          .first);
+  }
+  return deps;
+}
+
+std::vector<cmGlobalNinjaGenerator::TargetDependsClosureEntry> const&
+cmGlobalNinjaGenerator::GetTargetDependsClosureTargets(
+  cmGeneratorTarget const* target, std::string const& config,
+  std::string const& fileConfig, bool genexOutput)
+{
   ByConfig::TargetDependsClosureKey key{
     target,
     config,
     genexOutput,
   };
-  auto find = this->Configs[fileConfig].TargetDependsClosures.lower_bound(key);
-
-  if (find == this->Configs[fileConfig].TargetDependsClosures.end() ||
-      find->first != key) {
-    // We now calculate the closure outputs by inspecting the dependent
-    // targets recursively.
-    // For that we have to distinguish between a local result set that is only
-    // relevant for filling the cache entries properly isolated and a global
-    // result set that is relevant for the result of the top level call to
-    // AppendTargetDependsClosure.
-    std::unordered_set<std::string>
-      this_outs; // this will be the new cache entry
-
-    for (auto const& dep_target : this->GetTargetDirectDepends(target)) {
-      if (!dep_target->IsInBuildSystem()) {
-        continue;
-      }
-
-      if (!this->IsSingleConfigUtility(target) &&
-          !this->IsSingleConfigUtility(dep_target) &&
-          this->EnableCrossConfigBuild() && !dep_target.IsCross() &&
-          !genexOutput) {
-        continue;
-      }
-
-      if (dep_target.IsCross()) {
-        this->AppendTargetDependsClosure(dep_target, this_outs, fileConfig,
-                                         fileConfig, genexOutput, false);
-      } else {
-        this->AppendTargetDependsClosure(dep_target, this_outs, config,
-                                         fileConfig, genexOutput, false);
-      }
-    }
-    find = this->Configs[fileConfig].TargetDependsClosures.emplace_hint(
-      find, key, std::move(this_outs));
+  auto& closures = this->Configs[fileConfig].TargetDependsClosures;
+  auto find = closures.find(key);
+  if (find != closures.end()) {
+    return find->second;
   }
 
-  // now fill the outputs of the final result from the newly generated cache
-  // entry
-  outputs.insert(find->second.begin(), find->second.end());
+  std::vector<TargetDependsClosureEntry> closure;
+  for (auto const& dep : this->GetTargetDependsClosureDirectDepends(
+         target, config, fileConfig, genexOutput)) {
+    auto const& depClosure = this->GetTargetDependsClosureTargets(
+      dep.first, *dep.second, fileConfig, genexOutput);
+    std::vector<TargetDependsClosureEntry> merged;
+    std::set_union(closure.begin(), closure.end(), depClosure.begin(),
+                   depClosure.end(), std::back_inserter(merged));
+    auto pos = std::lower_bound(merged.begin(), merged.end(), dep);
+    if (pos == merged.end() || *pos != dep) {
+      merged.insert(pos, dep);
+    }
+    closure = std::move(merged);
+  }
+  return closures.emplace(std::move(key), std::move(closure)).first->second;
+}
 
-  // finally generate the outputs of the target itself, if applicable
+void cmGlobalNinjaGenerator::AppendTargetDependsClosure(
+  cmGeneratorTarget const* target, std::unordered_set<std::string>& outputs,
+  std::string const& config, std::string const& fileConfig, bool genexOutput)
+{
   cmNinjaDeps outs;
-  if (!omit_self) {
-    this->AppendTargetOutputs(target, outs, config, DependOnTargetArtifact);
+  for (auto const& dep : this->GetTargetDependsClosureTargets(
+         target, config, fileConfig, genexOutput)) {
+    this->AppendTargetOutputs(dep.first, outs, *dep.second,
+                              DependOnTargetArtifact);
   }
   outputs.insert(outs.begin(), outs.end());
 }
 
+std::string const& cmGlobalNinjaGenerator::GetTargetDependsClosurePhony(
+  cmGeneratorTarget const* target, std::string const& config,
+  std::string const& fileConfig, bool genexOutput)
+{
+  ByConfig::TargetDependsClosureKey key{
+    target,
+    config,
+    genexOutput,
+  };
+  auto& phonies = this->Configs[fileConfig].TargetDependsClosurePhonies;
+  auto find = phonies.find(key);
+  if (find != phonies.end()) {
+    return find->second;
+  }
+
+  auto const direct = this->GetTargetDependsClosureDirectDepends(
+    target, config, fileConfig, genexOutput);
+  std::vector<std::vector<TargetDependsClosureEntry> const*> closures;
+  closures.reserve(direct.size());
+  for (auto const& dep : direct) {
+    closures.push_back(&this->GetTargetDependsClosureTargets(
+      dep.first, *dep.second, fileConfig, genexOutput));
+  }
+  cmNinjaDeps deps;
+  for (auto const& dep : direct) {
+    if (std::any_of(closures.begin(), closures.end(), [&dep](auto const* c) {
+          return std::binary_search(c->begin(), c->end(), dep);
+        })) {
+      continue;
+    }
+    this->AppendTargetOutputs(dep.first, deps, *dep.second,
+                              DependOnTargetArtifact);
+    std::string const& depPhony = this->GetTargetDependsClosurePhony(
+      dep.first, *dep.second, fileConfig, genexOutput);
+    if (!depPhony.empty()) {
+      deps.push_back(depPhony);
+    }
+  }
+  std::sort(deps.begin(), deps.end());
+  deps.erase(std::unique(deps.begin(), deps.end()), deps.end());
+
+  std::string name;
+  if (deps.size() == 1) {
+    name = std::move(deps.front());
+  } else if (!deps.empty()) {
+    name = this->BuildAlias(
+      this->BuildAlias(cmStrCat("cmake_custom_command_order_depends_target_"_s,
+                                target->GetName(),
+                                genexOutput ? ":genex"_s : ":static"_s),
+                       config),
+      fileConfig);
+    cmNinjaBuild build("phony");
+    build.Outputs.push_back(name);
+    build.OrderOnlyDeps = std::move(deps);
+    this->WriteBuild(*this->GetImplFileStream(fileConfig), build);
+  }
+  return phonies.emplace(std::move(key), std::move(name)).first->second;
+}
+
+void cmGlobalNinjaGenerator::AppendCodegenOutputs(
+  cmGeneratorTarget const* target, cmNinjaDeps& deps,
+  std::string const& config)
+{
+  std::vector<cmSourceFile const*> customCommandSources;
+  target->GetCustomCommands(customCommandSources, config);
+  for (cmSourceFile const* sf : customCommandSources) {
+    cmCustomCommand const* cc = sf->GetCustomCommand();
+    if (cc->GetCodegen()) {
+      cmCustomCommandGenerator ccg(*cc, config, target->GetLocalGenerator());
+      std::vector<std::string> const& outputs = ccg.GetOutputs();
+      std::transform(outputs.begin(), outputs.end(), std::back_inserter(deps),
+                     this->MapToNinjaPath());
+    }
+  }
+}
+
 void cmGlobalNinjaGenerator::AppendCodegenTargetDepends(
   cmGeneratorTarget const* target, cmNinjaDeps& deps,
-  std::string const& config) const
+  std::string const& config, std::set<cmGeneratorTarget const*>& visited)
 {
   std::set<std::string> const& codegenDeps = target->Target->GetCodegenDeps();
   for (cmTargetDepend const& targetDep :
        this->GetTargetDirectDepends(target)) {
     if (targetDep->IsInBuildSystem() &&
-        codegenDeps.count(targetDep->GetName())) {
-      this->AppendTargetOutputs(targetDep, deps, config,
-                                DependOnTargetArtifact);
+        cm::contains(codegenDeps, targetDep->GetName()) &&
+        visited.insert(targetDep).second) {
+      this->AppendCodegenOutputs(targetDep, deps, config);
+      this->AppendCodegenTargetDepends(targetDep, deps, config, visited);
     }
   }
 }
@@ -1600,7 +1818,7 @@ void cmGlobalNinjaGenerator::AddTargetAlias(std::string const& alias,
                                             cmGeneratorTarget* target,
                                             std::string const& config)
 {
-  std::string outputPath = this->NinjaOutputPath(alias);
+  std::string outputPath = this->ConvertToNinjaPath(alias);
   std::string buildAlias = this->BuildAlias(outputPath, config);
   cmNinjaDeps outputs;
   if (config != "all") {
@@ -1635,7 +1853,7 @@ void cmGlobalNinjaGenerator::AddTargetAlias(std::string const& alias,
       newAliasConfig.first->second.GeneratorTarget != target) {
     newAliasConfig.first->second.GeneratorTarget = nullptr;
   }
-  if (this->DefaultConfigs.count(config)) {
+  if (cm::contains(this->DefaultConfigs, config)) {
     auto newAliasDefaultGlobal =
       this->DefaultTargetAliases.insert(std::make_pair(outputPath, ta));
     if (newAliasDefaultGlobal.second &&
@@ -1678,7 +1896,7 @@ void cmGlobalNinjaGenerator::WriteTargetAliases(std::ostream& os)
     }
     this->WriteBuild(this->EnableCrossConfigBuild() &&
                          (ta.second.Config == "all" ||
-                          this->CrossConfigs.count(ta.second.Config))
+                          cm::contains(this->CrossConfigs, ta.second.Config))
                        ? os
                        : *this->GetImplFileStream(ta.second.Config),
                      build);
@@ -1752,46 +1970,40 @@ void cmGlobalNinjaGenerator::WriteFolderTargets(std::ostream& os)
         static_cast<cmLocalNinjaGenerator const*>(dt.LG)->GetConfigNames();
 
       // Setup target
-      build.Comment = cmStrCat("Folder: ", currentBinaryDir);
+      build.Comment = cmStrCat("Folder: "_s, currentBinaryDir);
       build.Outputs.emplace_back();
       std::string const buildDirCodegenTarget =
-        this->ConvertToNinjaPath(cmStrCat(currentBinaryDir, "/codegen"));
+        this->ConvertToNinjaPath(cmStrCat(currentBinaryDir, "/codegen"_s));
       for (auto const& config : configs) {
         build.ExplicitDeps.clear();
         build.Outputs.front() =
           this->BuildAlias(buildDirCodegenTarget, config);
+
+        std::set<cmGeneratorTarget const*> visited;
 
         for (DirectoryTarget::Target const& t : dt.Targets) {
           if (this->IsExcludedFromAllInConfig(t, config)) {
             continue;
           }
 
-          this->AppendCodegenTargetDepends(t.GT, build.ExplicitDeps, config);
-
-          std::vector<cmSourceFile const*> customCommandSources;
-          t.GT->GetCustomCommands(customCommandSources, config);
-          for (cmSourceFile const* sf : customCommandSources) {
-            cmCustomCommand const* cc = sf->GetCustomCommand();
-            if (cc->GetCodegen()) {
-              auto const& outputs = cc->GetOutputs();
-
-              std::transform(outputs.begin(), outputs.end(),
-                             std::back_inserter(build.ExplicitDeps),
-                             this->MapToNinjaPath());
-            }
+          if (visited.insert(t.GT).second) {
+            this->AppendCodegenOutputs(t.GT, build.ExplicitDeps, config);
           }
+          this->AppendCodegenTargetDepends(t.GT, build.ExplicitDeps, config,
+                                           visited);
         }
 
         for (DirectoryTarget::Dir const& d : dt.Children) {
           if (!d.ExcludeFromAll) {
             build.ExplicitDeps.emplace_back(this->BuildAlias(
-              this->ConvertToNinjaPath(cmStrCat(d.Path, "/codegen")), config));
+              this->ConvertToNinjaPath(cmStrCat(d.Path, "/codegen"_s)),
+              config));
           }
         }
 
         // Write target
         this->WriteBuild(this->EnableCrossConfigBuild() &&
-                             this->CrossConfigs.count(config)
+                             cm::contains(this->CrossConfigs, config)
                            ? os
                            : *this->GetImplFileStream(config),
                          build);
@@ -1824,8 +2036,7 @@ void cmGlobalNinjaGenerator::WriteFolderTargets(std::ostream& os)
           build.ExplicitDeps.push_back(
             this->BuildAlias(buildDirCodegenTarget, config));
         }
-        build.Outputs.front() =
-          this->BuildAlias(buildDirCodegenTarget, "codegen");
+        build.Outputs.front() = this->BuildAlias(buildDirCodegenTarget, "all");
         this->WriteBuild(os, build);
       }
     }
@@ -1841,10 +2052,10 @@ void cmGlobalNinjaGenerator::WriteFolderTargets(std::ostream& os)
       static_cast<cmLocalNinjaGenerator const*>(dt.LG)->GetConfigNames();
 
     // Setup target
-    build.Comment = cmStrCat("Folder: ", currentBinaryDir);
+    build.Comment = cmStrCat("Folder: "_s, currentBinaryDir);
     build.Outputs.emplace_back();
     std::string const buildDirAllTarget =
-      this->ConvertToNinjaPath(cmStrCat(currentBinaryDir, "/all"));
+      this->ConvertToNinjaPath(cmStrCat(currentBinaryDir, "/all"_s));
     for (auto const& config : configs) {
       build.ExplicitDeps.clear();
       build.Outputs.front() = this->BuildAlias(buildDirAllTarget, config);
@@ -1857,12 +2068,12 @@ void cmGlobalNinjaGenerator::WriteFolderTargets(std::ostream& os)
       for (DirectoryTarget::Dir const& d : dt.Children) {
         if (!d.ExcludeFromAll) {
           build.ExplicitDeps.emplace_back(this->BuildAlias(
-            this->ConvertToNinjaPath(cmStrCat(d.Path, "/all")), config));
+            this->ConvertToNinjaPath(cmStrCat(d.Path, "/all"_s)), config));
         }
       }
       // Write target
       this->WriteBuild(this->EnableCrossConfigBuild() &&
-                           this->CrossConfigs.count(config)
+                           cm::contains(this->CrossConfigs, config)
                          ? os
                          : *this->GetImplFileStream(config),
                        build);
@@ -1961,14 +2172,14 @@ void cmGlobalNinjaGenerator::WriteTargetRebuildManifest(std::ostream& os)
   {
     cmNinjaRule rule("RERUN_CMAKE");
     rule.Command = cmStrCat(
-      this->CMakeCmd(), " --regenerate-during-build",
+      this->CMakeCmd(), " --regenerate-during-build"_s,
       cm->GetIgnoreCompileWarningAsError() ? " --compile-no-warning-as-error"
                                            : "",
       cm->GetIgnoreLinkWarningAsError() ? " --link-no-warning-as-error" : "",
-      " -S",
+      " -S"_s,
       lg->ConvertToOutputFormat(lg->GetSourceDirectory(),
                                 cmOutputConverter::SHELL),
-      " -B",
+      " -B"_s,
       lg->ConvertToOutputFormat(lg->GetBinaryDirectory(),
                                 cmOutputConverter::SHELL));
     rule.Description = "Re-running CMake...";
@@ -2004,7 +2215,7 @@ void cmGlobalNinjaGenerator::WriteTargetRebuildManifest(std::ostream& os)
     {
       cmNinjaRule rule("VERIFY_GLOBS");
       rule.Command =
-        cmStrCat(this->CMakeCmd(), " -P ",
+        cmStrCat(this->CMakeCmd(), " -P "_s,
                  lg->ConvertToOutputFormat(cm->GetGlobVerifyScript(),
                                            cmOutputConverter::SHELL));
       rule.Description = "Re-checking globbed directories...";
@@ -2016,7 +2227,7 @@ void cmGlobalNinjaGenerator::WriteTargetRebuildManifest(std::ostream& os)
     cmNinjaBuild phonyBuild("phony");
     phonyBuild.Comment = "Phony target to force glob verification run.";
     phonyBuild.Outputs.push_back(
-      cmStrCat(cm->GetGlobVerifyScript(), "_force"));
+      cmStrCat(cm->GetGlobVerifyScript(), "_force"_s));
     this->WriteBuild(os, phonyBuild);
 
     reBuild.Variables["restat"] = "1";
@@ -2042,17 +2253,17 @@ void cmGlobalNinjaGenerator::WriteTargetRebuildManifest(std::ostream& os)
       cmDiagnostics::CMD_AUTHOR,
       cmStrCat(
         "The detected version of Ninja:\n"
-        "  ",
+        "  "_s,
         this->NinjaVersion,
         "\n"
         "is less than the version of Ninja required by CMake for adding "
         "restat dependencies to the build.ninja manifest regeneration "
         "target:\n"
-        "  ",
+        "  "_s,
         cmGlobalNinjaGenerator::RequiredNinjaVersionForManifestRestat(),
         "\n"
         "Any pre-check scripts, such as those generated for file(GLOB "
-        "CONFIGURE_DEPENDS), will not be run by Ninja."));
+        "CONFIGURE_DEPENDS), will not be run by Ninja."_s));
   }
 
   std::sort(reBuild.ImplicitDeps.begin(), reBuild.ImplicitDeps.end());
@@ -2171,7 +2382,7 @@ bool cmGlobalNinjaGenerator::WriteTargetCleanAdditional(std::ostream& os)
   {
     cmNinjaRule rule("CLEAN_ADDITIONAL");
     rule.Command = cmStrCat(
-      this->CMakeCmd(), " -DCONFIG=$CONFIG -P ",
+      this->CMakeCmd(), " -DCONFIG=$CONFIG -P "_s,
       lgr->ConvertToOutputFormat(this->NinjaOutputPath(cleanScriptRel),
                                  cmOutputConverter::SHELL));
     rule.Description = "Cleaning additional files...";
@@ -2210,7 +2421,8 @@ void cmGlobalNinjaGenerator::WriteTargetClean(std::ostream& os)
   // Write rule
   {
     cmNinjaRule rule("CLEAN");
-    rule.Command = cmStrCat(this->NinjaCmd(), " $FILE_ARG -t clean $TARGETS");
+    rule.Command =
+      cmStrCat(this->NinjaCmd(), " $FILE_ARG -t clean $TARGETS"_s);
     rule.Description = "Cleaning all built files...";
     rule.Comment = "Rule for cleaning all built files.";
     WriteRule(*this->RulesFileStream, rule);
@@ -2243,7 +2455,7 @@ void cmGlobalNinjaGenerator::WriteTargetClean(std::ostream& os)
         }
         if (this->IsMultiConfig()) {
           build.Variables["FILE_ARG"] = cmStrCat(
-            "-f ",
+            "-f "_s,
             this->NinjaOutputPath(
               cmGlobalNinjaMultiGenerator::GetNinjaImplFilename(fileConfig)));
         }
@@ -2275,7 +2487,7 @@ void cmGlobalNinjaGenerator::WriteTargetClean(std::ostream& os)
 
       for (std::string const& fileConfig : this->GetConfigNames()) {
         build.Variables["FILE_ARG"] = cmStrCat(
-          "-f ",
+          "-f "_s,
           this->NinjaOutputPath(
             cmGlobalNinjaMultiGenerator::GetNinjaImplFilename(fileConfig)));
         this->WriteBuild(*this->GetImplFileStream(fileConfig), build);
@@ -2327,7 +2539,7 @@ void cmGlobalNinjaGenerator::WriteTargetHelp(std::ostream& os)
 {
   {
     cmNinjaRule rule("HELP");
-    rule.Command = cmStrCat(this->NinjaCmd(), " -t targets");
+    rule.Command = cmStrCat(this->NinjaCmd(), " -t targets"_s);
     rule.Description = "All primary targets available:";
     rule.Comment = "Rule for printing all primary targets available.";
     WriteRule(*this->RulesFileStream, rule);
@@ -2347,14 +2559,14 @@ void cmGlobalNinjaGenerator::WriteTargetInstrument(std::ostream& os)
   {
     cmNinjaRule rule("START_INSTRUMENT");
     rule.Command = cmStrCat(
-      '"', cmSystemTools::GetCTestCommand(), "\" --start-instrumentation \"",
+      '"', cmSystemTools::GetCTestCommand(), "\" --start-instrumentation \""_s,
       this->GetCMakeInstance()->GetHomeOutputDirectory(), '"');
 #  ifndef _WIN32
     /*
      * On Unix systems, Ninja will prefix the command with `/bin/sh -c`.
      * Use exec so that Ninja is the parent process of the command.
      */
-    rule.Command = cmStrCat("exec ", rule.Command);
+    rule.Command = cmStrCat("exec "_s, rule.Command);
 #  endif
     rule.Description = "Collecting build metrics";
     rule.Comment = "Rule to initialize instrumentation daemon.";
@@ -2393,6 +2605,17 @@ std::string cmGlobalNinjaGenerator::NinjaOutputPath(
     return path;
   }
   return cmStrCat(this->OutputPathPrefix, path);
+}
+
+void cmGlobalNinjaGenerator::EnsureDirectoryExists(std::string const& path)
+{
+  // The same object and PDB directories are requested for every source.
+  if (cm::contains(this->ExistingDirectories, path)) {
+    return;
+  }
+  if (cmSystemTools::MakeDirectory(path)) {
+    this->ExistingDirectories.insert(path);
+  }
 }
 
 void cmGlobalNinjaGenerator::StripNinjaOutputPathPrefixAsSuffix(
@@ -2533,7 +2756,7 @@ int cmcmd_cmake_ninja_depends(std::vector<std::string>::const_iterator argBeg,
       arg_out = arg_src;
     } else {
       cmSystemTools::Error(
-        cmStrCat("-E cmake_ninja_depends unknown argument: ", arg));
+        cmStrCat("-E cmake_ninja_depends unknown argument: "_s, arg));
       return 1;
     }
   }
@@ -2571,8 +2794,8 @@ int cmcmd_cmake_ninja_depends(std::vector<std::string>::const_iterator argBeg,
     info = cmcmd_cmake_ninja_depends_fortran(arg_tdi, arg_src, arg_src_orig);
   } else {
     cmSystemTools::Error(
-      cmStrCat("-E cmake_ninja_depends does not understand the ", arg_lang,
-               " language"));
+      cmStrCat("-E cmake_ninja_depends does not understand the "_s, arg_lang,
+               " language"_s));
     return 1;
   }
 
@@ -2594,7 +2817,7 @@ int cmcmd_cmake_ninja_depends(std::vector<std::string>::const_iterator argBeg,
 
   if (!cmScanDepFormat_P1689_Write(arg_ddi, info->ScanDep)) {
     cmSystemTools::Error(
-      cmStrCat("-E cmake_ninja_depends failed to write ", arg_ddi));
+      cmStrCat("-E cmake_ninja_depends failed to write "_s, arg_ddi));
     return 1;
   }
   return 0;
@@ -2629,7 +2852,7 @@ cm::optional<cmSourceInfo> cmcmd_cmake_ninja_depends_fortran(
       cmJSONState parseState(arg_tdi, &tdio, cmJSONState::StrictMode::Relaxed);
       if (!parseState.errors.empty()) {
         cmSystemTools::Error(
-          cmStrCat("-E cmake_ninja_depends failed to parse ", arg_tdi,
+          cmStrCat("-E cmake_ninja_depends failed to parse "_s, arg_tdi,
                    parseState.GetErrorMessage()));
         return info;
       }
@@ -2672,7 +2895,7 @@ cm::optional<cmSourceInfo> cmcmd_cmake_ninja_depends_fortran(
   cmFortranParser parser(fc, includes, defines, finfo);
   if (!cmFortranParser_FilePush(&parser, arg_src.c_str())) {
     cmSystemTools::Error(
-      cmStrCat("-E cmake_ninja_depends failed to open ", arg_src));
+      cmStrCat("-E cmake_ninja_depends failed to open "_s, arg_src));
     return info;
   }
   if (cmFortran_yyparse(parser.Scanner) != 0) {
@@ -2699,7 +2922,7 @@ cm::optional<cmSourceInfo> cmcmd_cmake_ninja_depends_fortran(
   }
   for (std::string const& require : requiredModules) {
     // Require modules not provided in the same source.
-    if (finfo.Provides.count(require)) {
+    if (cm::contains(finfo.Provides, require)) {
       continue;
     }
     cmSourceReqInfo src_info;
@@ -2729,7 +2952,7 @@ bool cmGlobalNinjaGenerator::WriteDyndepFile(
     cmStateSnapshot snapshot = this->GetCMakeInstance()->GetCurrentSnapshot();
     snapshot.GetDirectory().SetCurrentSource(dir_cur_src);
     snapshot.GetDirectory().SetCurrentBinary(dir_cur_bld);
-    auto mfd = cm::make_unique<cmMakefile>(this, snapshot);
+    auto mfd = std::make_unique<cmMakefile>(this, snapshot);
     auto lgd = this->CreateLocalGenerator(mfd.get());
     lgd->SetRelativePathTop(dir_top_src, dir_top_bld);
     this->Makefiles.push_back(std::move(mfd));
@@ -2740,8 +2963,8 @@ bool cmGlobalNinjaGenerator::WriteDyndepFile(
   for (std::string const& arg_ddi : arg_ddis) {
     cmScanDepInfo info;
     if (!cmScanDepFormat_P1689_Parse(arg_ddi, &info)) {
-      cmSystemTools::Error(
-        cmStrCat("-E cmake_ninja_dyndep failed to parse ddi file ", arg_ddi));
+      cmSystemTools::Error(cmStrCat(
+        "-E cmake_ninja_dyndep failed to parse ddi file "_s, arg_ddi));
       return false;
     }
     objects.push_back(std::move(info));
@@ -2768,11 +2991,11 @@ bool cmGlobalNinjaGenerator::WriteDyndepFile(
   // Populate the module map with those provided by linked targets first.
   for (std::string const& linked_target_dir : linked_target_dirs) {
     std::string const ltmn =
-      cmStrCat(linked_target_dir, '/', arg_lang, "Modules.json");
+      cmStrCat(linked_target_dir, '/', arg_lang, "Modules.json"_s);
     Json::Value ltm;
     cmJSONState parseState(ltmn, &ltm, cmJSONState::StrictMode::Relaxed);
     if (!parseState.errors.empty()) {
-      cmSystemTools::Error(cmStrCat("-E cmake_ninja_dyndep failed to parse ",
+      cmSystemTools::Error(cmStrCat("-E cmake_ninja_dyndep failed to parse "_s,
                                     linked_target_dir,
                                     parseState.GetErrorMessage()));
       return false;
@@ -2858,7 +3081,7 @@ bool cmGlobalNinjaGenerator::WriteDyndepFile(
     for (cmScanDepInfo const& object : objects) {
       for (auto const& r : object.Requires) {
         for (auto const& ie : importErrors) {
-          if (ie.Modules.count(r.LogicalName)) {
+          if (cm::contains(ie.Modules, r.LogicalName)) {
             cmSystemTools::Error(ie.Message);
             return false;
           }
@@ -2878,8 +3101,8 @@ bool cmGlobalNinjaGenerator::WriteDyndepFile(
     modmap_fmt = CxxModuleMapFormat::Msvc;
   } else {
     cmSystemTools::Error(
-      cmStrCat("-E cmake_ninja_dyndep does not understand the ", arg_modmapfmt,
-               " module map format"));
+      cmStrCat("-E cmake_ninja_dyndep does not understand the "_s,
+               arg_modmapfmt, " module map format"_s));
     return false;
   }
 
@@ -2924,12 +3147,12 @@ bool cmGlobalNinjaGenerator::WriteDyndepFile(
   // module info from the native target
   if (!native_target_dir.empty()) {
     std::string const modules_info_path =
-      cmStrCat(native_target_dir, '/', arg_lang, "Modules.json");
+      cmStrCat(native_target_dir, '/', arg_lang, "Modules.json"_s);
     Json::Value native_modules_info;
     cmJSONState parseState(modules_info_path, &native_modules_info,
                            cmJSONState::StrictMode::Relaxed);
     if (!parseState.errors.empty()) {
-      cmSystemTools::Error(cmStrCat("-E cmake_ninja_dyndep failed to parse ",
+      cmSystemTools::Error(cmStrCat("-E cmake_ninja_dyndep failed to parse "_s,
                                     modules_info_path,
                                     parseState.GetErrorMessage()));
       return false;
@@ -2989,7 +3212,7 @@ bool cmGlobalNinjaGenerator::WriteDyndepFile(
       if (!cycle_modules.empty()) {
         cmSystemTools::Error(
           cmStrCat("Circular dependency detected in the C++ module import "
-                   "graph. See modules named: \"",
+                   "graph. See modules named: \""_s,
                    cmJoin(cycle_modules, R"(", ")"_s), '"'));
         return false;
       }
@@ -3033,7 +3256,7 @@ bool cmGlobalNinjaGenerator::WriteDyndepFile(
         // `cmNinjaTargetGenerator::ExportObjectCompileCommand` to generate the
         // corresponding file path.
         cmGeneratedFileStream mmf;
-        mmf.Open(cmStrCat(object.PrimaryOutput, ".modmap"), false,
+        mmf.Open(cmStrCat(object.PrimaryOutput, ".modmap"_s), false,
                  CxxModuleMapOpenMode(*modmap_fmt) ==
                    CxxModuleMapMode::Binary);
         mmf.SetCopyIfDifferent(true);
@@ -3079,17 +3302,17 @@ bool cmGlobalNinjaGenerator::WriteDyndepFile(
   // Store the map of modules provided by this target in a file for
   // use by dependents that reference this target in linked-target-dirs.
   std::string const target_mods_file = cmStrCat(
-    cmSystemTools::GetFilenamePath(arg_dd), '/', arg_lang, "Modules.json");
+    cmSystemTools::GetFilenamePath(arg_dd), '/', arg_lang, "Modules.json"_s);
 
   // Populate the module map with those provided by linked targets first.
   for (std::string const& forward_modules_from_target_dir :
        forward_modules_from_target_dirs) {
-    std::string const fmftn =
-      cmStrCat(forward_modules_from_target_dir, '/', arg_lang, "Modules.json");
+    std::string const fmftn = cmStrCat(forward_modules_from_target_dir, '/',
+                                       arg_lang, "Modules.json"_s);
     Json::Value fmft;
     cmJSONState parseState(fmftn, &fmft, cmJSONState::StrictMode::Relaxed);
     if (!parseState.errors.empty()) {
-      cmSystemTools::Error(cmStrCat("-E cmake_ninja_dyndep failed to parse ",
+      cmSystemTools::Error(cmStrCat("-E cmake_ninja_dyndep failed to parse "_s,
                                     forward_modules_from_target_dir,
                                     parseState.GetErrorMessage()));
       return false;
@@ -3120,25 +3343,30 @@ bool cmGlobalNinjaGenerator::WriteDyndepFile(
     forward_info(transitiveInterfaceObjects, fmft["interface-objects"]);
   }
 
-  // Compute the set of modules actually imported by sources in this target.
+  // Compute the set of modules imported directly or transitively by sources in
+  // this target.
   std::set<std::string> usedModules;
   for (cmScanDepInfo const& object : objects) {
     for (auto const& r : object.Requires) {
       usedModules.insert(r.LogicalName);
+      auto usage = usages.Usage.find(r.LogicalName);
+      if (usage != usages.Usage.end()) {
+        usedModules.insert(usage->second.begin(), usage->second.end());
+      }
     }
   }
 
-  // Merge direct interface objects into the accumulated set.
-  // Direct objects are filtered: only keep those for modules that are
-  // actually imported by sources in this target. Transitive objects from
-  // linked targets were already filtered in their originating target.
+  // Merge interface objects into the accumulated set.
+  // Objects are filtered: only keep those for modules that are imported
+  // directly or transitively by sources in this target. Transitive objects
+  // from linked targets were already filtered in their originating target.
   if (cxx_interface_objects && cxx_interface_objects->isObject()) {
     Json::Value const& directObjects =
       (*cxx_interface_objects)["module-objects"];
     if (directObjects.isObject()) {
       for (auto i = directObjects.begin(); i != directObjects.end(); ++i) {
         std::string moduleName = i.key().asString();
-        if (usedModules.count(moduleName) &&
+        if (cm::contains(usedModules, moduleName) &&
             !transitiveInterfaceObjects.isMember(moduleName)) {
           transitiveInterfaceObjects[i.key().asString()] = *i;
         }
@@ -3212,7 +3440,7 @@ int cmcmd_cmake_ninja_dyndep(std::vector<std::string>::const_iterator argBeg,
       arg_ddis.push_back(arg);
     } else {
       cmSystemTools::Error(
-        cmStrCat("-E cmake_ninja_dyndep unknown argument: ", arg));
+        cmStrCat("-E cmake_ninja_dyndep unknown argument: "_s, arg));
       return 1;
     }
   }
@@ -3234,7 +3462,7 @@ int cmcmd_cmake_ninja_dyndep(std::vector<std::string>::const_iterator argBeg,
   {
     cmJSONState parseState(arg_tdi, &tdio, cmJSONState::StrictMode::Relaxed);
     if (!parseState.errors.empty()) {
-      cmSystemTools::Error(cmStrCat("-E cmake_ninja_dyndep failed to parse ",
+      cmSystemTools::Error(cmStrCat("-E cmake_ninja_dyndep failed to parse "_s,
                                     arg_tdi, parseState.GetErrorMessage()));
       return 1;
     }
@@ -3290,10 +3518,6 @@ int cmcmd_cmake_ninja_dyndep(std::vector<std::string>::const_iterator argBeg,
     }
   }
   std::string const native_target_dir = tdi["native-target-dir"].asString();
-  std::string const compilerId = tdi["compiler-id"].asString();
-  std::string const simulateId = tdi["compiler-simulate-id"].asString();
-  std::string const compilerFrontendVariant =
-    tdi["compiler-frontend-variant"].asString();
 
   auto export_info = cmDyndepCollation::ParseExportInfo(tdi);
 
@@ -3312,6 +3536,10 @@ int cmcmd_cmake_ninja_dyndep(std::vector<std::string>::const_iterator argBeg,
   cmGlobalNinjaGenerator& gg =
     cm::static_reference_cast<cmGlobalNinjaGenerator>(ggd);
 #  ifdef _WIN32
+  std::string const compilerId = tdi["compiler-id"].asString();
+  std::string const simulateId = tdi["compiler-simulate-id"].asString();
+  std::string const compilerFrontendVariant =
+    tdi["compiler-frontend-variant"].asString();
   if (DetectGCCOnWindows(compilerId, simulateId, compilerFrontendVariant)) {
     gg.MarkAsGCCOnWindows();
   }
@@ -3353,7 +3581,7 @@ bool cmGlobalNinjaGenerator::IsSingleConfigUtility(
   cmGeneratorTarget const* target) const
 {
   return target->GetType() == cm::TargetType::UTILITY &&
-    !this->PerConfigUtilityTargets.count(target->GetName());
+    !cm::contains(this->PerConfigUtilityTargets, target->GetName());
 }
 
 std::string cmGlobalNinjaGenerator::ConvertToOutputPath(std::string path) const
@@ -3456,13 +3684,13 @@ void cmGlobalNinjaMultiGenerator::CloseBuildFileStreams()
       this->ImplFileStreams[config].reset();
     } else {
       cmSystemTools::Error(
-        cmStrCat("Impl file stream for \"", config, "\" was not open."));
+        cmStrCat("Impl file stream for \""_s, config, "\" was not open."_s));
     }
     if (this->ConfigFileStreams[config]) {
       this->ConfigFileStreams[config].reset();
     } else {
       cmSystemTools::Error(
-        cmStrCat("Config file stream for \"", config, "\" was not open."));
+        cmStrCat("Config file stream for \""_s, config, "\" was not open."_s));
     }
   }
 }
@@ -3479,14 +3707,14 @@ void cmGlobalNinjaMultiGenerator::AppendNinjaFileArgument(
 std::string cmGlobalNinjaMultiGenerator::GetNinjaImplFilename(
   std::string const& config)
 {
-  return cmStrCat("CMakeFiles/impl-", config,
+  return cmStrCat("CMakeFiles/impl-"_s, config,
                   cmGlobalNinjaMultiGenerator::NINJA_FILE_EXTENSION);
 }
 
 std::string cmGlobalNinjaMultiGenerator::GetNinjaConfigFilename(
   std::string const& config)
 {
-  return cmStrCat("build-", config,
+  return cmStrCat("build-"_s, config,
                   cmGlobalNinjaMultiGenerator::NINJA_FILE_EXTENSION);
 }
 
@@ -3507,7 +3735,8 @@ void cmGlobalNinjaMultiGenerator::GetQtAutoGenConfigs(
   std::vector<std::string>& configs) const
 {
   std::vector<std::string> const& allConfigs = this->GetConfigNames();
-  configs.insert(configs.end(), cm::cbegin(allConfigs), cm::cend(allConfigs));
+  configs.insert(configs.end(), std::cbegin(allConfigs),
+                 std::cend(allConfigs));
 }
 
 bool cmGlobalNinjaMultiGenerator::InspectConfigTypeVariables()
@@ -3522,13 +3751,13 @@ bool cmGlobalNinjaMultiGenerator::InspectConfigTypeVariables()
   if (this->DefaultFileConfig.empty()) {
     this->DefaultFileConfig = configsList.front();
   }
-  if (!configs.count(this->DefaultFileConfig)) {
+  if (!cm::contains(configs, this->DefaultFileConfig)) {
     this->GetCMakeInstance()->IssueMessage(
       MessageType::FATAL_ERROR,
       cmStrCat("The configuration specified by "
-               "CMAKE_DEFAULT_BUILD_TYPE (",
+               "CMAKE_DEFAULT_BUILD_TYPE ("_s,
                this->DefaultFileConfig,
-               ") is not present in CMAKE_CONFIGURATION_TYPES"));
+               ") is not present in CMAKE_CONFIGURATION_TYPES"_s));
     return false;
   }
 
@@ -3583,6 +3812,6 @@ std::string cmGlobalNinjaMultiGenerator::GetDefaultBuildConfig() const
 std::string cmGlobalNinjaMultiGenerator::OrderDependsTargetForTarget(
   cmGeneratorTarget const* target, std::string const& config) const
 {
-  return cmStrCat("cmake_object_order_depends_target_", target->GetName(), '_',
-                  cmSystemTools::UpperCase(config));
+  return cmStrCat("cmake_object_order_depends_target_"_s, target->GetName(),
+                  '_', cmSystemTools::UpperCase(config));
 }

@@ -59,6 +59,14 @@
    \* CMP0215
    \* CMP0216
    \* CMP0226
+   \* CMP0227
+   \* CMP0228
+   \* CMP0229
+   \* CMP0231
+   \* CMP0232
+   \* CMP0233
+   \* CMP0234
+   \* CMP0235
 
 Call Stack \(most recent call first\):
   CMakeLists\.txt:3 \(include\)

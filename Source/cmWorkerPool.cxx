@@ -8,10 +8,11 @@
 #include <cstddef>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <thread>
 
-#include <cm/memory>
+#include <cmext/string_view>
 
 #include <cm3p/uv.h>
 
@@ -318,10 +319,10 @@ void cmUVReadOnlyProcess::UVExit(uv_process_t* handle, int64_t exitStatus,
     if (proc.Result()->ErrorMessage.empty()) {
       if (termSignal != 0) {
         proc.Result()->ErrorMessage = cmStrCat(
-          "Process was terminated by signal ", proc.Result()->TermSignal);
+          "Process was terminated by signal "_s, proc.Result()->TermSignal);
       } else if (exitStatus != 0) {
         proc.Result()->ErrorMessage = cmStrCat(
-          "Process failed with return value ", proc.Result()->ExitStatus);
+          "Process failed with return value "_s, proc.Result()->ExitStatus);
       }
     }
 
@@ -342,7 +343,7 @@ void cmUVReadOnlyProcess::UVPipeOutEnd(ssize_t error)
   // Process pipe error
   if ((error != 0) && !this->Result()->error()) {
     this->Result()->ErrorMessage = cmStrCat(
-      "Reading from stdout pipe failed with libuv error code ", error);
+      "Reading from stdout pipe failed with libuv error code "_s, error);
   }
   // Try finish
   this->UVTryFinish();
@@ -360,7 +361,7 @@ void cmUVReadOnlyProcess::UVPipeErrEnd(ssize_t error)
   // Process pipe error
   if ((error != 0) && !this->Result()->error()) {
     this->Result()->ErrorMessage = cmStrCat(
-      "Reading from stderr pipe failed with libuv error code ", error);
+      "Reading from stderr pipe failed with libuv error code "_s, error);
   }
   // Try finish
   this->UVTryFinish();
@@ -443,7 +444,7 @@ bool cmWorkerPoolWorker::RunProcess(cmWorkerPool::ProcessResultT& result,
   // Create process instance
   {
     std::lock_guard<std::mutex> lock(this->Proc_.Mutex);
-    this->Proc_.ROP = cm::make_unique<cmUVReadOnlyProcess>();
+    this->Proc_.ROP = std::make_unique<cmUVReadOnlyProcess>();
     this->Proc_.ROP->setup(&result, mergedOutput, std::move(command),
                            workingDirectory);
   }
@@ -567,7 +568,7 @@ cmWorkerPoolInternal::cmWorkerPoolInternal(cmWorkerPool* pool)
 {
   // Initialize libuv loop
   uv_disable_stdio_inheritance();
-  this->UVLoop = cm::make_unique<uv_loop_t>();
+  this->UVLoop = std::make_unique<uv_loop_t>();
   uv_loop_init(this->UVLoop.get());
 }
 
@@ -634,7 +635,7 @@ void cmWorkerPoolInternal::UVSlotBegin(uv_async_t* handle)
     gint.Workers.reserve(num);
     for (unsigned int ii = 0; ii != num; ++ii) {
       gint.Workers.emplace_back(
-        cm::make_unique<cmWorkerPoolWorker>(*gint.UVLoop));
+        std::make_unique<cmWorkerPoolWorker>(*gint.UVLoop));
     }
     // Start worker threads
     for (unsigned int ii = 0; ii != num; ++ii) {
@@ -748,7 +749,7 @@ bool cmWorkerPool::JobT::RunProcess(ProcessResultT& result,
 }
 
 cmWorkerPool::cmWorkerPool()
-  : Int_(cm::make_unique<cmWorkerPoolInternal>(this))
+  : Int_(std::make_unique<cmWorkerPoolInternal>(this))
 {
 }
 

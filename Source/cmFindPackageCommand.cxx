@@ -8,11 +8,11 @@
 #include <deque>
 #include <functional>
 #include <iterator>
+#include <memory>
 #include <sstream>
 #include <unordered_set>
 #include <utility>
 
-#include <cm/memory>
 #include <cm/optional>
 #include <cmext/algorithm>
 #include <cmext/string_view>
@@ -89,7 +89,7 @@ std::size_t collectPathsForDebug(std::string& buffer,
     return 0;
   }
   for (auto i = startIndex; i < paths.size(); i++) {
-    buffer = cmStrCat(std::move(buffer), "  ", paths[i].Path, '\n');
+    buffer = cmStrCat(std::move(buffer), "  "_s, paths[i].Path, '\n');
   }
   return paths.size();
 }
@@ -195,7 +195,7 @@ public:
       if (isDirentryToIgnore(fname)) {
         continue;
       }
-      if (cmsysString_strcasecmp(fname.c_str(), this->DirName.data()) == 0) {
+      if (cmsysString_strcasecmp(fname.c_str(), this->DirName.c_str()) == 0) {
         auto candidate = cmStrCat(parent, fname, '/');
         if (cmSystemTools::FileIsDirectory(candidate)) {
           return candidate;
@@ -209,7 +209,7 @@ public:
 
 private:
   cmsys::Directory DirectoryLister;
-  cm::string_view const DirName;
+  std::string const DirName;
   unsigned long CurrentIdx = 0ul;
   bool Loaded = false;
 };
@@ -407,12 +407,11 @@ bool TryGeneratedPaths(CallbackFn&& filesCollector,
                        std::string const& startPath, Generator&& gen,
                        Rest&&... tail)
 {
-  ResetGenerator(std::forward<Generator&&>(gen));
+  ResetGenerator(gen);
   for (auto path = gen.GetNextCandidate(startPath); !path.empty();
        path = gen.GetNextCandidate(startPath)) {
-    ResetGenerator(std::forward<Rest&&>(tail)...);
-    if (TryGeneratedPaths(std::forward<CallbackFn&&>(filesCollector), type,
-                          path, std::forward<Rest&&>(tail)...)) {
+    ResetGenerator(tail...);
+    if (TryGeneratedPaths(filesCollector, type, path, tail...)) {
       return true;
     }
   }
@@ -448,6 +447,17 @@ unsigned int parseVersion(std::string const& version, unsigned int& major,
   return static_cast<unsigned int>(std::sscanf(
     version.c_str(), "%u.%u.%u.%u", &major, &minor, &patch, &tweak));
 }
+
+// Diagnostic details for CPS locations which are only conforming on specific
+// platforms.
+#ifndef _WIN32
+cm::string_view const kCpsWindowsOnlyLocation =
+  "its directory is only CPS-conforming on Windows platforms"_s;
+#endif
+#ifndef __APPLE__
+cm::string_view const kCpsAppleOnlyLocation =
+  "its directory is only CPS-conforming on Apple platforms"_s;
+#endif
 
 } // anonymous namespace
 
@@ -581,6 +591,9 @@ void cmFindPackageCommand::AppendSearchPathGroups()
 
 void cmFindPackageCommand::InheritOptions(cmFindPackageCommand* other)
 {
+  this->ProviderCommand = other->ProviderCommand;
+  this->BypassProvider = other->BypassProvider;
+
   this->RequiredCMakeVersion = other->RequiredCMakeVersion;
   this->LibraryArchitecture = other->LibraryArchitecture;
   this->UseLib32Paths = other->UseLib32Paths;
@@ -594,6 +607,7 @@ void cmFindPackageCommand::InheritOptions(cmFindPackageCommand* other)
 
   this->GlobalScope = other->GlobalScope;
   this->RegistryView = other->RegistryView;
+  this->RegistryViewDefined = other->RegistryViewDefined;
   this->NoDefaultPath = other->NoDefaultPath;
   this->NoPackageRootPath = other->NoPackageRootPath;
   this->NoCMakePath = other->NoCMakePath;
@@ -612,6 +626,99 @@ void cmFindPackageCommand::InheritOptions(cmFindPackageCommand* other)
   this->SearchPathSuffixes = other->SearchPathSuffixes;
 
   this->Quiet = other->Quiet;
+}
+
+std::vector<std::string> cmFindPackageCommand::BuildProviderArgs() const
+{
+  if (this->BypassProvider || !this->ProviderCommand) {
+    // Don't bother unless we have an allowed dependency provider.
+    return {};
+  }
+
+  std::vector<std::string> args = { this->Name };
+  auto argFlag = [&](cm::static_string_view arg, bool cond) {
+    if (cond) {
+      args.emplace_back(arg);
+    }
+  };
+  auto argList = [&](cm::static_string_view arg, auto const& list) {
+    if (!list.empty()) {
+      args.emplace_back(arg);
+      cm::append(args, list);
+    }
+  };
+
+  // Add common and positional arguments.
+  if (!this->VersionComplete.empty()) {
+    args.emplace_back(this->VersionComplete);
+    if (this->VersionExact && this->VersionRange.empty()) {
+      args.emplace_back("EXACT"_s);
+    }
+  }
+  argFlag("REQUIRED"_s, this->Required == RequiredStatus::RequiredExplicit);
+  argFlag("OPTIONAL"_s, this->Required == RequiredStatus::OptionalExplicit);
+  argFlag("GLOBAL"_s, this->GlobalScope);
+  argFlag("QUIET"_s, this->Quiet);
+
+  argFlag("NO_POLICY_SCOPE"_s, !this->PolicyScope);
+  argFlag("UNWIND_INCLUDE"_s, this->ScopeUnwind);
+
+  if (this->RegistryViewDefined) {
+    args.emplace_back("REGISTRY_VIEW");
+    args.emplace_back(cmWindowsRegistry::FromView(this->RegistryView));
+  }
+
+  if (this->UseFindModules) {
+    argFlag("MODULE"_s, !this->UseConfigFiles);
+  } else if (this->UseConfigFiles) {
+    args.emplace_back("NO_MODULE"_s);
+    argList("NAMES"_s, this->Names);
+    if (!this->Configs.empty()) {
+      // This function is intended to be called before FindPackage, meaning,
+      // before the logic to add the default config names has executed. Thus,
+      // if the list of configs is non-empty, we assume it contains only
+      // user-specified configs which are necessarily CMake (not CPS) names.
+      args.emplace_back("CONFIGS"_s);
+      for (ConfigName const& c : this->Configs) {
+        assert(c.Type == PackageDescriptionType::CMake);
+        args.emplace_back(c.Name);
+      }
+    }
+
+    argList("HINTS"_s, this->UserHintsArgs);
+    argList("PATHS"_s, this->UserGuessArgs);
+    argList("PATH_SUFFIXES"_s, this->SearchPathSuffixes);
+
+    argFlag("NO_CMAKE_PACKAGE_REGISTRY"_s, this->NoUserRegistry);
+    argFlag("NO_CMAKE_SYSTEM_PACKAGE_REGISTRY"_s, this->NoSystemRegistry);
+
+    argFlag("NO_DEFAULT_PATH"_s, this->NoDefaultPath);
+    argFlag("NO_PACKAGE_ROOT_PATH"_s, this->NoPackageRootPath);
+    argFlag("NO_CMAKE_PATH"_s, this->NoCMakePath);
+    argFlag("NO_CMAKE_ENVIRONMENT_PATH"_s, this->NoCMakeEnvironmentPath);
+    argFlag("NO_SYSTEM_ENVIRONMENT_PATH"_s, this->NoSystemEnvironmentPath);
+    argFlag("NO_CMAKE_SYSTEM_PATH"_s, this->NoCMakeSystemPath);
+    argFlag("NO_CMAKE_INSTALL_PREFIX"_s, this->NoCMakeInstallPath);
+
+    switch (this->FindRootPathMode) {
+      case RootPathModeNever:
+        args.emplace_back("NO_CMAKE_FIND_ROOT_PATH"_s);
+        break;
+      case RootPathModeOnly:
+        args.emplace_back("ONLY_CMAKE_FIND_ROOT_PATH"_s);
+        break;
+      case RootPathModeBoth:
+        args.emplace_back("CMAKE_FIND_ROOT_PATH_BOTH"_s);
+        break;
+    }
+  }
+
+  // Build component list. Because this function is intended to be called by
+  // FindPackageDependencies, it assumes that a) the component list is the set
+  // of required targets, and that b) there are no optional components.
+  argList("COMPONENTS"_s, this->RequiredTargets);
+
+  return args;
 }
 
 bool cmFindPackageCommand::IsFound() const
@@ -736,7 +843,7 @@ bool cmFindPackageCommand::InitialPass(std::vector<std::string> const& args)
   cmMakefile::DebugFindPkgRAII debugFindPkgRAII(this->Makefile, this->Name);
   this->FullDebugMode = this->ComputeIfDebugModeWanted();
   if (this->FullDebugMode || !this->ComputeIfImplicitDebugModeSuppressed()) {
-    this->DebugState = cm::make_unique<cmFindPackageDebugState>(this);
+    this->DebugState = std::make_unique<cmFindPackageDebugState>(this);
   }
 
   // Parse the arguments.
@@ -844,7 +951,7 @@ bool cmFindPackageCommand::InitialPass(std::vector<std::string> const& args)
         this->RegistryViewDefined = true;
       } else {
         this->SetError(
-          cmStrCat("given invalid value for REGISTRY_VIEW: ", args[i]));
+          cmStrCat("given invalid value for REGISTRY_VIEW: "_s, args[i]));
         return false;
       }
     } else if (args[i] == "UNWIND_INCLUDE") {
@@ -884,9 +991,9 @@ bool cmFindPackageCommand::InitialPass(std::vector<std::string> const& args)
       if (args[i].find_first_of(":/\\") != std::string::npos ||
           !cmHasSuffix(args[i], ".cmake"_s)) {
         this->SetError(cmStrCat(
-          "given CONFIGS option followed by invalid file name \"", args[i],
+          "given CONFIGS option followed by invalid file name \""_s, args[i],
           "\".  The names given must be file names without "
-          "a path and with a \".cmake\" extension."));
+          "a path and with a \".cmake\" extension."_s));
         return false;
       }
       this->Configs.emplace_back(args[i], pdt::CMake);
@@ -895,7 +1002,7 @@ bool cmFindPackageCommand::InitialPass(std::vector<std::string> const& args)
       this->VersionComplete = args[i];
     } else {
       this->SetError(
-        cmStrCat("called with invalid argument \"", args[i], '"'));
+        cmStrCat("called with invalid argument \""_s, args[i], '"'));
       return false;
     }
   }
@@ -919,7 +1026,7 @@ bool cmFindPackageCommand::InitialPass(std::vector<std::string> const& args)
   if (!doubledComponents.empty()) {
     this->SetError(
       cmStrCat("called with components that are both required and "
-               "optional:\n",
+               "optional:\n"_s,
                cmWrap("  ", doubledComponents, "", "\n"), '\n'));
     return false;
   }
@@ -935,13 +1042,13 @@ bool cmFindPackageCommand::InitialPass(std::vector<std::string> const& args)
   if (!this->UseFindModules && !this->UseConfigFiles) {
     std::string e = "given options exclusive to Module mode:\n";
     for (auto si : moduleArgs) {
-      e = cmStrCat(std::move(e), "  ", args[si], '\n');
+      e = cmStrCat(std::move(e), "  "_s, args[si], '\n');
     }
-    e = cmStrCat(std::move(e), "and options exclusive to Config mode:\n");
+    e = cmStrCat(std::move(e), "and options exclusive to Config mode:\n"_s);
     for (auto si : configArgs) {
-      e = cmStrCat(std::move(e), "  ", args[si], '\n');
+      e = cmStrCat(std::move(e), "  "_s, args[si], '\n');
     }
-    e = cmStrCat(std::move(e), "The options are incompatible.");
+    e = cmStrCat(std::move(e), "The options are incompatible."_s);
     this->SetError(e);
     return false;
   }
@@ -950,7 +1057,7 @@ bool cmFindPackageCommand::InitialPass(std::vector<std::string> const& args)
   if (this->UseConfigFiles || this->UseCpsFiles) {
     canBeIrrelevant = false;
     if (cmValue v = this->Makefile->GetState()->GetCacheEntryValue(
-          cmStrCat(this->Name, "_DIR"))) {
+          cmStrCat(this->Name, "_DIR"_s))) {
       if (!v.IsNOTFOUND()) {
         this->InitialState = FindState::Found;
       } else {
@@ -966,7 +1073,7 @@ bool cmFindPackageCommand::InitialPass(std::vector<std::string> const& args)
     // has been searched for or not. However, if we have a `_FOUND` variable,
     // use that as an indication of a previous search.
     if (cmValue v =
-          this->Makefile->GetDefinition(cmStrCat(this->Name, "_FOUND"))) {
+          this->Makefile->GetDefinition(cmStrCat(this->Name, "_FOUND"_s))) {
       if (v.IsOn()) {
         this->InitialState = FindState::Found;
       } else {
@@ -992,16 +1099,18 @@ bool cmFindPackageCommand::InitialPass(std::vector<std::string> const& args)
   if (this->VersionComplete.empty() || this->Components.empty()) {
     // Check whether we are recursing inside "Find<name>.cmake" within
     // another find_package(<name>) call.
-    std::string const mod = cmStrCat(this->Name, "_FIND_MODULE");
+    std::string const mod = cmStrCat(this->Name, "_FIND_MODULE"_s);
     if (this->Makefile->IsOn(mod)) {
       if (this->VersionComplete.empty()) {
         // Get version information from the outer call if necessary.
         // Requested version string.
-        std::string const ver = cmStrCat(this->Name, "_FIND_VERSION_COMPLETE");
+        std::string const ver =
+          cmStrCat(this->Name, "_FIND_VERSION_COMPLETE"_s);
         this->VersionComplete = this->Makefile->GetSafeDefinition(ver);
 
         // Whether an exact version is required.
-        std::string const exact = cmStrCat(this->Name, "_FIND_VERSION_EXACT");
+        std::string const exact =
+          cmStrCat(this->Name, "_FIND_VERSION_EXACT"_s);
         this->VersionExact = this->Makefile->IsOn(exact);
       }
       if (this->Components.empty()) {
@@ -1066,10 +1175,14 @@ bool cmFindPackageCommand::InitialPass(std::vector<std::string> const& args)
       this->VersionMaxPatch, this->VersionMaxTweak);
   }
 
+  this->ProviderCommand =
+    this->Makefile->GetState()->GetDependencyProviderCommand(
+      cmDependencyProvider::Method::FindPackage);
+
   bool result = this->FindPackage(
     this->BypassProvider ? std::vector<std::string>{} : args);
 
-  std::string const foundVar = cmStrCat(this->Name, "_FOUND");
+  std::string const foundVar = cmStrCat(this->Name, "_FOUND"_s);
   bool const isFound = this->Makefile->IsOn(foundVar) ||
     this->Makefile->IsOn(cmSystemTools::UpperCase(foundVar));
 
@@ -1084,32 +1197,32 @@ bool cmFindPackageCommand::FindPackage(
   std::vector<std::string> const& argsForProvider)
 {
   std::string const makePackageRequiredVar =
-    cmStrCat("CMAKE_REQUIRE_FIND_PACKAGE_", this->Name);
+    cmStrCat("CMAKE_REQUIRE_FIND_PACKAGE_"_s, this->Name);
   bool const makePackageRequiredSet =
     this->Makefile->IsOn(makePackageRequiredVar);
   if (makePackageRequiredSet) {
     if (this->IsRequired()) {
       this->Makefile->IssueMessage(
         MessageType::WARNING,
-        cmStrCat("for module ", this->Name,
-                 " already called with REQUIRED, thus ",
-                 makePackageRequiredVar, " has no effect."));
+        cmStrCat("for module "_s, this->Name,
+                 " already called with REQUIRED, thus "_s,
+                 makePackageRequiredVar, " has no effect."_s));
     } else {
       this->Required = RequiredStatus::RequiredFromPackageVar;
     }
   }
 
   std::string const disableFindPackageVar =
-    cmStrCat("CMAKE_DISABLE_FIND_PACKAGE_", this->Name);
+    cmStrCat("CMAKE_DISABLE_FIND_PACKAGE_"_s, this->Name);
   if (this->Makefile->IsOn(disableFindPackageVar)) {
     if (this->IsRequired()) {
       this->SetError(
-        cmStrCat("for module ", this->Name,
+        cmStrCat("for module "_s, this->Name,
                  (makePackageRequiredSet
                     ? " was made REQUIRED with " + makePackageRequiredVar
                     : " called with REQUIRED, "),
-                 " but ", disableFindPackageVar,
-                 " is enabled. A REQUIRED package cannot be disabled."));
+                 " but "_s, disableFindPackageVar,
+                 " is enabled. A REQUIRED package cannot be disabled."_s));
       return false;
     }
     return true;
@@ -1154,18 +1267,16 @@ bool cmFindPackageCommand::FindPackage(
   // We do this before modifying the package root path stack because a
   // provider might use methods that ignore that.
   cmState* const state = this->Makefile->GetState();
-  cmState::Command const providerCommand = state->GetDependencyProviderCommand(
-    cmDependencyProvider::Method::FindPackage);
   if (argsForProvider.empty()) {
-    if (this->DebugModeEnabled() && providerCommand) {
+    if (this->DebugModeEnabled() && this->ProviderCommand) {
       this->DebugMessage(
         "BYPASS_PROVIDER given, skipping dependency provider");
     }
-  } else if (providerCommand) {
+  } else if (this->ProviderCommand) {
     if (this->DebugModeEnabled()) {
-      this->DebugMessage(cmStrCat("Trying dependency provider command: ",
+      this->DebugMessage(cmStrCat("Trying dependency provider command: "_s,
                                   state->GetDependencyProvider()->GetCommand(),
-                                  "()"));
+                                  "()"_s));
     }
     std::vector<cmListFileArgument> listFileArgs(argsForProvider.size() + 1);
     listFileArgs[0] =
@@ -1175,7 +1286,7 @@ bool cmFindPackageCommand::FindPackage(
                      return cmListFileArgument(arg,
                                                cmListFileArgument::Bracket, 0);
                    });
-    if (!providerCommand(listFileArgs, this->Status)) {
+    if (!this->ProviderCommand(listFileArgs, this->Status)) {
       return false;
     }
     std::string providerName;
@@ -1184,8 +1295,8 @@ bool cmFindPackageCommand::FindPackage(
     } else {
       providerName = "<no provider?>";
     }
-    auto searchPath = cmStrCat("dependency_provider::", providerName);
-    if (this->Makefile->IsOn(cmStrCat(this->Name, "_FOUND"))) {
+    auto searchPath = cmStrCat("dependency_provider::"_s, providerName);
+    if (this->Makefile->IsOn(cmStrCat(this->Name, "_FOUND"_s))) {
       if (this->DebugModeEnabled()) {
         this->DebugMessage("Package was found by the dependency provider");
       }
@@ -1210,8 +1321,8 @@ bool cmFindPackageCommand::FindPackage(
     std::size_t const findPackageDepth =
       this->Makefile->FindPackageRootPathStack.size() + 1;
     if (findPackageDepth > findPackageDepthMax) {
-      this->SetError(cmStrCat("maximum nesting depth of ", findPackageDepthMax,
-                              " exceeded."));
+      this->SetError(cmStrCat("maximum nesting depth of "_s,
+                              findPackageDepthMax, " exceeded."_s));
       return false;
     }
   }
@@ -1240,7 +1351,7 @@ bool cmFindPackageCommand::FindPackage(
   for (auto const& overrideName : overrideNames) {
     auto const nameLower = cmSystemTools::LowerCase(overrideName);
     auto const delegatePropName =
-      cmStrCat("_FetchContent_", nameLower, "_override_find_package");
+      cmStrCat("_FetchContent_"_s, nameLower, "_override_find_package"_s);
     cmValue const delegateToFetchContentProp =
       this->Makefile->GetState()->GetGlobalProperty(delegatePropName);
     if (delegateToFetchContentProp.IsOn()) {
@@ -1260,9 +1371,9 @@ bool cmFindPackageCommand::FindPackage(
     }
 
     if (cmSystemTools::FileExists(
-          cmStrCat(redirectsDir, '/', nameLower, "-config.cmake")) ||
+          cmStrCat(redirectsDir, '/', nameLower, "-config.cmake"_s)) ||
         cmSystemTools::FileExists(
-          cmStrCat(redirectsDir, '/', overrideName, "Config.cmake"))) {
+          cmStrCat(redirectsDir, '/', overrideName, "Config.cmake"_s))) {
       // Force the use of this redirected config package file, regardless of
       // the type of find_package() call. Files in the redirectsDir must always
       // take priority over everything else.
@@ -1271,7 +1382,7 @@ bool cmFindPackageCommand::FindPackage(
       this->UseFindModules = false;
       this->Names.clear();
       this->Names.emplace_back(overrideName); // Force finding this one
-      this->Variable = cmStrCat(this->Name, "_DIR");
+      this->Variable = cmStrCat(this->Name, "_DIR"_s);
       this->PackageInfo->Directory = redirectsDir;
       this->PackageInfo->Version = this->VersionFound;
       this->SetConfigDirCacheVariable(redirectsDir);
@@ -1280,25 +1391,23 @@ bool cmFindPackageCommand::FindPackage(
   }
 
   // See if there is a Find<PackageName>.cmake module.
-  bool loadedPackage = false;
+  bool result = false;
   if (forceConfigMode) {
-    loadedPackage = this->FindPackageUsingConfigMode();
+    result = this->FindPackageUsingConfigMode(Fallback::None);
   } else if (this->Makefile->IsOn("CMAKE_FIND_PACKAGE_PREFER_CONFIG")) {
-    if (this->UseConfigFiles && this->FindPackageUsingConfigMode()) {
-      loadedPackage = true;
+    if (this->UseConfigFiles) {
+      result = this->FindPackageUsingConfigMode(Fallback::Module);
     } else {
-      if (this->FindPackageUsingModuleMode()) {
-        loadedPackage = true;
-      } else {
-        // The package was not loaded. Report errors.
-        if (this->HandlePackageMode(HandlePackageModeType::Module)) {
-          loadedPackage = true;
-        }
+      assert(this->UseFindModules);
+      if (!this->FindPackageUsingModuleMode()) {
+        this->SetFoundVariables(false);
+        this->ReportMissingFindModule();
       }
+      result = true;
     }
   } else {
     if (this->UseFindModules && this->FindPackageUsingModuleMode()) {
-      loadedPackage = true;
+      result = true;
     } else {
       // Handle CMAKE_FIND_PACKAGE_WARN_NO_MODULE (warn when CONFIG mode is
       // implicitly assumed)
@@ -1339,28 +1448,27 @@ bool cmFindPackageCommand::FindPackage(
         this->Makefile->IssueDiagnostic(cmDiagnostics::CMD_AUTHOR, aw.str());
       }
 
-      if (this->FindPackageUsingConfigMode()) {
-        loadedPackage = true;
+      if (this->UseConfigFiles) {
+        result = this->FindPackageUsingConfigMode(Fallback::None);
+      } else {
+        assert(this->UseFindModules);
+        this->SetFoundVariables(false);
+        this->ReportMissingFindModule();
+        // If we are not using config files, and did not find a Module, the
+        // command is still considered to have completed successfully. (If the
+        // package was required, an error has already been set.)
+        result = true;
       }
     }
   }
 
   this->AppendSuccessInformation();
-  return loadedPackage;
+  return result;
 }
 
-bool cmFindPackageCommand::FindPackageUsingModuleMode()
+void cmFindPackageCommand::InitializeConfigSearch()
 {
-  bool foundModule = false;
-  if (!this->FindModule(foundModule)) {
-    return false;
-  }
-  return foundModule;
-}
-
-bool cmFindPackageCommand::FindPackageUsingConfigMode()
-{
-  this->Variable = cmStrCat(this->Name, "_DIR");
+  this->Variable = cmStrCat(this->Name, "_DIR"_s);
 
   // Add the default name.
   if (this->Names.empty()) {
@@ -1372,19 +1480,19 @@ bool cmFindPackageCommand::FindPackageUsingConfigMode()
     for (std::string const& n : this->Names) {
       std::string config;
       if (this->UseCpsFiles) {
-        config = cmStrCat(n, ".cps");
+        config = cmStrCat(n, ".cps"_s);
         this->Configs.emplace_back(std::move(config), pdt::Cps);
 
-        config = cmStrCat(cmSystemTools::LowerCase(n), ".cps");
+        config = cmStrCat(cmSystemTools::LowerCase(n), ".cps"_s);
         if (config != this->Configs.back().Name) {
           this->Configs.emplace_back(std::move(config), pdt::Cps);
         }
       }
 
-      config = cmStrCat(n, "Config.cmake");
+      config = cmStrCat(n, "Config.cmake"_s);
       this->Configs.emplace_back(std::move(config), pdt::CMake);
 
-      config = cmStrCat(cmSystemTools::LowerCase(n), "-config.cmake");
+      config = cmStrCat(cmSystemTools::LowerCase(n), "-config.cmake"_s);
       this->Configs.emplace_back(std::move(config), pdt::CMake);
     }
   }
@@ -1407,9 +1515,6 @@ bool cmFindPackageCommand::FindPackageUsingConfigMode()
   this->IgnoredPrefixPaths.clear();
   this->IgnoredPrefixPaths.insert(ignoredPrefixes.begin(),
                                   ignoredPrefixes.end());
-
-  // Find and load the package.
-  return this->HandlePackageMode(HandlePackageModeType::Config);
 }
 
 void cmFindPackageCommand::SetVersionVariables(
@@ -1456,19 +1561,19 @@ void cmFindPackageCommand::SetModuleVariables()
   if (this->Quiet) {
     // Tell the module that is about to be read that it should find
     // quietly.
-    std::string quietly = cmStrCat(this->Name, "_FIND_QUIETLY");
+    std::string quietly = cmStrCat(this->Name, "_FIND_QUIETLY"_s);
     this->AddFindDefinition(quietly, "1"_s);
   }
 
   if (this->IsRequired()) {
     // Tell the module that is about to be read that it should report
     // a fatal error if the package is not found.
-    std::string req = cmStrCat(this->Name, "_FIND_REQUIRED");
+    std::string req = cmStrCat(this->Name, "_FIND_REQUIRED"_s);
     this->AddFindDefinition(req, "1"_s);
   }
 
   if (!this->VersionComplete.empty()) {
-    std::string req = cmStrCat(this->Name, "_FIND_VERSION_COMPLETE");
+    std::string req = cmStrCat(this->Name, "_FIND_VERSION_COMPLETE"_s);
     this->AddFindDefinition(req, this->VersionComplete);
   }
 
@@ -1487,7 +1592,7 @@ void cmFindPackageCommand::SetModuleVariables()
                               this->VersionTweak);
 
     // Tell the module whether an exact version has been requested.
-    auto exact = cmStrCat(this->Name, "_FIND_VERSION_EXACT");
+    auto exact = cmStrCat(this->Name, "_FIND_VERSION_EXACT"_s);
     this->AddFindDefinition(exact, this->VersionExact ? "1"_s : "0"_s);
   }
   if (!this->VersionRange.empty()) {
@@ -1503,16 +1608,16 @@ void cmFindPackageCommand::SetModuleVariables()
                               this->VersionMaxMinor, this->VersionMaxPatch,
                               this->VersionMaxTweak);
 
-    auto id = cmStrCat(this->Name, "_FIND_VERSION_RANGE");
+    auto id = cmStrCat(this->Name, "_FIND_VERSION_RANGE"_s);
     this->AddFindDefinition(id, this->VersionRange);
-    id = cmStrCat(this->Name, "_FIND_VERSION_RANGE_MIN");
+    id = cmStrCat(this->Name, "_FIND_VERSION_RANGE_MIN"_s);
     this->AddFindDefinition(id, this->VersionRangeMin);
-    id = cmStrCat(this->Name, "_FIND_VERSION_RANGE_MAX");
+    id = cmStrCat(this->Name, "_FIND_VERSION_RANGE_MAX"_s);
     this->AddFindDefinition(id, this->VersionRangeMax);
   }
 
   if (this->RegistryViewDefined) {
-    this->AddFindDefinition(cmStrCat(this->Name, "_FIND_REGISTRY_VIEW"),
+    this->AddFindDefinition(cmStrCat(this->Name, "_FIND_REGISTRY_VIEW"_s),
                             cmWindowsRegistry::FromView(this->RegistryView));
   }
 }
@@ -1541,91 +1646,139 @@ void cmFindPackageCommand::RestoreFindDefinitions()
   }
 }
 
-bool cmFindPackageCommand::FindModule(bool& found)
+void cmFindPackageCommand::ReportMissingFindModule() const
 {
-  std::string moduleFileName = cmStrCat("Find", this->Name, ".cmake");
+  // The package was not loaded. Warn if the package was required, or if
+  // we are not quiet and the package was not explicitly optional.
+  bool const required = this->IsRequired();
+  bool const explicitlyOptional =
+    (this->Required == RequiredStatus::OptionalExplicit);
+  if (required || !(this->Quiet || explicitlyOptional)) {
+    std::ostringstream e;
+    e << "No \"Find" << this->Name << ".cmake\" found in CMAKE_MODULE_PATH.";
+    if (this->Required == RequiredStatus::RequiredFromFindVar) {
+      e << "\nThis package is considered required because the "
+           "CMAKE_FIND_REQUIRED variable has been enabled.\n";
+    } else if (this->Required == RequiredStatus::RequiredFromPackageVar) {
+      e << "\nThis package is considered required because the "
+        << cmStrCat("CMAKE_REQUIRE_FIND_PACKAGE_"_s, this->Name)
+        << " variable has been enabled.\n";
+    }
+
+    this->Makefile->IssueMessage(
+      required ? MessageType::FATAL_ERROR : MessageType::WARNING, e.str());
+    if (required) {
+      cmSystemTools::SetFatalErrorOccurred();
+    }
+
+    this->Makefile->IssueDiagnostic(
+      cmDiagnostics::CMD_AUTHOR,
+      cmStrCat(
+        "Find"_s, this->Name,
+        ".cmake must either be part of this project itself, in this case "
+        "adjust CMAKE_MODULE_PATH so that it points to the correct location "
+        "inside its source tree.\n"
+        "Or it must be installed by a package which has already been found "
+        "via find_package().  In this case make sure that package has indeed "
+        "been found and adjust CMAKE_MODULE_PATH to contain the location "
+        "where that package has installed "
+        "Find"_s,
+        this->Name,
+        ".cmake.  This must be a location provided by that package.  This "
+        "error in general means that the buildsystem of this project is "
+        "relying on a Find-module without ensuring that it is actually "
+        "available.\n"_s));
+  }
+}
+
+bool cmFindPackageCommand::FindPackageUsingModuleMode()
+{
+  std::string moduleFileName = cmStrCat("Find"_s, this->Name, ".cmake"_s);
 
   bool system = false;
-  std::string debugBuffer = cmStrCat(
-    "find_package considered the following paths for ", moduleFileName, ":\n");
+  std::string debugBuffer =
+    cmStrCat("find_package considered the following paths for "_s,
+             moduleFileName, ":\n"_s);
   std::string mfile = this->Makefile->GetModulesFile(
     moduleFileName, system, this->DebugModeEnabled(), debugBuffer);
   if (this->DebugModeEnabled()) {
     if (mfile.empty()) {
       debugBuffer =
-        cmStrCat(std::move(debugBuffer), "The file was not found.\n");
+        cmStrCat(std::move(debugBuffer), "The file was not found.\n"_s);
     } else {
       debugBuffer = cmStrCat(std::move(debugBuffer),
-                             "The file was found at\n  ", mfile, '\n');
+                             "The file was found at\n  "_s, mfile, '\n');
     }
     this->DebugBuffer = cmStrCat(this->DebugBuffer, debugBuffer);
   }
 
-  if (!mfile.empty()) {
-    if (system) {
-      auto const it = this->DeprecatedFindModules.find(this->Name);
-      if (it != this->DeprecatedFindModules.end()) {
-        cmPolicies::PolicyStatus status =
-          this->Makefile->GetPolicyStatus(it->second);
-        switch (status) {
-          case cmPolicies::WARN: {
-            this->Makefile->IssuePolicyWarning(it->second);
-            CM_FALLTHROUGH;
-          }
-          case cmPolicies::OLD:
-            break;
-          case cmPolicies::NEW:
-            return true;
-        }
-      }
-    }
-
-    // Load the module we found, and set "<name>_FIND_MODULE" to true
-    // while inside it.
-    found = true;
-    std::string const var = cmStrCat(this->Name, "_FIND_MODULE");
-    this->Makefile->AddDefinition(var, "1");
-    bool result = this->ReadListFile(mfile, cm::PolicyScope::Local);
-    this->Makefile->RemoveDefinition(var);
-
-    std::string const foundVar = cmStrCat(this->Name, "_FOUND");
-    if (this->Makefile->IsDefinitionSet(foundVar) &&
-        !this->Makefile->IsOn(foundVar)) {
-
-      if (this->DebugModeEnabled()) {
-        this->DebugBuffer = cmStrCat(
-          this->DebugBuffer, "The module is considered not found due to ",
-          foundVar, " being FALSE.");
-      }
-
-      this->ConsideredPaths.emplace_back(mfile, FoundPackageMode::Module,
-                                         SearchResult::NotFound);
-      std::string const notFoundMessageVar =
-        cmStrCat(this->Name, "_NOT_FOUND_MESSAGE");
-      if (cmValue notFoundMessage =
-            this->Makefile->GetDefinition(notFoundMessageVar)) {
-
-        this->ConsideredPaths.back().Message = *notFoundMessage;
-      }
-    } else {
-      if (this->DebugState) {
-        this->DebugState->FoundAt(mfile);
-      }
-      this->FileFound = mfile;
-      this->FileFoundMode = FoundPackageMode::Module;
-      std::string const versionVar = cmStrCat(this->Name, "_VERSION");
-      if (cmValue version = this->Makefile->GetDefinition(versionVar)) {
-        this->VersionFound = *version;
-      }
-    }
-    return result;
+  if (mfile.empty()) {
+    return false;
   }
-  return true;
+
+  if (system) {
+    auto const it = this->DeprecatedFindModules.find(this->Name);
+    if (it != this->DeprecatedFindModules.end()) {
+      cmPolicies::PolicyStatus status =
+        this->Makefile->GetPolicyStatus(it->second);
+      switch (status) {
+        case cmPolicies::WARN: {
+          this->Makefile->IssuePolicyWarning(it->second);
+          [[fallthrough]];
+        }
+        case cmPolicies::OLD:
+          break;
+        case cmPolicies::NEW:
+          return false;
+      }
+    }
+  }
+
+  // Load the module we found, and set "<name>_FIND_MODULE" to true
+  // while inside it.
+  std::string const var = cmStrCat(this->Name, "_FIND_MODULE"_s);
+  this->Makefile->AddDefinition(var, "1");
+  bool result = this->ReadListFile(mfile, cm::PolicyScope::Local);
+  this->Makefile->RemoveDefinition(var);
+
+  std::string const foundVar = cmStrCat(this->Name, "_FOUND"_s);
+  if (this->Makefile->IsDefinitionSet(foundVar) &&
+      !this->Makefile->IsOn(foundVar)) {
+
+    if (this->DebugModeEnabled()) {
+      this->DebugBuffer = cmStrCat(
+        this->DebugBuffer, "The module is considered not found due to "_s,
+        foundVar, " being FALSE."_s);
+    }
+
+    this->ConsideredPaths.emplace_back(mfile, FoundPackageMode::Module,
+                                       SearchResult::NotFound);
+    std::string const notFoundMessageVar =
+      cmStrCat(this->Name, "_NOT_FOUND_MESSAGE"_s);
+    if (cmValue notFoundMessage =
+          this->Makefile->GetDefinition(notFoundMessageVar)) {
+
+      this->ConsideredPaths.back().Message = *notFoundMessage;
+    }
+  } else {
+    if (this->DebugState) {
+      this->DebugState->FoundAt(mfile);
+    }
+    this->FileFound = mfile;
+    this->FileFoundMode = FoundPackageMode::Module;
+    std::string const versionVar = cmStrCat(this->Name, "_VERSION"_s);
+    if (cmValue version = this->Makefile->GetDefinition(versionVar)) {
+      this->VersionFound = *version;
+    }
+  }
+  return result;
 }
 
-bool cmFindPackageCommand::HandlePackageMode(
-  HandlePackageModeType const handlePackageModeType)
+bool cmFindPackageCommand::FindPackageUsingConfigMode(Fallback fallbackMode)
 {
+  assert(this->UseConfigFiles);
+
+  this->InitializeConfigSearch();
   this->ConsideredConfigs.clear();
 
   // Try to find the config file.
@@ -1633,51 +1786,53 @@ bool cmFindPackageCommand::HandlePackageMode(
 
   // Try to load the config file if the directory is known
   bool fileFound = false;
-  if (this->UseConfigFiles) {
-    if (!def.IsOff()) {
-      // Get the directory from the variable value.
-      std::string dir = *def;
-      cmSystemTools::ConvertToUnixSlashes(dir);
+  if (!def.IsOff()) {
+    // Get the directory from the variable value.
+    std::string dir = *def;
+    cmSystemTools::ConvertToUnixSlashes(dir);
 
-      // Treat relative paths with respect to the current source dir.
-      if (!cmSystemTools::FileIsFullPath(dir)) {
-        dir = "/" + dir;
-        dir = this->Makefile->GetCurrentSourceDirectory() + dir;
+    // Treat relative paths with respect to the current source dir.
+    if (!cmSystemTools::FileIsFullPath(dir)) {
+      dir = "/" + dir;
+      dir = this->Makefile->GetCurrentSourceDirectory() + dir;
+    }
+    // The file location was cached.  Look for the correct file.
+    std::string file;
+    FoundPackageMode foundMode = FoundPackageMode::None;
+    if (this->FindConfigFile(dir, pdt::Any, file, foundMode)) {
+      if (this->DebugState) {
+        this->DebugState->FoundAt(file);
       }
-      // The file location was cached.  Look for the correct file.
-      std::string file;
-      FoundPackageMode foundMode = FoundPackageMode::None;
-      if (this->FindConfigFile(dir, pdt::Any, file, foundMode)) {
-        if (this->DebugState) {
-          this->DebugState->FoundAt(file);
-        }
-        this->FileFound = std::move(file);
-        this->FileFoundMode = foundMode;
-        fileFound = true;
-      }
-      def = this->Makefile->GetDefinition(this->Variable);
+      this->FileFound = std::move(file);
+      this->FileFoundMode = foundMode;
+      fileFound = true;
     }
-
-    // Search for the config file if it is not already found.
-    if (def.IsOff() || !fileFound) {
-      fileFound = this->FindConfig();
-    }
-
-    // Sanity check.
-    if (fileFound && this->FileFound.empty()) {
-      this->Makefile->IssueMessage(
-        MessageType::INTERNAL_ERROR,
-        "fileFound is true but FileFound is empty!");
-      fileFound = false;
-    }
+    def = this->Makefile->GetDefinition(this->Variable);
   }
 
-  std::string const foundVar = cmStrCat(this->Name, "_FOUND");
+  // Search for the config file if it is not already found.
+  if (def.IsOff() || !fileFound) {
+    fileFound = this->FindConfig();
+  }
+
+  // Sanity check.
+  if (fileFound && this->FileFound.empty()) {
+    this->Makefile->IssueMessage(MessageType::INTERNAL_ERROR,
+                                 "fileFound is true but FileFound is empty!");
+    fileFound = false;
+  }
+
+  std::string const foundVar = cmStrCat(this->Name, "_FOUND"_s);
   std::string const notFoundMessageVar =
-    cmStrCat(this->Name, "_NOT_FOUND_MESSAGE");
+    cmStrCat(this->Name, "_NOT_FOUND_MESSAGE"_s);
   std::string notFoundMessage;
 
   // If the directory for the config file was found, try to read the file.
+  //
+  // NOTE: The result of this function is whether the find_package command
+  // succeeds, not whether we actually find a package. Accordingly, it should
+  // only be false if a fatal error is encountered while processing a package
+  // configuration file.
   bool result = true;
   bool found = false;
   bool configFileSetFOUNDFalse = false;
@@ -1699,6 +1854,13 @@ bool cmFindPackageCommand::HandlePackageMode(
     this->StoreVersionFound();
 
     // Parse the configuration file.
+    //
+    // NOTE: At this point, we are committed to using this package, so any
+    // serious problems should be treated as hard errors. The only thing that
+    // is allowed to go "wrong" at this point without causing the command to
+    // fail outright is if the package configuration file parses successfully
+    // but explicitly sets its FOUND state to false. (However, in that case,
+    // we should still refrain from further searching.)
     if (this->CpsReader) {
       // The package has been found.
       found = true;
@@ -1710,7 +1872,9 @@ bool cmFindPackageCommand::HandlePackageMode(
       // Check whether the Config file has set Foo_FOUND to FALSE:
       if (this->Makefile->IsDefinitionSet(foundVar) &&
           !this->Makefile->IsOn(foundVar)) {
-        // we get here if the Config file has set Foo_FOUND actively to FALSE
+        // We get here if the Config script has set Foo_FOUND actively to
+        // FALSE. If that happens, we should not (potentially) look for a find
+        // module also.
         found = false;
         configFileSetFOUNDFalse = true;
         notFoundMessage =
@@ -1732,29 +1896,47 @@ bool cmFindPackageCommand::HandlePackageMode(
       result = false;
     }
 
-    if (this->UseConfigFiles && found) {
+    if (found) {
       this->PackageInfo->Directory =
         cmSystemTools::GetFilenamePath(this->FileFound);
       this->PackageInfo->Version = this->VersionFound;
     }
   }
 
-  if (this->UseFindModules && !found &&
-      handlePackageModeType == HandlePackageModeType::Config &&
-      this->Makefile->IsOn("CMAKE_FIND_PACKAGE_PREFER_CONFIG")) {
-    // Config mode failed. Allow Module case.
-    result = false;
+  if (result && !found && !configFileSetFOUNDFalse && this->UseFindModules &&
+      fallbackMode == Fallback::Module) {
+    // Config mode failed.
+    this->SetFoundVariables(false);
+
+    // Try Module case.
+    if (this->FindPackageUsingModuleMode()) {
+      return true;
+    }
+  } else {
+    this->SetFoundVariables(found);
   }
 
-  // package not found
+  // The package was not found. Issue any necessary messages.
+  //
+  // NOTE: If result is false, something has gone seriously wrong and an error
+  // has already been reported, so we should not issue additional messages.
   if (result && !found) {
-    // warn if package required or
-    // (neither quiet nor in config mode and not explicitly optional)
-    if (this->IsRequired() ||
-        (!(this->Quiet ||
-           (this->UseConfigFiles && !this->UseFindModules &&
-            this->ConsideredConfigs.empty())) &&
-         this->Required != RequiredStatus::OptionalExplicit)) {
+    // Warn if the package was required, or if we are not quiet and the package
+    // was not explicitly optional. In the latter case, we also filter on
+    // whether there is a reportable error. Reportable errors are:
+    // - We were allowed to use Modules but didn't find the package.
+    // - We tried one or more package configuration files, and either
+    //   encountered errors or they were rejected.
+    //
+    // A separate branch handles the case when no package configuration file
+    // was found when it is not required, but we are not quiet and the package
+    // was not explicitly optional.
+    bool const required = this->IsRequired();
+    bool const quiet =
+      (this->Quiet || (this->Required == RequiredStatus::OptionalExplicit));
+    bool const problem = (this->UseFindModules || configFileSetFOUNDFalse ||
+                          !this->ConsideredConfigs.empty());
+    if (required || (!quiet && problem)) {
       // The variable is not set.
       std::ostringstream e;
       std::ostringstream aw;
@@ -1801,98 +1983,78 @@ bool cmFindPackageCommand::HandlePackageMode(
         std::string requestedVersionString;
         if (!this->VersionComplete.empty()) {
           requestedVersionString =
-            cmStrCat(" (requested version ", this->VersionComplete, ')');
+            cmStrCat(" (requested version "_s, this->VersionComplete, ')');
         }
 
-        if (this->UseConfigFiles) {
-          if (this->UseFindModules) {
-            e << "By not providing \"Find" << this->Name
-              << ".cmake\" in "
-                 "CMAKE_MODULE_PATH this project has asked CMake to find a "
-                 "package configuration file provided by \""
-              << this->Name
-              << "\", "
-                 "but CMake did not find one.\n";
-          }
-
-          if (this->Configs.size() == 1) {
-            e << "Could not find a package configuration file named \""
-              << this->Configs[0].Name << "\" provided by package \""
-              << this->Name << "\"" << requestedVersionString << ".\n";
-          } else {
-            auto configs = cmMakeRange(this->Configs);
-            auto configNames =
-              configs.transform([](ConfigName const& cn) { return cn.Name; });
-            e << "Could not find a package configuration file provided by \""
-              << this->Name << "\"" << requestedVersionString
-              << " with any of the following names:\n"
-              << cmWrap("  "_s, configNames, ""_s, "\n"_s) << '\n';
-          }
-
-          e << "Add the installation prefix of \"" << this->Name
-            << "\" to CMAKE_PREFIX_PATH or set \"" << this->Variable
-            << "\" to a directory containing one of the above files. "
-               "If \""
-            << this->Name
-            << "\" provides a separate development "
-               "package or SDK, be sure it has been installed.";
-        } else // if(!this->UseFindModules && !this->UseConfigFiles)
-        {
-          e << "No \"Find" << this->Name
-            << ".cmake\" found in "
-               "CMAKE_MODULE_PATH.";
-
-          aw
-            << "Find" << this->Name
-            << ".cmake must either be part of this "
-               "project itself, in this case adjust CMAKE_MODULE_PATH so that "
-               "it points to the correct location inside its source tree.\n"
-               "Or it must be installed by a package which has already been "
-               "found via find_package().  In this case make sure that "
-               "package has indeed been found and adjust CMAKE_MODULE_PATH to "
-               "contain the location where that package has installed "
-               "Find"
-            << this->Name
-            << ".cmake.  This must be a location "
-               "provided by that package.  This error in general means that "
-               "the buildsystem of this project is relying on a Find-module "
-               "without ensuring that it is actually available.\n";
+        if (this->UseFindModules) {
+          e << "By not providing \"Find" << this->Name
+            << ".cmake\" in CMAKE_MODULE_PATH this project has asked CMake to "
+               "find a package configuration file provided by \""
+            << this->Name << "\", but CMake did not find one.\n";
         }
+
+        if (this->Configs.size() == 1) {
+          e << "Could not find a package configuration file named \""
+            << this->Configs[0].Name << "\" provided by package \""
+            << this->Name << "\"" << requestedVersionString << ".\n";
+        } else {
+          auto configs = cmMakeRange(this->Configs);
+          auto configNames =
+            configs.transform([](ConfigName const& cn) { return cn.Name; });
+          e << "Could not find a package configuration file provided by \""
+            << this->Name << "\"" << requestedVersionString
+            << " with any of the following names:\n"
+            << cmWrap("  "_s, configNames, ""_s, "\n"_s) << '\n';
+        }
+
+        e << "Add the installation prefix of \"" << this->Name
+          << "\" to CMAKE_PREFIX_PATH or set \"" << this->Variable
+          << "\" to a directory containing one of the above files. "
+             "If \""
+          << this->Name
+          << "\" provides a separate development package or SDK, be sure it "
+             "has been installed.";
       }
       if (this->Required == RequiredStatus::RequiredFromFindVar) {
         e << "\nThis package is considered required because the "
              "CMAKE_FIND_REQUIRED variable has been enabled.\n";
       } else if (this->Required == RequiredStatus::RequiredFromPackageVar) {
         e << "\nThis package is considered required because the "
-          << cmStrCat("CMAKE_REQUIRE_FIND_PACKAGE_", this->Name)
+          << cmStrCat("CMAKE_REQUIRE_FIND_PACKAGE_"_s, this->Name)
           << " variable has been enabled.\n";
       }
 
       this->Makefile->IssueMessage(
-        this->IsRequired() ? MessageType::FATAL_ERROR : MessageType::WARNING,
-        e.str());
-      if (this->IsRequired()) {
+        required ? MessageType::FATAL_ERROR : MessageType::WARNING, e.str());
+      if (required) {
         cmSystemTools::SetFatalErrorOccurred();
       }
 
       if (!aw.str().empty()) {
         this->Makefile->IssueDiagnostic(cmDiagnostics::CMD_AUTHOR, aw.str());
       }
-    }
-    // output result if in config mode but not in quiet mode
-    else if (!this->Quiet) {
-      this->Makefile->DisplayStatus(cmStrCat("Could NOT find ", this->Name,
-                                             " (missing: ", this->Name,
-                                             "_DIR)"),
+    } else if (!quiet) {
+      // Output result if we are not quiet and the package was not explicitly
+      // optional.
+      this->Makefile->DisplayStatus(cmStrCat("Could NOT find "_s, this->Name,
+                                             " (missing: "_s, this->Name,
+                                             "_DIR)"_s),
                                     -1);
     }
   }
+
+  return result;
+}
+
+void cmFindPackageCommand::SetFoundVariables(bool found) const
+{
+  std::string const foundVar = cmStrCat(this->Name, "_FOUND"_s);
 
   // Set a variable marking whether the package was found.
   this->Makefile->AddDefinition(foundVar, found ? "1" : "0");
 
   // Set a variable naming the configuration file that was found.
-  std::string const fileVar = cmStrCat(this->Name, "_CONFIG");
+  std::string const fileVar = cmStrCat(this->Name, "_CONFIG"_s);
   if (found) {
     this->Makefile->AddDefinition(fileVar, this->FileFound);
   } else {
@@ -1900,9 +2062,9 @@ bool cmFindPackageCommand::HandlePackageMode(
   }
 
   std::string const consideredConfigsVar =
-    cmStrCat(this->Name, "_CONSIDERED_CONFIGS");
+    cmStrCat(this->Name, "_CONSIDERED_CONFIGS"_s);
   std::string const consideredVersionsVar =
-    cmStrCat(this->Name, "_CONSIDERED_VERSIONS");
+    cmStrCat(this->Name, "_CONSIDERED_VERSIONS"_s);
 
   std::string consideredConfigFiles;
   std::string consideredVersions;
@@ -1917,10 +2079,7 @@ bool cmFindPackageCommand::HandlePackageMode(
   }
 
   this->Makefile->AddDefinition(consideredConfigsVar, consideredConfigFiles);
-
   this->Makefile->AddDefinition(consideredVersionsVar, consideredVersions);
-
-  return result;
 }
 
 bool cmFindPackageCommand::FindConfig()
@@ -1933,8 +2092,8 @@ bool cmFindPackageCommand::FindConfig()
   if (this->DebugModeEnabled()) {
     this->DebugBuffer = cmStrCat(this->DebugBuffer,
                                  "find_package considered the following "
-                                 "locations for ",
-                                 this->Name, "'s Config module:\n");
+                                 "locations for "_s,
+                                 this->Name, "'s Config module:\n"_s);
   }
 
   if (!found && this->UseCpsFiles) {
@@ -1968,23 +2127,27 @@ bool cmFindPackageCommand::FindConfig()
 
   if (this->DebugModeEnabled()) {
     if (found) {
-      this->DebugBuffer = cmStrCat(
-        this->DebugBuffer, "The file was found at\n  ", this->FileFound, '\n');
+      this->DebugBuffer =
+        cmStrCat(this->DebugBuffer, "The file was found at\n  "_s,
+                 this->FileFound, '\n');
     } else {
       this->DebugBuffer =
-        cmStrCat(this->DebugBuffer, "The file was not found.\n");
+        cmStrCat(this->DebugBuffer, "The file was not found.\n"_s);
     }
   }
 
-  // Store the entry in the cache so it can be set by the user.
-  std::string init;
-  if (found) {
-    init = cmSystemTools::GetFilenamePath(this->FileFound);
-  } else {
-    init = this->Variable + "-NOTFOUND";
+  // If no file location error occurred, store the entry in the cache so it can
+  // be set by the user.
+  if (!this->FileLocationError) {
+    std::string init;
+    if (found) {
+      init = cmSystemTools::GetFilenamePath(this->FileFound);
+    } else {
+      init = this->Variable + "-NOTFOUND";
+    }
+    // We force the value since we do not get here if it was already set.
+    this->SetConfigDirCacheVariable(init);
   }
-  // We force the value since we do not get here if it was already set.
-  this->SetConfigDirCacheVariable(init);
 
   return found;
 }
@@ -1992,7 +2155,7 @@ bool cmFindPackageCommand::FindConfig()
 void cmFindPackageCommand::SetConfigDirCacheVariable(std::string const& value)
 {
   std::string const help =
-    cmStrCat("The directory containing a CMake configuration file for ",
+    cmStrCat("The directory containing a CMake configuration file for "_s,
              this->Name, '.');
   this->Makefile->AddCacheDefinition(this->Variable, value, help,
                                      cmStateEnums::PATH, true);
@@ -2000,6 +2163,26 @@ void cmFindPackageCommand::SetConfigDirCacheVariable(std::string const& value)
         cmPolicies::NEW &&
       this->Makefile->IsNormalDefinitionSet(this->Variable)) {
     this->Makefile->AddDefinition(this->Variable, value);
+  }
+}
+
+void cmFindPackageCommand::IssueCpsLocationDiagnostic(cm::string_view detail)
+{
+  if (detail.empty()) {
+    detail = "its directory is not listed in the CPS specification for "
+             "package searching"_s;
+  }
+  constexpr auto category = cmDiagnostics::CMD_CPS_NON_CONFORMING_LOCATION;
+  this->Makefile->IssueDiagnostic(
+    category,
+    cmStrCat("find_package("_s, this->Name, ") accepted\n  \""_s,
+             this->FileFound, "\"\nbut "_s, detail, '.'));
+
+  // If the diagnostic is treated as an error, mark the file location as
+  // erroneous.
+  if (this->Makefile->GetDiagnosticAction(category) >=
+      cmDiagnostics::SendError) {
+    this->FileLocationError = true;
   }
 }
 
@@ -2099,7 +2282,7 @@ bool cmFindPackageCommand::ReadListFile(std::string const& f,
 
   if (!result) {
     std::string const e =
-      cmStrCat("Error reading CMake code from \"", f, "\".");
+      cmStrCat("Error reading CMake code from \""_s, f, "\"."_s);
     this->SetError(e);
   }
 
@@ -2231,7 +2414,7 @@ bool cmFindPackageCommand::FindPackageDependencies(
     // TODO set hints
 
     // Try to find the requirement; fail if we can't.
-    if (!fp.FindPackage() || fp.FileFound.empty()) {
+    if (!fp.FindPackage(fp.BuildProviderArgs()) || fp.FileFound.empty()) {
       this->SetError(cmStrCat("could not find "_s, dep.Name,
                               ", required by "_s, this->Name, '.'));
       return false;
@@ -2322,10 +2505,10 @@ void cmFindPackageCommand::AppendSuccessInformation()
 {
   {
     std::string const transitivePropName =
-      cmStrCat("_CMAKE_", this->Name, "_TRANSITIVE_DEPENDENCY");
+      cmStrCat("_CMAKE_"_s, this->Name, "_TRANSITIVE_DEPENDENCY"_s);
     this->Makefile->GetState()->SetGlobalProperty(transitivePropName, "False");
   }
-  std::string const found = cmStrCat(this->Name, "_FOUND");
+  std::string const found = cmStrCat(this->Name, "_FOUND"_s);
   std::string const upperFound = cmSystemTools::UpperCase(found);
 
   bool const upperResult = this->Makefile->IsOn(upperFound);
@@ -2337,13 +2520,13 @@ void cmFindPackageCommand::AppendSuccessInformation()
   // Record whether the find was quiet or not, so this can be used
   // e.g. in FeatureSummary.cmake
   std::string const quietInfoPropName =
-    cmStrCat("_CMAKE_", this->Name, "_QUIET");
+    cmStrCat("_CMAKE_"_s, this->Name, "_QUIET"_s);
   this->Makefile->GetState()->SetGlobalProperty(
     quietInfoPropName, this->Quiet ? "TRUE" : "FALSE");
 
   // set a global property to record the required version of this package
   std::string const versionInfoPropName =
-    cmStrCat("_CMAKE_", this->Name, "_REQUIRED_VERSION");
+    cmStrCat("_CMAKE_"_s, this->Name, "_REQUIRED_VERSION"_s);
   std::string versionInfo;
   if (!this->VersionRange.empty()) {
     versionInfo = this->VersionRange;
@@ -2355,7 +2538,7 @@ void cmFindPackageCommand::AppendSuccessInformation()
                                                 versionInfo);
   if (this->IsRequired()) {
     std::string const requiredInfoPropName =
-      cmStrCat("_CMAKE_", this->Name, "_TYPE");
+      cmStrCat("_CMAKE_"_s, this->Name, "_TYPE"_s);
     this->Makefile->GetState()->SetGlobalProperty(requiredInfoPropName,
                                                   "REQUIRED");
   }
@@ -2382,7 +2565,7 @@ void cmFindPackageCommand::PushFindPackageRootPathStack()
   switch (this->Makefile->GetPolicyStatus(cmPolicies::CMP0074)) {
     case cmPolicies::WARN:
       this->Makefile->MaybeWarnCMP0074(rootVar, rootDef, rootEnv);
-      CM_FALLTHROUGH;
+      [[fallthrough]];
     case cmPolicies::OLD:
       // OLD behavior is to ignore the <PackageName>_ROOT variables.
       return;
@@ -2410,7 +2593,7 @@ void cmFindPackageCommand::PushFindPackageRootPathStack()
   switch (this->Makefile->GetPolicyStatus(cmPolicies::CMP0144)) {
     case cmPolicies::WARN:
       this->Makefile->MaybeWarnCMP0144(rootVAR, rootDEF, rootENV);
-      CM_FALLTHROUGH;
+      [[fallthrough]];
     case cmPolicies::OLD:
       // OLD behavior is to ignore the <PACKAGENAME>_ROOT variables.
       rootDEF = nullptr;
@@ -2528,8 +2711,8 @@ void cmFindPackageCommand::FillPrefixesCMakeEnvironment()
   // entry.
   paths.AddEnvPath(this->Variable);
   if (this->DebugModeEnabled()) {
-    debugBuffer = cmStrCat("Env variable ", this->Variable,
-                           " [CMAKE_FIND_USE_CMAKE_ENVIRONMENT_PATH].\n");
+    debugBuffer = cmStrCat("Env variable "_s, this->Variable,
+                           " [CMAKE_FIND_USE_CMAKE_ENVIRONMENT_PATH].\n"_s);
     debugOffset = collectPathsForDebug(debugBuffer, paths);
   }
 
@@ -2538,7 +2721,7 @@ void cmFindPackageCommand::FillPrefixesCMakeEnvironment()
   if (this->DebugModeEnabled()) {
     debugBuffer = cmStrCat(std::move(debugBuffer),
                            "CMAKE_PREFIX_PATH env variable "
-                           "[CMAKE_FIND_USE_CMAKE_ENVIRONMENT_PATH].\n");
+                           "[CMAKE_FIND_USE_CMAKE_ENVIRONMENT_PATH].\n"_s);
     debugOffset = collectPathsForDebug(debugBuffer, paths, debugOffset);
   }
 
@@ -2548,7 +2731,7 @@ void cmFindPackageCommand::FillPrefixesCMakeEnvironment()
     debugBuffer =
       cmStrCat(std::move(debugBuffer),
                "CMAKE_FRAMEWORK_PATH and CMAKE_APPBUNDLE_PATH env "
-               "variables [CMAKE_FIND_USE_CMAKE_ENVIRONMENT_PATH].\n");
+               "variables [CMAKE_FIND_USE_CMAKE_ENVIRONMENT_PATH].\n"_s);
     collectPathsForDebug(debugBuffer, paths, debugOffset);
     this->DebugBuffer = cmStrCat(this->DebugBuffer, debugBuffer);
   }
@@ -2572,7 +2755,7 @@ void cmFindPackageCommand::FillPrefixesCMakeVariable()
     debugBuffer =
       cmStrCat(std::move(debugBuffer),
                "CMAKE_FRAMEWORK_PATH and CMAKE_APPBUNDLE_PATH variables "
-               "[CMAKE_FIND_USE_CMAKE_PATH].\n");
+               "[CMAKE_FIND_USE_CMAKE_PATH].\n"_s);
     collectPathsForDebug(debugBuffer, paths, debugOffset);
     this->DebugBuffer = cmStrCat(this->DebugBuffer, debugBuffer);
   }
@@ -2611,7 +2794,7 @@ void cmFindPackageCommand::FillPrefixesUserRegistry()
   char dir[B_PATH_NAME_LENGTH];
   if (find_directory(B_USER_SETTINGS_DIRECTORY, -1, false, dir, sizeof(dir)) ==
       B_OK) {
-    std::string fname = cmStrCat(dir, "/cmake/packages/", Name);
+    std::string fname = cmStrCat(dir, "/cmake/packages/"_s, Name);
     this->LoadPackageRegistryDir(fname,
                                  this->LabeledPaths[PathLabel::UserRegistry]);
   }
@@ -2938,7 +3121,7 @@ bool cmFindPackageCommand::FindConfigFile(std::string const& dir,
     }
     file = cmStrCat(dir, '/', config.Name);
     if (this->DebugModeEnabled()) {
-      this->DebugBuffer = cmStrCat(this->DebugBuffer, "  ", file, '\n');
+      this->DebugBuffer = cmStrCat(this->DebugBuffer, "  "_s, file, '\n');
     }
     if (cmSystemTools::FileExists(file, true)) {
       // Allow resolving symlinks when the config file is found through a link
@@ -3102,16 +3285,16 @@ bool cmFindPackageCommand::CheckVersion(std::string const& config_file)
             switch (std::min(this->VersionFoundCount, 4u)) {
               case 4:
                 this->VersionFoundTweak = versionParts[3];
-                CM_FALLTHROUGH;
+                [[fallthrough]];
               case 3:
                 this->VersionFoundPatch = versionParts[2];
-                CM_FALLTHROUGH;
+                [[fallthrough]];
               case 2:
                 this->VersionFoundMinor = versionParts[1];
-                CM_FALLTHROUGH;
+                [[fallthrough]];
               case 1:
                 this->VersionFoundMajor = versionParts[0];
-                CM_FALLTHROUGH;
+                [[fallthrough]];
               default:
                 break;
             }
@@ -3137,14 +3320,14 @@ bool cmFindPackageCommand::CheckVersion(std::string const& config_file)
     std::string version_file_base = config_file.substr(0, pos);
 
     // Look for foo-config-version.cmake
-    std::string version_file = cmStrCat(version_file_base, "-version.cmake");
+    std::string version_file = cmStrCat(version_file_base, "-version.cmake"_s);
     if (!haveResult && cmSystemTools::FileExists(version_file, true)) {
       result = this->CheckVersionFile(version_file, version);
       haveResult = true;
     }
 
     // Look for fooConfigVersion.cmake
-    version_file = cmStrCat(version_file_base, "Version.cmake");
+    version_file = cmStrCat(version_file_base, "Version.cmake"_s);
     if (!haveResult && cmSystemTools::FileExists(version_file, true)) {
       result = this->CheckVersionFile(version_file, version);
       haveResult = true;
@@ -3252,16 +3435,16 @@ bool cmFindPackageCommand::CheckVersionFile(std::string const& version_file,
       switch (this->VersionFoundCount) {
         case 4:
           this->VersionFoundTweak = parsed_tweak;
-          CM_FALLTHROUGH;
+          [[fallthrough]];
         case 3:
           this->VersionFoundPatch = parsed_patch;
-          CM_FALLTHROUGH;
+          [[fallthrough]];
         case 2:
           this->VersionFoundMinor = parsed_minor;
-          CM_FALLTHROUGH;
+          [[fallthrough]];
         case 1:
           this->VersionFoundMajor = parsed_major;
-          CM_FALLTHROUGH;
+          [[fallthrough]];
         default:
           break;
       }
@@ -3280,7 +3463,7 @@ bool cmFindPackageCommand::CheckVersionFile(std::string const& version_file,
 void cmFindPackageCommand::StoreVersionFound()
 {
   // Store the whole version string.
-  std::string const ver = cmStrCat(this->Name, "_VERSION");
+  std::string const ver = cmStrCat(this->Name, "_VERSION"_s);
   auto addDefinition = [this](std::string const& variable,
                               cm::string_view value) {
     this->Makefile->AddDefinition(variable, value);
@@ -3310,8 +3493,8 @@ bool cmFindPackageCommand::SearchPrefix(std::string const& prefix)
   if (prefixWithoutSlash != "/" && prefixWithoutSlash.back() == '/') {
     prefixWithoutSlash.erase(prefixWithoutSlash.length() - 1);
   }
-  if (this->IgnoredPaths.count(prefixWithoutSlash) ||
-      this->IgnoredPrefixPaths.count(prefixWithoutSlash)) {
+  if (cm::contains(this->IgnoredPaths, prefixWithoutSlash) ||
+      cm::contains(this->IgnoredPrefixPaths, prefixWithoutSlash)) {
     return false;
   }
 
@@ -3333,28 +3516,43 @@ bool cmFindPackageCommand::SearchPrefix(std::string const& prefix)
 
   // PREFIX/(Foo|foo|FOO)/(cps|CPS)/
   if (TryGeneratedPaths(searchFn, pdt::Cps, prefix, cpsPkgDirGen, iCpsGen)) {
+#ifndef _WIN32
+    this->IssueCpsLocationDiagnostic(kCpsWindowsOnlyLocation);
+#endif
     return true;
   }
 
   // PREFIX/(Foo|foo|FOO)/*/(cps|CPS)/
   if (TryGeneratedPaths(searchFn, pdt::Cps, prefix, cpsPkgDirGen, iCpsGen,
                         anyDirGen)) {
+#ifndef _WIN32
+    this->IssueCpsLocationDiagnostic(kCpsWindowsOnlyLocation);
+#endif
     return true;
   }
 
   // PREFIX/(cps|CPS)/(Foo|foo|FOO)/
   if (TryGeneratedPaths(searchFn, pdt::Cps, prefix, iCpsGen, cpsPkgDirGen)) {
+#ifndef _WIN32
+    this->IssueCpsLocationDiagnostic(kCpsWindowsOnlyLocation);
+#endif
     return true;
   }
 
   // PREFIX/(cps|CPS)/(Foo|foo|FOO)/*/
   if (TryGeneratedPaths(searchFn, pdt::Cps, prefix, iCpsGen, cpsPkgDirGen,
                         anyDirGen)) {
+#ifndef _WIN32
+    this->IssueCpsLocationDiagnostic(kCpsWindowsOnlyLocation);
+#endif
     return true;
   }
 
   // PREFIX/(cps|CPS)/ (useful on windows or in build trees)
   if (TryGeneratedPaths(searchFn, pdt::Cps, prefix, iCpsGen)) {
+    // This location does not contain the package name and was removed from the
+    // CPS specification.
+    this->IssueCpsLocationDiagnostic();
     return true;
   }
 
@@ -3426,6 +3624,9 @@ bool cmFindPackageCommand::SearchPrefix(std::string const& prefix)
 
   // PREFIX/(lib/ARCH|lib*|share)/cps/
   if (TryGeneratedPaths(searchFn, pdt::Cps, prefix, commonGen, cpsGen)) {
+    // These locations do not contain the package name and were removed from
+    // the CPS specification.
+    this->IssueCpsLocationDiagnostic();
     return true;
   }
 
@@ -3485,11 +3686,19 @@ bool cmFindPackageCommand::SearchFrameworkPrefix(std::string const& prefix)
   // <prefix>/Foo.framework/Versions/*/Resources/CPS/
   if (TryGeneratedPaths(searchFn, pdt::Cps, prefix, fwGen, vGen, anyGen, rGen,
                         iCpsGen)) {
+#ifndef __APPLE__
+    // Warn if reading CPS from a framework directory on non-Apple platforms.
+    this->IssueCpsLocationDiagnostic(kCpsAppleOnlyLocation);
+#endif
     return true;
   }
 
   // <prefix>/Foo.framework/Resources/CPS/
   if (TryGeneratedPaths(searchFn, pdt::Cps, prefix, fwGen, rGen, iCpsGen)) {
+#ifndef __APPLE__
+    // Warn if reading CPS from a framework directory on non-Apple platforms.
+    this->IssueCpsLocationDiagnostic(kCpsAppleOnlyLocation);
+#endif
     return true;
   }
 
@@ -3530,6 +3739,10 @@ bool cmFindPackageCommand::SearchAppBundlePrefix(std::string const& prefix)
   // <prefix>/Foo.app/Contents/Resources/CPS/
   if (TryGeneratedPaths(searchFn, pdt::Cps, prefix, appGen, crGen,
                         cmCaseInsensitiveDirectoryListGenerator{ "cps"_s })) {
+#ifndef __APPLE__
+    // Warn if reading CPS from an app bundle on non-Apple platforms.
+    this->IssueCpsLocationDiagnostic(kCpsAppleOnlyLocation);
+#endif
     return true;
   }
 
@@ -3660,10 +3873,9 @@ void cmFindPackageDebugState::WriteEvent(cmConfigureLog& log,
       log.NextArrayElement();
       log.WriteValue("name"_s, component);
       log.WriteValue("required"_s,
-                     fpc->RequiredComponents.find(component) !=
-                       fpc->RequiredComponents.end());
+                     cm::contains(fpc->RequiredComponents, component));
       log.WriteValue("found"_s,
-                     mf.IsOn(cmStrCat(fpc->Name, '_', component, "_FOUND")));
+                     mf.IsOn(cmStrCat(fpc->Name, '_', component, "_FOUND"_s)));
     }
     log.EndArray();
     log.EndObject();
@@ -3819,8 +4031,6 @@ void cmFindPackageDebugState::WriteEvent(cmConfigureLog& log,
           return "no_exist";
         case cmFindPackageCommand::SearchResult::Ignored:
           return "ignored";
-        case cmFindPackageCommand::SearchResult::NoConfigFile:
-          return "no_config_file";
         case cmFindPackageCommand::SearchResult::NotFound:
           return "not_found";
       }

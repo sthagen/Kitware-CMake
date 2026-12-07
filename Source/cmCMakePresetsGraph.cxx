@@ -9,10 +9,12 @@
 #include <iomanip>
 #include <iostream>
 #include <iterator>
+#include <memory>
 #include <utility>
 
-#include <cm/memory>
 #include <cm/string_view>
+#include <cmext/algorithm>
+#include <cmext/string_view>
 
 #include "cmsys/RegularExpression.hxx"
 
@@ -30,7 +32,7 @@
         out.reset();                                                          \
         return true;                                                          \
       case ExpandMacroResult::Defer:                                          \
-        CM_FALLTHROUGH;                                                       \
+        [[fallthrough]];                                                      \
       case ExpandMacroResult::Ok:                                             \
         break;                                                                \
     }                                                                         \
@@ -156,12 +158,13 @@ bool VisitPreset(
     if (parent == presets.end()) {
       cmCMakePresetsErrors::INVALID_PRESET_NAMED(
         preset.Name, preset.kind(), &graph.parseState,
-        cmStrCat("Could not find inherited preset \"", i, '"'));
+        cmStrCat("Could not find inherited preset \""_s, i, '"'));
       return false;
     }
 
     auto& parentPreset = parent->second.Unexpanded;
-    if (!preset.OriginFile->ReachableFiles.count(parentPreset.OriginFile)) {
+    if (!cm::contains(preset.OriginFile->ReachableFiles,
+                      parentPreset.OriginFile)) {
       cmCMakePresetsErrors::INHERITED_PRESET_UNREACHABLE_FROM_FILE(
         preset.Name, i, preset.kind(), &graph.parseState);
       return false;
@@ -464,10 +467,10 @@ bool ExpandMacros(cmCMakePresetsGraph* graph, T const& preset,
 
   MacroExpanderVector macroExpanders{};
 
-  macroExpanders.push_back(cm::make_unique<BaseMacroExpander>(*graph));
+  macroExpanders.push_back(std::make_unique<BaseMacroExpander>(*graph));
   macroExpanders.push_back(
-    cm::make_unique<PresetMacroExpander<T>>(*graph, preset));
-  macroExpanders.push_back(cm::make_unique<EnvironmentMacroExpander<T>>(
+    std::make_unique<PresetMacroExpander<T>>(*graph, preset));
+  macroExpanders.push_back(std::make_unique<EnvironmentMacroExpander<T>>(
     macroExpanders, out, envCycles));
 
   for (auto& v : out->Environment) {
@@ -483,7 +486,7 @@ bool ExpandMacros(cmCMakePresetsGraph* graph, T const& preset,
           out.reset();
           return true;
         case ExpandMacroResult::Defer:
-          CM_FALLTHROUGH;
+          [[fallthrough]];
         case ExpandMacroResult::Ok:
           break;
       }
@@ -550,7 +553,7 @@ void PrintPresets(std::vector<PresetListEntry> const& presets)
   for (auto entryIt = presets.begin(); entryIt != presets.end(); ++entryIt) {
     auto const& entry = *entryIt;
     auto const* preset = entry.Preset;
-    std::string name = cmStrCat("  \"", preset->Name, '"');
+    std::string name = cmStrCat("  \""_s, preset->Name, '"');
     if (!preset->DisplayName.empty()) {
       int const width = static_cast<int>(longestLength + name.length() -
                                          preset->Name.length());
@@ -582,10 +585,10 @@ cm::optional<std::string> GetUnavailableReason(
   }
   if (!preset.Expanded->ConditionResult) {
     auto const& condition = preset.Expanded->ConditionEvaluator;
-    return cmStrCat("condition evaluated to false",
+    return cmStrCat("condition evaluated to false"_s,
                     !condition || condition->ConditionJson.empty()
                       ? ""
-                      : cmStrCat(": ", condition->ConditionJson));
+                      : cmStrCat(": "_s, condition->ConditionJson));
   }
   return cm::nullopt;
 }
@@ -597,14 +600,14 @@ cm::optional<std::string> GetUnavailableReason(
 {
   auto const preset = presets.find(name);
   if (preset == presets.end()) {
-    return cmStrCat(PresetType::kind(), " preset \"", name,
-                    "\" does not exist");
+    return cmStrCat(PresetType::kind(), " preset \""_s, name,
+                    "\" does not exist"_s);
   }
   auto reason = GetUnavailableReason(preset->second);
   if (!reason) {
     return cm::nullopt;
   }
-  return cmStrCat(PresetType::kind(), " preset \"", name, "\": ", *reason);
+  return cmStrCat(PresetType::kind(), " preset \""_s, name, "\": "_s, *reason);
 }
 
 cm::optional<std::string> GetUnavailableReason(
@@ -615,7 +618,7 @@ cm::optional<std::string> GetUnavailableReason(
 {
   auto const preset = presets.find(name);
   if (preset == presets.end()) {
-    return cmStrCat("configure preset \"", name, "\" does not exist");
+    return cmStrCat("configure preset \""_s, name, "\" does not exist"_s);
   }
   auto reason = GetUnavailableReason(preset->second);
   if (!reason && additionalUsabilityCheck) {
@@ -625,7 +628,7 @@ cm::optional<std::string> GetUnavailableReason(
   if (!reason) {
     return cm::nullopt;
   }
-  return cmStrCat("configure preset \"", name, "\": ", *reason);
+  return cmStrCat("configure preset \""_s, name, "\": "_s, *reason);
 }
 
 template <typename PresetType, typename UsabilityCheck>
@@ -670,7 +673,8 @@ template <typename T>
 bool cmCMakePresetsGraphInternal::ExpandImmediateMacros(T& preset)
 {
   MacroExpanderVector macroExpanders{};
-  macroExpanders.push_back(cm::make_unique<ImmediateMacroExpander<T>>(preset));
+  macroExpanders.push_back(
+    std::make_unique<ImmediateMacroExpander<T>>(preset));
   cm::optional<T> out = preset;
   bool result = CheckExpandMacros(preset, out, macroExpanders);
   if (out.has_value()) {
@@ -825,8 +829,8 @@ bool TryReachPresetFromWorkflow(
                                                  state);
     return false;
   }
-  if (!origin.OriginFile->ReachableFiles.count(
-        it->second.Unexpanded.OriginFile)) {
+  if (!cm::contains(origin.OriginFile->ReachableFiles,
+                    it->second.Unexpanded.OriginFile)) {
     cmCMakePresetsErrors::WORKFLOW_STEP_UNREACHABLE_FROM_FILE(workflowStepType,
                                                               name, state);
     return false;
@@ -1013,7 +1017,7 @@ bool cmCMakePresetsGraph::ConfigurePreset::VisitPresetInherit(
 bool cmCMakePresetsGraph::ConfigurePreset::VisitPresetBeforeInherit()
 {
   auto& preset = *this;
-  if (preset.Environment.count("") != 0) {
+  if (cm::contains(preset.Environment, "")) {
     this->ErrorDetail =
       "Empty environment variable names are not allowed in configure presets";
     return false;
@@ -1048,15 +1052,15 @@ bool cmCMakePresetsGraph::ConfigurePreset::VisitPresetAfterInherit(
             version < 12 && w.first == cmDiagnostics::CMD_AUTHOR
             ? cm::string_view{ "dev" }
             : cmCMakePresetsGraphInternal::GetDiagnosticJSONName(w.first);
-          this->ErrorDetail = cmStrCat("\"errors.", diagnostic,
-                                       "\" is enabled while \"warnings.",
-                                       diagnostic, "\" is disabled");
+          this->ErrorDetail = cmStrCat("\"errors."_s, diagnostic,
+                                       "\" is enabled while \"warnings."_s,
+                                       diagnostic, "\" is disabled"_s);
           return false;
         }
       }
     }
 
-    if (preset.CacheVariables.count("") != 0) {
+    if (cm::contains(preset.CacheVariables, "")) {
       this->ErrorDetail = "Empty cache variable names are not allowed";
       return false;
     }
@@ -1261,12 +1265,12 @@ bool cmCMakePresetsGraph::WorkflowPreset::VisitPresetAfterInherit(
 
 std::string cmCMakePresetsGraph::GetFilename(std::string const& sourceDir)
 {
-  return cmStrCat(sourceDir, "/CMakePresets.json");
+  return cmStrCat(sourceDir, "/CMakePresets.json"_s);
 }
 
 std::string cmCMakePresetsGraph::GetUserFilename(std::string const& sourceDir)
 {
-  return cmStrCat(sourceDir, "/CMakeUserPresets.json");
+  return cmStrCat(sourceDir, "/CMakeUserPresets.json"_s);
 }
 
 bool cmCMakePresetsGraph::ReadProjectPresets(std::string const& sourceDir,
@@ -1326,8 +1330,8 @@ bool cmCMakePresetsGraph::ResolveDependentPresets(
           &this->parseState);
         return false;
       }
-      if (!it.second.Unexpanded.OriginFile->ReachableFiles.count(
-            configurePreset->second.Unexpanded.OriginFile)) {
+      if (!cm::contains(it.second.Unexpanded.OriginFile->ReachableFiles,
+                        configurePreset->second.Unexpanded.OriginFile)) {
         cmCMakePresetsErrors::CONFIGURE_PRESET_UNREACHABLE_FROM_FILE(
           it.first, T::kind(), it.second.Unexpanded.ConfigurePreset,
           &this->parseState);
@@ -1626,7 +1630,7 @@ cm::optional<std::string> cmCMakePresetsGraph::GetWorkflowUnavailableReason(
         break;
     }
     if (reason) {
-      return cmStrCat("step ", stepNumber, ": ", *reason);
+      return cmStrCat("step "_s, stepNumber, ": "_s, *reason);
     }
   }
   return cm::nullopt;

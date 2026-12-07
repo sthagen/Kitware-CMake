@@ -7,9 +7,12 @@
 #include <cstdlib>
 #include <initializer_list>
 #include <iterator>
+#include <map>
+#include <memory>
 #include <queue>
 
-#include <cm/memory>
+#include <cmext/algorithm>
+#include <cmext/string_view>
 
 #include "cmsys/FStream.hxx"
 #include "cmsys/RegularExpression.hxx"
@@ -65,6 +68,10 @@ constexpr auto FASTBUILD_ENV_OVERRIDES = "CMAKE_FASTBUILD_ENV_OVERRIDES";
 constexpr auto FASTBUILD_VERBOSE_GENERATOR =
   "CMAKE_FASTBUILD_VERBOSE_GENERATOR";
 constexpr auto FASTBUILD_CACHE_PATH = "CMAKE_FASTBUILD_CACHE_PATH";
+constexpr auto FASTBUILD_CACHE_PLUGIN = "CMAKE_FASTBUILD_CACHE_PLUGIN";
+constexpr auto FASTBUILD_CACHE_PLUGIN_CONFIG =
+  "CMAKE_FASTBUILD_CACHE_PLUGIN_CONFIG";
+constexpr auto FASTBUILD_CACHE_MODE = "CMAKE_FASTBUILD_CACHE_MODE";
 // Compiler settings.
 constexpr auto FASTBUILD_COMPILER_EXTRA_FILES =
   "CMAKE_FASTBUILD_COMPILER_EXTRA_FILES";
@@ -86,12 +93,53 @@ constexpr auto FASTBUILD_FORCE_RESPONSE_FILE =
 constexpr auto FASTBUILD_IDE_ARGS = "CMAKE_FASTBUILD_IDE_ARGS";
 
 static std::map<std::string, std::string> const compilerIdToFastbuildFamily = {
-  { "MSVC", "msvc" }, { "Clang", "clang" },      { "AppleClang", "clang" },
-  { "GNU", "gcc" },   { "NVIDIA", "cuda-nvcc" }, { "Clang-cl", "clang-cl" },
+  { "DPClang", "clang" },     { "MSVC", "msvc" }, { "Clang", "clang" },
+  { "AppleClang", "clang" },  { "GNU", "gcc" },   { "NVIDIA", "cuda-nvcc" },
+  { "Clang-cl", "clang-cl" },
 };
 
 static std::set<std::string> const supportedLanguages = { "C", "CXX", "CUDA",
                                                           "OBJC", "OBJCXX" };
+
+namespace {
+// The values of CMAKE_FASTBUILD_CACHE_MODE, those of FASTBuild's
+// FASTBUILD_CACHE_MODE environment variable.
+enum class FastbuildCacheMode
+{
+  Read,
+  Write,
+  ReadWrite,
+};
+
+cm::optional<FastbuildCacheMode> ParseFastbuildCacheMode(
+  std::string const& value)
+{
+  if (value == "r") {
+    return FastbuildCacheMode::Read;
+  }
+  if (value == "w") {
+    return FastbuildCacheMode::Write;
+  }
+  if (value == "rw") {
+    return FastbuildCacheMode::ReadWrite;
+  }
+  return cm::nullopt;
+}
+
+// The FASTBuild command-line flag that uses the cache in a mode.
+char const* FastbuildCacheModeFlag(FastbuildCacheMode mode)
+{
+  switch (mode) {
+    case FastbuildCacheMode::Read:
+      return "-cacheread";
+    case FastbuildCacheMode::Write:
+      return "-cachewrite";
+    case FastbuildCacheMode::ReadWrite:
+      return "-cache";
+  }
+  return "";
+}
+}
 
 template <class T>
 FastbuildAliasNode generateAlias(std::string const& name, char const* postfix,
@@ -283,10 +331,14 @@ void cmGlobalFastbuildGenerator::ProcessEnvironment()
     }
   }
 
-  // Empty strings are not allowed.
+  // Empty strings are not allowed. Instrumentation disabling is a build-time
+  // control, so do not freeze its configure-time value in the environment.
   LocalEnvironment.erase(
     std::remove_if(LocalEnvironment.begin(), LocalEnvironment.end(),
-                   [](std::string const& s) { return s.empty(); }),
+                   [](std::string const& s) {
+                     return s.empty() ||
+                       cmHasLiteralPrefix(s, "CTEST_DISABLE_INSTRUMENTATION=");
+                   }),
     LocalEnvironment.end());
 }
 
@@ -325,9 +377,9 @@ bool cmGlobalFastbuildGenerator::FindMakeProgram(cmMakefile* mf)
                                          nullptr,
                                          cmSystemTools::OUTPUT_NONE)) {
       mf->IssueMessage(MessageType::FATAL_ERROR,
-                       cmStrCat("Running\n '", cmJoin(command, "' '"),
+                       cmStrCat("Running\n '"_s, cmJoin(command, "' '"),
                                 "'\n"
-                                "failed with:\n ",
+                                "failed with:\n "_s,
                                 error));
       cmSystemTools::SetFatalErrorOccurred();
       return false;
@@ -343,7 +395,7 @@ std::unique_ptr<cmLocalGenerator>
 cmGlobalFastbuildGenerator::CreateLocalGenerator(cmMakefile* makefile)
 {
   return std::unique_ptr<cmLocalGenerator>(
-    cm::make_unique<cmLocalFastbuildGenerator>(this, makefile));
+    std::make_unique<cmLocalFastbuildGenerator>(this, makefile));
 }
 
 std::vector<cmGlobalGenerator::GeneratedMakeCommand>
@@ -364,6 +416,18 @@ cmGlobalFastbuildGenerator::GenerateBuildCommand(
 
   // Push in the make options
   makeCommand.Add(makeOptions.begin(), makeOptions.end());
+
+  // Use the cache as CMAKE_FASTBUILD_CACHE_MODE says.  A build runs without
+  // the project's makefiles, so read it from the cache.
+  if (isInTryCompile == BuildTryCompile::No) {
+    if (cmValue const value =
+          this->GetCMakeInstance()->GetCacheDefinition(FASTBUILD_CACHE_MODE)) {
+      if (cm::optional<FastbuildCacheMode> const mode =
+            ParseFastbuildCacheMode(*value)) {
+        makeCommand.Add(FastbuildCacheModeFlag(*mode));
+      }
+    }
+  }
 
   if (!configFile.empty()) {
     makeCommand.Add("-config", configFile);
@@ -444,9 +508,9 @@ void cmGlobalFastbuildGenerator::Generate()
                                     RequiredFastbuildVersion())) {
     this->GetCMakeInstance()->IssueMessage(
       MessageType::FATAL_ERROR,
-      cmStrCat("The detected version of Fastbuild (", this->FastbuildVersion,
-               ") is less than the version of Fastbuild required by CMake (",
-               this->RequiredFastbuildVersion(), ")."));
+      cmStrCat("The detected version of Fastbuild ("_s, this->FastbuildVersion,
+               ") is less than the version of Fastbuild required by CMake ("_s,
+               this->RequiredFastbuildVersion(), ")."_s));
     return;
   }
   this->ProcessEnvironment();
@@ -527,8 +591,8 @@ void cmGlobalFastbuildGenerator::ExecuteFastbuildTarget(
                                        dir.c_str(),
                                        cmSystemTools::OUTPUT_NONE) ||
       retVal != 0) {
-    cmSystemTools::Error(cmStrCat("Failed to run FASTBuild command:\n  '",
-                                  cmJoin(command, "' '"), "'\nOutput:\n",
+    cmSystemTools::Error(cmStrCat("Failed to run FASTBuild command:\n  '"_s,
+                                  cmJoin(command, "' '"), "'\nOutput:\n"_s,
                                   output));
     cmSystemTools::Stdout(output);
     std::exit(retVal);
@@ -558,10 +622,32 @@ void cmGlobalFastbuildGenerator::WriteSettings()
   WriteDivider();
   *this->BuildFileStream << "// Settings\n\n";
 
+  std::string cachePlugin = this->GetSafeGlobalSetting(FASTBUILD_CACHE_PLUGIN);
+  if (!cachePlugin.empty()) {
+    cmSystemTools::ConvertToOutputSlashes(cachePlugin);
+  }
+  std::string const cachePluginConfig =
+    this->GetSafeGlobalSetting(FASTBUILD_CACHE_PLUGIN_CONFIG);
+
+  std::string const cacheMode =
+    this->GetSafeGlobalSetting(FASTBUILD_CACHE_MODE);
+  if (!cacheMode.empty() && !ParseFastbuildCacheMode(cacheMode)) {
+    this->GetCMakeInstance()->IssueMessage(
+      MessageType::FATAL_ERROR,
+      cmStrCat(FASTBUILD_CACHE_MODE, R"( is ")"_s, cacheMode,
+               R"(", but must be one of "r", "w" or "rw".)"_s));
+  }
+
   WriteCommand("Settings");
   *this->BuildFileStream << "{\n";
   if (!cacheDir.empty()) {
     WriteVariable("CachePath", Quote(cacheDir), 1);
+  }
+  if (!cachePlugin.empty()) {
+    WriteVariable("CachePluginDLL", Quote(cachePlugin), 1);
+    if (!cachePluginConfig.empty()) {
+      WriteVariable("CachePluginDLLConfig", Quote(cachePluginConfig), 1);
+    }
   }
   // Concurrency groups.
   WriteStruct(
@@ -580,6 +666,12 @@ void cmGlobalFastbuildGenerator::WriteEnvironment()
 {
   if (!LocalEnvironment.empty()) {
     WriteArray(FASTBUILD_ENV_VAR_NAME, Wrap(LocalEnvironment), 0);
+    *this->BuildFileStream
+      << "#if exists(CTEST_DISABLE_INSTRUMENTATION)\n"
+         "  #import CTEST_DISABLE_INSTRUMENTATION\n"
+         "  ." FASTBUILD_ENV_VAR_NAME
+         " + 'CTEST_DISABLE_INSTRUMENTATION=$CTEST_DISABLE_INSTRUMENTATION$'\n"
+         "#endif\n";
   }
 }
 
@@ -765,7 +857,7 @@ void cmGlobalFastbuildGenerator::TopologicalSort(
   // Build reverse dependency graph and in-degree map
   for (auto const& node : nodes) {
     for (auto const& dep : node->PreBuildDependencies) {
-      if (inDegree.count(dep.Name)) {
+      if (cm::contains(inDegree, dep.Name)) {
         reverseDeps[dep.Name].insert(node->Name);
         ++inDegree[node->Name];
       }
@@ -801,8 +893,8 @@ void cmGlobalFastbuildGenerator::TopologicalSort(
 
   if (sorted.size() != nodes.size()) {
     cmSystemTools::Error("Failed to sort (Cyclic dependency)");
-    cmSystemTools::Error(cmStrCat("Sorted size: ", sorted.size()));
-    cmSystemTools::Error(cmStrCat("nodes size: ", nodes.size()));
+    cmSystemTools::Error(cmStrCat("Sorted size: "_s, sorted.size()));
+    cmSystemTools::Error(cmStrCat("nodes size: "_s, nodes.size()));
     for (auto const& node : nodes) {
       cmSystemTools::Error("Node: " + node->Name);
       for (auto const& dep : reverseDeps[node->Name]) {
@@ -856,7 +948,7 @@ void cmGlobalFastbuildGenerator::OpenBuildFileStream()
 
   // Get a stream where to generate things.
   if (!this->BuildFileStream) {
-    this->BuildFileStream = cm::make_unique<cmGeneratedFileStream>(
+    this->BuildFileStream = std::make_unique<cmGeneratedFileStream>(
       buildFilePath, false, this->GetMakefileEncoding());
     if (!this->BuildFileStream) {
       // An error message is generated by the constructor if it cannot
@@ -978,13 +1070,13 @@ void cmGlobalFastbuildGenerator::WriteCompilers()
 void cmGlobalFastbuildGenerator::AddCompiler(std::string const& language,
                                              cmMakefile* mf)
 {
-  if (this->Compilers.find(FASTBUILD_COMPILER_PREFIX + language) !=
-      this->Compilers.end()) {
+  if (cm::contains(this->Compilers, FASTBUILD_COMPILER_PREFIX + language)) {
     return;
   }
 
   // Calculate the root location of the compiler
-  std::string const variableString = cmStrCat("CMAKE_", language, "_COMPILER");
+  std::string const variableString =
+    cmStrCat("CMAKE_"_s, language, "_COMPILER"_s);
   std::string const compilerLocation = mf->GetSafeDefinition(variableString);
   if (compilerLocation.empty()) {
     return;
@@ -997,21 +1089,22 @@ void cmGlobalFastbuildGenerator::AddCompiler(std::string const& language,
   compilerDef.Name = FASTBUILD_COMPILER_PREFIX + language;
   compilerDef.Executable = compilerLocation;
   compilerDef.CmakeCompilerID =
-    mf->GetSafeDefinition(cmStrCat("CMAKE_", language, "_COMPILER_ID"));
-  if (compilerDef.CmakeCompilerID == "Clang" &&
+    mf->GetSafeDefinition(cmStrCat("CMAKE_"_s, language, "_COMPILER_ID"_s));
+  if ((compilerDef.CmakeCompilerID == "Clang" ||
+       compilerDef.CmakeCompilerID == "DPClang") &&
       mf->GetSafeDefinition(cmStrCat(
-        "CMAKE_", language, "_COMPILER_FRONTEND_VARIANT")) == "MSVC") {
+        "CMAKE_"_s, language, "_COMPILER_FRONTEND_VARIANT"_s)) == "MSVC") {
     compilerDef.CmakeCompilerID = "Clang-cl";
   }
 
-  compilerDef.CmakeCompilerVersion =
-    mf->GetSafeDefinition(cmStrCat("CMAKE_", language, "_COMPILER_VERSION"));
+  compilerDef.CmakeCompilerVersion = mf->GetSafeDefinition(
+    cmStrCat("CMAKE_"_s, language, "_COMPILER_VERSION"_s));
   compilerDef.Language = language;
 
   cmExpandList(mf->GetSafeDefinition(FASTBUILD_COMPILER_EXTRA_FILES),
                compilerDef.ExtraFiles);
 
-  if (supportedLanguages.find(language) != supportedLanguages.end()) {
+  if (cm::contains(supportedLanguages, language)) {
     auto const iter =
       compilerIdToFastbuildFamily.find(compilerDef.CmakeCompilerID);
     if (iter != compilerIdToFastbuildFamily.end()) {
@@ -1032,8 +1125,8 @@ void cmGlobalFastbuildGenerator::AddCompiler(std::string const& language,
     // https://cmake.org/cmake/help/latest/variable/MSVC_VERSION.html
 
     // Calculate the i18n number.
-    std::string const i18nNum =
-      mf->GetSafeDefinition(cmStrCat("CMAKE_", language, "_MSVC_I18N_DIR"));
+    std::string const i18nNum = mf->GetSafeDefinition(
+      cmStrCat("CMAKE_"_s, language, "_MSVC_I18N_DIR"_s));
 
     // Visual Studio 17 (19.30 to 19.39)
     // TODO
@@ -1063,10 +1156,10 @@ void cmGlobalFastbuildGenerator::AddCompiler(std::string const& language,
       compilerDef.ExtraFiles.emplace_back(
         "$Root$/vcruntime140_1.dll"); // Required as of 16.5.1 (14.25.28610)
       compilerDef.ExtraFiles.emplace_back(
-        cmStrCat("$Root$/", i18nNum, "/clui.dll"));
+        cmStrCat("$Root$/"_s, i18nNum, "/clui.dll"_s));
       compilerDef.ExtraFiles.emplace_back(cmStrCat(
-        "$Root$/", i18nNum, "/mspft140ui.dll")); // Localized messages for
-                                                 // static analysis
+        "$Root$/"_s, i18nNum, "/mspft140ui.dll"_s)); // Localized messages for
+                                                     // static analysis
     }
     // Visual Studio 15 (19.10 to 19.19)
     else if (cmSystemTools::VersionCompare(cmSystemTools::OP_GREATER_EQUAL,
@@ -1086,7 +1179,7 @@ void cmGlobalFastbuildGenerator::AddCompiler(std::string const& language,
       compilerDef.ExtraFiles.emplace_back("$Root$/msvcp140.dll");
       compilerDef.ExtraFiles.emplace_back("$Root$/vcruntime140.dll");
       compilerDef.ExtraFiles.emplace_back(
-        cmStrCat("$Root$/", i18nNum, "/clui.dll"));
+        cmStrCat("$Root$/"_s, i18nNum, "/clui.dll"_s));
     }
   }
   // TODO: Handle Intel compiler
@@ -1099,7 +1192,7 @@ void cmGlobalFastbuildGenerator::AddLauncher(std::string const& prefix,
                                              std::string const& language,
                                              std::string const& args)
 {
-  if (this->Compilers.find(prefix + language) != this->Compilers.end()) {
+  if (cm::contains(this->Compilers, prefix + language)) {
     return;
   }
   LogMessage("Launcher: " + launcher);
@@ -1140,7 +1233,7 @@ cmGlobalFastbuildGenerator::CreateLinkLineComputer(
   cmOutputConverter* outputConverter,
   cmStateDirectory const& /* stateDir */) const
 {
-  return cm::make_unique<cmFastbuildLinkLineComputer>(
+  return std::make_unique<cmFastbuildLinkLineComputer>(
     outputConverter,
     this->LocalGenerators[0]->GetStateSnapshot().GetDirectory(), this);
 }
@@ -1233,6 +1326,10 @@ void cmGlobalFastbuildGenerator::WriteObjectList(
                  2);
     }
     WriteVariable("Compiler", ObjectList.Compiler, 2);
+    // Overrides the target's value in the options that follow.
+    if (!ObjectList.CompilerPDB.empty()) {
+      WriteVariable("CompilerPDB", Quote(ObjectList.CompilerPDB), 2);
+    }
     // If only PCH output is present - this node reuses existing PCH.
     if (!ObjectList.PCHOutputFile.empty()) {
       WriteVariable("PCHOutputFile", Quote(ObjectList.PCHOutputFile), 2);
@@ -1510,16 +1607,16 @@ void cmGlobalFastbuildGenerator::WriteVSBuildCommands()
   WriteVariable(
     "ProjectBuildCommand",
     Quote(cmStrCat(FASTBUILD_IDE_VS_COMMAND_PREFIX, this->FastbuildCommand,
-                   ideArgs, " ^$(ProjectName)")),
+                   ideArgs, " ^$(ProjectName)"_s)),
     1);
   WriteVariable(
     "ProjectRebuildCommand",
     Quote(cmStrCat(FASTBUILD_IDE_VS_COMMAND_PREFIX, this->FastbuildCommand,
-                   ideArgs, "-clean ^$(ProjectName)")),
+                   ideArgs, "-clean ^$(ProjectName)"_s)),
     1);
   WriteVariable("ProjectCleanCommand",
                 Quote(cmStrCat(FASTBUILD_IDE_VS_COMMAND_PREFIX,
-                               this->FastbuildCommand, ideArgs, " clean")),
+                               this->FastbuildCommand, ideArgs, " clean"_s)),
                 1);
 }
 void cmGlobalFastbuildGenerator::WriteXCodeBuildCommands()
@@ -1527,7 +1624,7 @@ void cmGlobalFastbuildGenerator::WriteXCodeBuildCommands()
   std::string const ideArgs = this->GetIDEBuildArgs();
   WriteVariable("XCodeBuildToolPath", Quote(this->FastbuildCommand), 1);
   WriteVariable("XCodeBuildToolArgs",
-                Quote(cmStrCat(ideArgs, "^$(FASTBUILD_TARGET)")), 1);
+                Quote(cmStrCat(ideArgs, "^$(FASTBUILD_TARGET)"_s)), 1);
   WriteVariable("XCodeBuildWorkingDir",
                 Quote(this->CMakeInstance->GetHomeOutputDirectory()), 1);
 }
@@ -1588,9 +1685,70 @@ void cmGlobalFastbuildGenerator::AddTargetAll()
   this->AddTarget(std::move(allAliasNode));
 }
 
+void cmGlobalFastbuildGenerator::WriteInstallPrepTargets()
+{
+  if (!this->AreInstallPrepTargetsEnabled()) {
+    return;
+  }
+  this->CheckInstallPrepTargets();
+
+  cmGlobalGenerator::InstallPrepTargets prepTargets =
+    this->GetInstallPrepTargets(this->GetConfigNames().front());
+
+  // FASTBuild target names are case-insensitive, so merge preparation targets
+  // whose names differ only in case.  Each of them then prepares a superset of
+  // what its installation needs.
+  std::map<std::string, FastbuildAliasNode> aliases;
+  std::set<std::string> unownedGeneratedFiles;
+  auto addAlias =
+    [this, &aliases, &unownedGeneratedFiles](
+      std::string const& name,
+      cmGlobalGenerator::InstallPrepTargets::TargetMap const& targets) {
+      FastbuildAliasNode& alias = aliases[cmSystemTools::LowerCase(name)];
+      if (alias.Name.empty()) {
+        alias.Name = name;
+        alias.Hidden = false;
+      }
+      for (auto const& dependency : targets) {
+        cmGeneratorTarget const* target = dependency.first;
+        bool buildTarget =
+          dependency.second.Normal || dependency.second.InstallArtifact;
+        // FASTBuild has no node for a generated file that is not the unique
+        // output of a target, such as a byproduct, so build its installing
+        // target instead.
+        for (std::string const& file : dependency.second.GeneratedFiles) {
+          if (this->CheckInstallPrepGeneratedFile(target, file,
+                                                  unownedGeneratedFiles)) {
+            alias.PreBuildDependencies.emplace(
+              this->ConvertToFastbuildPath(file));
+          } else if (target->IsInBuildSystem()) {
+            buildTarget = true;
+          }
+        }
+        if (buildTarget) {
+          alias.PreBuildDependencies.emplace(target->GetName());
+        }
+      }
+    };
+
+  // Add install_prep/all first so that it keeps its spelling.
+  addAlias("install_prep/all", prepTargets.All);
+  for (auto const& component : prepTargets.Components) {
+    addAlias(cmStrCat("install_prep/"_s, component.first), component.second);
+  }
+
+  for (auto& entry : aliases) {
+    FastbuildAliasNode& alias = entry.second;
+    if (alias.PreBuildDependencies.empty()) {
+      alias.PreBuildDependencies.emplace(FASTBUILD_NOOP_FILE_NAME);
+    }
+    this->WriteAlias(alias);
+  }
+}
+
 void cmGlobalFastbuildGenerator::WriteTestPrepTargets()
 {
-  if (!this->Makefiles.front()->IsOn("CMAKE_TEST_BUILD_DEPENDS")) {
+  if (this->Makefiles.front()->IsOn("CMAKE_SKIP_TEST_PREP_TARGETS")) {
     return;
   }
 
@@ -1614,14 +1772,14 @@ void cmGlobalFastbuildGenerator::WriteTestPrepTargets()
         continue;
       }
       std::string const depName =
-        cmStrCat("test_prep/", tester->GetTest()->GetName());
+        cmStrCat("test_prep/"_s, tester->GetTest()->GetName());
       auto& testPrepTarget =
         testPrepTargets[cmSystemTools::LowerCase(depName)];
       if (testPrepTarget.Name.empty()) {
         testPrepTarget.Name = depName;
       }
-      testPrepTarget.Comment =
-        cmStrCat("Build dependencies for test ", tester->GetTest()->GetName());
+      testPrepTarget.Comment = cmStrCat("Build dependencies for test "_s,
+                                        tester->GetTest()->GetName());
 
       for (cmGeneratorTarget* depTarget : testDeps.Targets) {
         testPrepTarget.Dependencies.emplace(depTarget->GetName());
@@ -1692,7 +1850,7 @@ void cmGlobalFastbuildGenerator::AddGlobCheckExec()
     globCheck.Name = FASTBUILD_GLOB_CHECK_TARGET;
     globCheck.ExecExecutable = cmSystemTools::GetCMakeCommand();
     globCheck.ExecArguments =
-      cmStrCat("-P ", this->ConvertToFastbuildPath(globScript));
+      cmStrCat("-P "_s, this->ConvertToFastbuildPath(globScript));
     globCheck.ExecAlways = false;
     globCheck.ExecUseStdOutAsOutput = false;
     auto const cache = this->GetCMakeInstance()->GetGlobCacheEntries();
@@ -1742,8 +1900,8 @@ void cmGlobalFastbuildGenerator::WriteSolution()
 
   WriteVariable("SolutionOutput",
                 Quote(cmStrCat("VisualStudio"
-                               "/",
-                               solutionName, ".sln")),
+                               "/"_s,
+                               solutionName, ".sln"_s)),
                 1);
 
   auto const& configs = IDEProjects.begin()->second.first.ProjectConfigs;
@@ -1757,7 +1915,7 @@ void cmGlobalFastbuildGenerator::WriteSolution()
       std::move(projectsInFolder.begin(), projectsInFolder.end(),
                 std::back_inserter(VSProjectsWithoutFolder));
     } else {
-      std::string folderName = cmStrCat("Folder_", ++folderNumber);
+      std::string folderName = cmStrCat("Folder_"_s, ++folderNumber);
       WriteStruct(
         folderName,
         { { "Path", Quote(pathToFolder) },
@@ -1778,7 +1936,7 @@ void cmGlobalFastbuildGenerator::WriteSolution()
     std::vector<std::string> const& projectDeps = dep.second;
     // This project has some deps.
     if (!projectDeps.empty()) {
-      std::string depName = cmStrCat("Deps_", ++depNumber);
+      std::string depName = cmStrCat("Deps_"_s, ++depNumber);
       WriteStruct(depName,
                   {
                     { "Projects", Quote(projectName) },
@@ -1814,11 +1972,11 @@ void cmGlobalFastbuildGenerator::WriteXCodeTopLevelProject()
 
   WriteVariable("ProjectOutput",
                 Quote(cmStrCat("XCode"
-                               "/",
+                               "/"_s,
                                projectName,
                                ".xcodeproj"
                                "/"
-                               "project.pbxproj")),
+                               "project.pbxproj"_s)),
                 1);
   WriteVariable("ProjectBasePath", Quote(FASTBUILD_XCODE_BASE_PATH), 1);
 
@@ -1880,14 +2038,14 @@ void cmGlobalFastbuildGenerator::WriteTargetRebuildBFF()
   implicitDeps.erase(std::unique(implicitDeps.begin(), implicitDeps.end()),
                      implicitDeps.end());
   std::string args =
-    cmStrCat("--regenerate-during-build",
+    cmStrCat("--regenerate-during-build"_s,
              (this->GetCMakeInstance()->GetIgnoreCompileWarningAsError()
                 ? " --compile-no-warning-as-error"
                 : ""),
              (this->GetCMakeInstance()->GetIgnoreLinkWarningAsError()
                 ? " --link-no-warning-as-error"
                 : ""),
-             " -S", QuoteIfHasSpaces(cmake->GetHomeDirectory()), " -B",
+             " -S"_s, QuoteIfHasSpaces(cmake->GetHomeDirectory()), " -B"_s,
              QuoteIfHasSpaces(cmake->GetHomeOutputDirectory()));
 
   rebuildBFF.ExecArguments = std::move(args);
@@ -1978,6 +2136,7 @@ void cmGlobalFastbuildGenerator::WriteTargets()
     *BuildFileStream << "}\n";
   }
 
+  WriteInstallPrepTargets();
   WriteTestPrepTargets();
 
   if (!this->GetCMakeInstance()->GetIsInTryCompile()) {
@@ -2022,8 +2181,9 @@ void cmGlobalFastbuildGenerator::AddIDEProject(
 {
   auto const& configs = GetConfigNames();
   if (std::find(configs.begin(), configs.end(), config) == configs.end()) {
-    LogMessage(cmStrCat("Config ", config, " doesn't exist, IDE project for ",
-                        target.Name, " won't be generated"));
+    LogMessage(cmStrCat("Config "_s, config,
+                        " doesn't exist, IDE project for "_s, target.Name,
+                        " won't be generated"_s));
     return;
   }
   auto& IDEProject = IDEProjects[target.BaseName];
@@ -2032,8 +2192,9 @@ void cmGlobalFastbuildGenerator::AddIDEProject(
   // VS
   auto& VSProject = IDEProject.first;
   VSProject.Alias = cmStrCat(target.BaseName, FASTBUILD_VS_PROJECT_SUFFIX);
-  VSProject.ProjectOutput = cmStrCat("VisualStudio/Projects/", relativeSubdir,
-                                     '/', target.BaseName, ".vcxproj");
+  VSProject.ProjectOutput =
+    cmStrCat("VisualStudio/Projects/"_s, relativeSubdir, '/', target.BaseName,
+             ".vcxproj"_s);
   VSProject.ProjectBasePath = target.BasePath;
   VSProject.folder = relativeSubdir;
   VSProject.deps = target.PreBuildDependencies;
@@ -2041,8 +2202,8 @@ void cmGlobalFastbuildGenerator::AddIDEProject(
   auto& XCodeProject = IDEProject.second;
   XCodeProject.Alias = target.BaseName + "-xcodeproj";
   XCodeProject.ProjectOutput =
-    cmStrCat("XCode/Projects/", relativeSubdir, '/', target.BaseName,
-             ".xcodeproj/project.pbxproj");
+    cmStrCat("XCode/Projects/"_s, relativeSubdir, '/', target.BaseName,
+             ".xcodeproj/project.pbxproj"_s);
   XCodeProject.ProjectBasePath = target.BasePath;
 
   IDEProjectConfig VSConfig;
@@ -2072,7 +2233,8 @@ bool cmGlobalFastbuildGenerator::Open(std::string const& bindir,
                                       bool dryRun)
 {
 #ifdef _WIN32
-  std::string sln = cmStrCat(bindir, "/VisualStudio/", projectName, ".sln");
+  std::string sln =
+    cmStrCat(bindir, "/VisualStudio/"_s, projectName, ".sln"_s);
 
   if (dryRun) {
     return cmSystemTools::FileExists(sln, true);

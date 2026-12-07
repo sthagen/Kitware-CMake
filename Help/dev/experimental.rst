@@ -86,7 +86,7 @@ Rust Support
 In order to activate support for Rust, set
 
 * variable ``CMAKE_EXPERIMENTAL_RUST`` to
-* value ``b6fdddce-bf66-41a5-bc5f-077f6fa4d2a1``.
+* value ``628f8f9f-d7dc-4a06-9aaf-d4ede4426ddf``.
 
 This UUID may change in future versions of CMake.  Be sure to use the value
 documented here by the source tree of the version of CMake with which you are
@@ -121,7 +121,8 @@ When activated, this experimental feature provides the following:
   SYCL for C++ sources that can reach it.
 
 The SYCL language is supported by Makefile, Ninja, FASTBuild, and Visual Studio
-generators with AdaptiveCpp, SYCL-capable Clang, or IntelLLVM compiler drivers.
+generators with AdaptiveCpp, SYCL-capable Clang, DPClang, or IntelLLVM compiler
+drivers.
 
 :prop_tgt:`SYCL_SEPARABLE_COMPILATION` controls separate compilation of device
 code.  :prop_tgt:`SYCL_RESOLVE_DEVICE_SYMBOLS` controls device linking, including

@@ -7,12 +7,12 @@
 #include <cassert>
 #include <future>
 #include <iostream>
+#include <iterator>
+#include <memory>
 #include <sstream>
 #include <system_error>
 #include <utility>
 
-#include <cm/iterator>
-#include <cm/memory>
 #include <cmext/string_view>
 
 #include <windows.h>
@@ -130,7 +130,7 @@ std::string cmGlobalVisualStudioGenerator::GetRegistryBase()
 
 std::string cmGlobalVisualStudioGenerator::GetRegistryBase(char const* version)
 {
-  return cmStrCat(R"(HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\VisualStudio\)",
+  return cmStrCat(R"(HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\VisualStudio\)"_s,
                   version);
 }
 
@@ -144,14 +144,14 @@ void cmGlobalVisualStudioGenerator::AddExtraIDETargets()
     if (!gen.empty()) {
       // Use no actual command lines so that the target itself is not
       // considered always out of date.
-      auto cc = cm::make_unique<cmCustomCommand>();
+      auto cc = std::make_unique<cmCustomCommand>();
       cc->SetEscapeOldStyle(false);
       cc->SetComment("Build all projects");
       cmTarget* allBuild =
         gen[0]->AddUtilityCommand("ALL_BUILD", true, std::move(cc));
 
       gen[0]->AddGeneratorTarget(
-        cm::make_unique<cmGeneratorTarget>(allBuild, gen[0]));
+        std::make_unique<cmGeneratorTarget>(allBuild, gen[0]));
 
       //
       // Organize in the "predefined targets" folder:
@@ -220,9 +220,9 @@ void cmGlobalVisualStudioGenerator::ConfigureCMakeVisualStudioMacros()
     int res;
     if (!cmSystemTools::FileTimeCompare(src, dst, &res) || res > 0) {
       if (!cmSystemTools::CopyFileAlways(src, dst)) {
-        cmSystemTools::Message(cmStrCat("Could not copy from: ", src,
+        cmSystemTools::Message(cmStrCat("Could not copy from: "_s, src,
                                         "\n"
-                                        "                 to: ",
+                                        "                 to: "_s,
                                         dst, '\n'),
                                "Warning");
       }
@@ -303,8 +303,8 @@ std::string cmGlobalVisualStudioGenerator::GetStartupProjectName(
     root->GetMakefile()->IssueDiagnostic(
       cmDiagnostics::CMD_AUTHOR,
       cmStrCat("Directory property VS_STARTUP_PROJECT specifies target "
-               "'",
-               startup, "' that does not exist.  Ignoring."));
+               "'"_s,
+               startup, "' that does not exist.  Ignoring."_s));
   }
 
   // default, if not specified
@@ -330,7 +330,7 @@ bool IsVisualStudioMacrosFileRegistered(std::string const& macrosFile,
   LONG result = ERROR_SUCCESS;
   DWORD index = 0;
 
-  keyname = cmStrCat(regKeyBase, "\\OtherProjects7");
+  keyname = cmStrCat(regKeyBase, "\\OtherProjects7"_s);
   hkey = nullptr;
   result =
     RegOpenKeyExW(HKEY_CURRENT_USER, cmsys::Encoding::ToWide(keyname).c_str(),
@@ -338,9 +338,9 @@ bool IsVisualStudioMacrosFileRegistered(std::string const& macrosFile,
   if (ERROR_SUCCESS == result) {
     // Iterate the subkeys and look for the values of interest in each subkey:
     wchar_t subkeyname[256];
-    DWORD cch_subkeyname = cm::size(subkeyname);
+    DWORD cch_subkeyname = std::size(subkeyname);
     wchar_t keyclass[256];
-    DWORD cch_keyclass = cm::size(keyclass);
+    DWORD cch_keyclass = std::size(keyclass);
     FILETIME lastWriteTime;
     lastWriteTime.dwHighDateTime = 0;
     lastWriteTime.dwLowDateTime = 0;
@@ -404,8 +404,8 @@ bool IsVisualStudioMacrosFileRegistered(std::string const& macrosFile,
       }
 
       ++index;
-      cch_subkeyname = cm::size(subkeyname);
-      cch_keyclass = cm::size(keyclass);
+      cch_subkeyname = std::size(subkeyname);
+      cch_keyclass = std::size(keyclass);
       lastWriteTime.dwHighDateTime = 0;
       lastWriteTime.dwLowDateTime = 0;
     }
@@ -422,7 +422,7 @@ bool IsVisualStudioMacrosFileRegistered(std::string const& macrosFile,
   // as the name of the next subkey.
   nextAvailableSubKeyName = std::to_string(index);
 
-  keyname = cmStrCat(regKeyBase, "\\RecordingProject7");
+  keyname = cmStrCat(regKeyBase, "\\RecordingProject7"_s);
   hkey = nullptr;
   result =
     RegOpenKeyExW(HKEY_CURRENT_USER, cmsys::Encoding::ToWide(keyname).c_str(),
@@ -468,7 +468,7 @@ void WriteVSMacrosFileRegistryEntry(std::string const& nextAvailableSubKeyName,
                                     std::string const& macrosFile,
                                     std::string const& regKeyBase)
 {
-  std::string keyname = cmStrCat(regKeyBase, "\\OtherProjects7");
+  std::string keyname = cmStrCat(regKeyBase, "\\OtherProjects7"_s);
   HKEY hkey = nullptr;
   LONG result =
     RegOpenKeyExW(HKEY_CURRENT_USER, cmsys::Encoding::ToWide(keyname).c_str(),
@@ -689,10 +689,10 @@ void cmGlobalVisualStudioGenerator::AddSymbolExportCommand(
   cmSystemTools::ReplaceString(obj_dir_expanded, this->GetCMakeCFGIntDir(),
                                configName.c_str());
   cmSystemTools::MakeDirectory(obj_dir_expanded);
-  std::string const objs_file = cmStrCat(obj_dir_expanded, "/objects.txt");
+  std::string const objs_file = cmStrCat(obj_dir_expanded, "/objects.txt"_s);
   cmGeneratedFileStream fout(objs_file.c_str());
   if (!fout) {
-    cmSystemTools::Error(cmStrCat("could not open ", objs_file));
+    cmSystemTools::Error(cmStrCat("could not open "_s, objs_file));
     return;
   }
 
@@ -737,7 +737,7 @@ void cmGlobalVisualStudioGenerator::AddSymbolExportCommand(
   cmValue const nmExecutable =
     gt->Target->GetMakefile()->GetDefinition("CMAKE_NM");
   if (!cmIsOff(nmExecutable) && this->IsClangClToolset()) {
-    commandLines[0].emplace_back(cmStrCat("--nm=", *nmExecutable));
+    commandLines[0].emplace_back(cmStrCat("--nm="_s, *nmExecutable));
   }
   cmCustomCommand command;
   command.SetOutputs(outputs);
@@ -845,7 +845,7 @@ std::set<std::string> cmGlobalVisualStudioGenerator::IsPartOfDefaultBuild(
       // check if target <t> is part of default build
       if (target->GetName() == t) {
         std::string const propertyName =
-          cmStrCat("CMAKE_VS_INCLUDE_", t, "_TO_DEFAULT_BUILD");
+          cmStrCat("CMAKE_VS_INCLUDE_"_s, t, "_TO_DEFAULT_BUILD"_s);
         // inspect CMAKE_VS_INCLUDE_<t>_TO_DEFAULT_BUILD properties
         for (std::string const& i : configs) {
           cmValue propertyValue =
@@ -876,7 +876,7 @@ std::set<std::string> cmGlobalVisualStudioGenerator::IsPartOfDefaultBuild(
 std::string cmGlobalVisualStudioGenerator::GetGUID(
   std::string const& name) const
 {
-  std::string const& guidStoreName = cmStrCat(name, "_GUID_CMAKE");
+  std::string const& guidStoreName = cmStrCat(name, "_GUID_CMAKE"_s);
   if (cmValue storedGUID =
         this->CMakeInstance->GetCacheDefinition(guidStoreName)) {
     return *storedGUID;
@@ -983,7 +983,7 @@ cm::VS::Solution cmGlobalVisualStudioGenerator::CreateSolution(
       }
       for (std::string const& config : solution.Configs) {
         cmList mapConfig{ gt->GetProperty(cmStrCat(
-          "MAP_IMPORTED_CONFIG_", cmSystemTools::UpperCase(config))) };
+          "MAP_IMPORTED_CONFIG_"_s, cmSystemTools::UpperCase(config))) };
         addProjectConfig(config, !mapConfig.empty() ? mapConfig[0] : config);
       }
       cmValue platformMapping = gt->GetProperty("VS_PLATFORM_MAPPING");
@@ -1124,7 +1124,7 @@ cm::VS::Solution cmGlobalVisualStudioGenerator::CreateSolution(
       solution.PropertyGroups.emplace_back(pgExtensibilityGlobals);
     }
     std::string const solutionGuid =
-      this->GetGUID(cmStrCat(root->GetProjectName(), ".sln"));
+      this->GetGUID(cmStrCat(root->GetProjectName(), ".sln"_s));
     pgExtensibilityGlobals->Map.emplace("SolutionGuid",
                                         cmStrCat('{', solutionGuid, '}'));
 
@@ -1154,7 +1154,7 @@ std::string cmGlobalVisualStudioGenerator::GetSLNFile(
   if (!slnFile.empty()) {
     slnFile.push_back('/');
   }
-  slnFile = cmStrCat(std::move(slnFile), projectName, ".sln");
+  slnFile = cmStrCat(std::move(slnFile), projectName, ".sln"_s);
   if (this->Version >= cm::VS::Version::VS18) {
     slnFile += "x";
   }

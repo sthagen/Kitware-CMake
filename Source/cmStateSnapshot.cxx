@@ -6,11 +6,11 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <iterator>
 #include <set>
 #include <string>
 #include <unordered_map>
 
-#include <cm/iterator>
 #include <cmext/algorithm>
 
 #include "cmDefinitions.h"
@@ -400,7 +400,7 @@ bool cmStateSnapshot::IsInitialized(std::string const& name) const
 void cmStateSnapshot::SetDefinition(std::string const& name,
                                     cm::string_view value)
 {
-  this->Position->Vars->Set(name, value);
+  this->Position->Vars->Set(name, std::string(value));
 }
 
 void cmStateSnapshot::RemoveDefinition(std::string const& name)
@@ -417,7 +417,8 @@ std::vector<std::string> cmStateSnapshot::ClosureKeys() const
 std::vector<std::string> cmStateSnapshot::LocalKeys() const
 {
   std::vector<std::string> keys = cmDefinitions::ClosureKeys(
-    this->Position->Vars, this->Position->ScopeParent->Vars);
+    this->Position->Vars, this->Position->ScopeParent->Vars,
+    cmDefinitions::UnsetKeys::Include);
 
   // Remove keys that are the same in the parent scope to avoid propagating
   // logic meant to restore variables back to their original value.
@@ -453,7 +454,7 @@ bool cmStateSnapshot::RaiseScope(std::string const& var, char const* varDef)
     return true;
   }
   // First localize the definition in the current scope.
-  cmDefinitions::Raise(var, this->Position->Vars, this->Position->Root);
+  cmDefinitions::Lower(var, this->Position->Vars, this->Position->Root);
 
   // Now update the definition in the parent scope.
   if (varDef) {
@@ -504,7 +505,7 @@ void InitializeContentFromParent(T& parentContent, T& thisContent,
 {
   auto parentEnd = parentContent.end();
 
-  auto parentRbegin = cm::make_reverse_iterator(parentEnd);
+  auto parentRbegin = std::make_reverse_iterator(parentEnd);
   auto parentRend = parentContent.rend();
   parentRbegin =
     std::find(parentRbegin, parentRend, cmStateDetail::PropertySentinel);

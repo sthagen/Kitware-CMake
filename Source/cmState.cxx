@@ -6,9 +6,11 @@
 #include <array>
 #include <cassert>
 #include <cstdlib>
+#include <memory>
 #include <utility>
 
-#include <cm/memory>
+#include <cmext/algorithm>
+#include <cmext/string_view>
 
 #include "cmsys/RegularExpression.hxx"
 
@@ -38,8 +40,9 @@ cmState::cmState(Role role, TryCompile isTryCompile)
   : StateRole(role)
   , IsTryCompile(isTryCompile)
 {
-  this->CacheManager = cm::make_unique<cmCacheManager>();
-  this->GlobVerificationManager = cm::make_unique<cmGlobVerificationManager>();
+  this->CacheManager = std::make_unique<cmCacheManager>();
+  this->GlobVerificationManager =
+    std::make_unique<cmGlobVerificationManager>();
 }
 
 cmState::~cmState() = default;
@@ -409,7 +412,7 @@ void cmState::SetIsGeneratorMultiConfig(bool b)
 void cmState::AddBuiltinCommand(std::string const& name, Command command)
 {
   assert(name == cmSystemTools::LowerCase(name));
-  assert(this->BuiltinCommands.find(name) == this->BuiltinCommands.end());
+  assert(!cm::contains(this->BuiltinCommands, name));
   this->BuiltinCommands.emplace(
     name,
     CommandDescriptor{ cmStateEnums::CommandType::Function,
@@ -469,7 +472,7 @@ void cmState::AddDisallowedCommand(std::string const& name,
       switch (mf.GetPolicyStatus(policy)) {
         case cmPolicies::WARN:
           mf.IssuePolicyWarning(policy, {}, additionalWarning);
-          CM_FALLTHROUGH;
+          [[fallthrough]];
         case cmPolicies::OLD:
           break;
         case cmPolicies::NEW:
@@ -544,11 +547,11 @@ bool cmState::AddScriptedCommand(std::string const& name,
 {
   std::string sName = cmSystemTools::LowerCase(name);
 
-  if (this->FlowControlCommands.count(sName)) {
+  if (cm::contains(this->FlowControlCommands, sName)) {
     mf.GetCMakeInstance()->IssueMessage(
       MessageType::FATAL_ERROR,
-      cmStrCat("Built-in flow control command \"", sName,
-               "\" cannot be overridden."),
+      cmStrCat("Built-in flow control command \""_s, sName,
+               "\" cannot be overridden."_s),
       command.Backtrace);
     cmSystemTools::SetFatalErrorOccurred();
     return false;

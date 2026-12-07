@@ -5,6 +5,8 @@ include(RunCMake)
 # Remove any proxy configuration that may change behavior.
 unset(ENV{http_proxy})
 unset(ENV{https_proxy})
+# Make git config write to the test repositories rather than this file.
+unset(ENV{GIT_CONFIG})
 
 if(RunCMake_GENERATOR STREQUAL "Borland Makefiles" OR
    RunCMake_GENERATOR STREQUAL "Watcom WMake")
@@ -253,6 +255,22 @@ if(GIT_EXECUTABLE)
   # on some platforms. It may go to stdout or stderr, so force it to be merged.
   set(RunCMake_TEST_OUTPUT_MERGE TRUE)
   run_cmake(FetchGitRefs)
+  # GIT_CONFIG_COUNT needs git 2.31 or later.
+  if(GIT_VERSION_STRING VERSION_GREATER_EQUAL 2.31)
+    run_cmake(FetchGitRemoteName)
+  endif()
+  # Fetching a commit by its hash needs git 2.5 or later.
+  if(GIT_VERSION_STRING VERSION_GREATER_EQUAL 2.5)
+    run_cmake(FetchGitShallowHash)
+  endif()
+  # Cloning only that commit needs git 2.6 or later.
+  if(GIT_VERSION_STRING VERSION_GREATER_EQUAL 2.6)
+    run_cmake(FetchGitShallowCommit)
+  endif()
+  # git checkout <tree-ish> -- needs git 1.8.5 or later.
+  if(GIT_VERSION_STRING VERSION_GREATER_EQUAL 1.8.5)
+    run_cmake(FetchGitUpdatePath)
+  endif()
   unset(RunCMake_TEST_OUTPUT_MERGE)
 
   run_cmake(TLSVersionBadArg)

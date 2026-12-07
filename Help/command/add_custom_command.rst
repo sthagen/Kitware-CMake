@@ -253,9 +253,23 @@ Generating Files
     Furthermore, this option is allowed only if policy :policy:`CMP0171`
     is set to ``NEW``.
 
+    Like ``all``, the ``codegen`` target exists per directory and skips
+    targets and directories marked ``EXCLUDE_FROM_ALL``.  It follows
+    :command:`add_dependencies`: the dependencies' ``CODEGEN`` commands are
+    also run, but their other commands are not, unless the depending target
+    has ``CODEGEN`` commands of its own, in which case the dependencies are
+    built in full first.
+
     This keyword cannot be used with ``APPEND`` (see policy :policy:`CMP0175`).
     It can only be set on the first call to ``add_custom_command(OUTPUT...)``
     for the output files.
+
+    .. versionchanged:: 4.5
+      When using the ``CODEGEN`` option, arguments to ``OUTPUT`` may use
+      a restricted set of
+      :manual:`generator expressions <cmake-generator-expressions(7)>`.
+      :ref:`Target-dependent expressions <Target-Dependent Expressions>`
+      are not permitted.
 
   ``IMPLICIT_DEPENDS``
     Request scanning of implicit dependencies of an input file.
@@ -270,7 +284,8 @@ Generating Files
 
     .. note::
 
-      This option cannot be specified at the same time as ``DEPFILE`` option.
+      This option cannot be specified at the same time as the ``DEPFILE`` or
+      ``CODEGEN`` options.
 
   ``JOB_POOL``
     .. versionadded:: 3.15
@@ -350,6 +365,11 @@ Generating Files
     .. versionchanged:: 3.30
       The output file path may now use ``#`` characters, except
       when using the :generator:`Borland Makefiles` generator.
+
+    .. versionchanged:: 4.5
+      Arguments to ``OUTPUT`` may use the aforementioned restricted set of
+      :manual:`generator expressions <cmake-generator-expressions(7)>` when
+      using the ``CODEGEN`` option.
 
   ``USES_TERMINAL``
     .. versionadded:: 3.2
@@ -656,6 +676,10 @@ Build Events
   All other keywords shown in the signature above have the same meaning as they
   do for the :command:`add_custom_command(OUTPUT)` form of the command.
   At least one ``COMMAND`` must be given, see policy :policy:`CMP0175`.
+
+  If multiple custom commands are added to the same build event of the same
+  target, they are executed sequentially in the order of the calls to
+  ``add_custom_command``.
 
 .. note::
   Because generator expressions can be used in custom commands,

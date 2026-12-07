@@ -6,11 +6,10 @@
 #  include <cstddef>
 #  include <cstdlib>
 #  include <ios>
+#  include <memory>
 #  include <streambuf>
 #  include <utility>
 #  include <vector>
-
-#  include <cm/memory>
 
 #  include <windows.h>
 
@@ -37,7 +36,7 @@ public:
   {
   }
 
-  ~ConsoleBuf() throw() override {}
+  ~ConsoleBuf() noexcept override {}
 
 protected:
   HANDLE console_ = nullptr;
@@ -54,7 +53,7 @@ public:
   {
   }
 
-  ~ConsoleBufRead() throw() override {}
+  ~ConsoleBufRead() noexcept override {}
 
 protected:
   // Called to read an input character when the input buffer may be empty.
@@ -90,8 +89,7 @@ protected:
                               nullptr, 0, nullptr, nullptr)) {
       this->Buf_.resize(nlen);
       if (WideCharToMultiByte(CP_UTF8, 0, this->TmpW_.data(), int(wlen),
-                              this->Buf_.data(), int(nlen), nullptr,
-                              nullptr)) {
+                              this->Buf_.data(), nlen, nullptr, nullptr)) {
         // The converted content is now in the input buffer.
         this->setg_();
 
@@ -128,7 +126,7 @@ public:
     this->setp_();
   }
 
-  ~ConsoleBufWrite() throw() override { sync(); }
+  ~ConsoleBufWrite() noexcept override { sync(); }
 
 protected:
   // Called to sync input and output buffers with the underlying device.
@@ -181,7 +179,7 @@ protected:
                                        nullptr, 0)) {
       this->TmpW_.resize(wlen);
       if (MultiByteToWideChar(CP_UTF8, 0, this->pbase(), int(nlen),
-                              this->TmpW_.data(), int(wlen)) &&
+                              this->TmpW_.data(), wlen) &&
           WriteConsoleW(this->console_, this->TmpW_.data(), wlen, nullptr,
                         nullptr)) {
         result = traits_type::not_eof(ch);
@@ -290,7 +288,7 @@ Console::Impl::RAII::RAII(IStream& is)
       GetConsoleCP() != CP_UTF8) {
     // The input stream reads from a console whose input code page is not
     // UTF-8.  Use a ConsoleBufRead to read wide-character encoding.
-    this->ConsoleBuf_ = cm::make_unique<ConsoleBufRead>(is.Console(), mode);
+    this->ConsoleBuf_ = std::make_unique<ConsoleBufRead>(is.Console(), mode);
   }
   this->Init();
 }
@@ -303,7 +301,7 @@ Console::Impl::RAII::RAII(OStream& os)
       GetConsoleOutputCP() != CP_UTF8) {
     // The output stream writes to a console whose output code page is not
     // UTF-8.  Use a ConsoleBufWrite to write wide-character encoding.
-    this->ConsoleBuf_ = cm::make_unique<ConsoleBufWrite>(os.Console());
+    this->ConsoleBuf_ = std::make_unique<ConsoleBufWrite>(os.Console());
   }
   this->Init();
 }
@@ -345,7 +343,7 @@ Console::Impl::Impl()
 Console::Impl::~Impl() = default;
 
 Console::Console()
-  : Impl_(cm::make_unique<Impl>())
+  : Impl_(std::make_unique<Impl>())
 {
 }
 #else

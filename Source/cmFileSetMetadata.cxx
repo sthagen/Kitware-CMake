@@ -42,7 +42,7 @@ Visibility VisibilityFromName(cm::string_view name, cmMakefile* mf)
   if (name == "PRIVATE"_s) {
     return Visibility::Private;
   }
-  auto msg = cmStrCat("File set visibility \"", name, "\" is not valid.");
+  auto msg = cmStrCat("File set visibility \""_s, name, "\" is not valid."_s);
   if (mf) {
     mf->IssueMessage(MessageType::FATAL_ERROR, msg);
   } else {
@@ -181,7 +181,7 @@ bool IsKnownType(cm::string_view type)
 bool IsValidName(cm::string_view name)
 {
   cmsys::RegularExpressionMatch match;
-  return ValidNameRegex.find(name.data(), match);
+  return ValidNameRegex.find(name.data(), name.size(), match);
 }
 }
 }

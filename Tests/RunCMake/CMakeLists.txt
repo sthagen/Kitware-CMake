@@ -203,8 +203,11 @@ if(NOT CMAKE_GENERATOR MATCHES "Visual Studio|Xcode")
 endif()
 add_executable(detect_jobserver detect_jobserver.c)
 if(CMAKE_GENERATOR MATCHES "Make")
-  add_executable(fake_make Make/fake_make.c)
-  add_RunCMake_test(Make -DMAKE_IS_GNU=${MAKE_IS_GNU} -DDETECT_JOBSERVER=$<TARGET_FILE:detect_jobserver> -DFAKE_MAKE=$<TARGET_FILE:fake_make>)
+  if(CMAKE_Fortran_COMPILER)
+    list(APPEND Make_ARGS -DCMake_TEST_Fortran=1)
+  endif()
+  add_RunCMake_test(Make -DMAKE_IS_GNU=${MAKE_IS_GNU} -DDETECT_JOBSERVER=$<TARGET_FILE:detect_jobserver>)
+  set_property(TEST RunCMake.Make APPEND PROPERTY LABELS "Fortran")
 endif()
 unset(ninja_test_with_qt_version)
 unset(ninja_qt_args)
@@ -292,6 +295,9 @@ if(CMAKE_GENERATOR MATCHES "Ninja")
     -DRunCMake_GENERATOR_IS_MULTI_CONFIG=${_isMultiConfig})
 endif()
 add_RunCMake_test(InstallParallel)
+if(CMAKE_GENERATOR MATCHES "Make|Ninja|FASTBuild")
+  add_RunCMake_test(InstallPrep)
+endif()
 add_RunCMake_test(CTest)
 add_RunCMake_test(CTestLaunch)
 
@@ -380,6 +386,7 @@ add_RunCMake_test(BuildDepends
   -DCMAKE_C_COMPILER_ID=${CMAKE_C_COMPILER_ID}
   -DCMAKE_C_LINK_DEPENDS_USE_COMPILER=${CMAKE_C_LINK_DEPENDS_USE_COMPILER}
   -DCMake_TEST_BuildDepends_GNU_AS=${CMake_TEST_BuildDepends_GNU_AS}
+  -DCMake_TEST_CUDA=${CMake_TEST_CUDA}
   )
 set_property(TEST RunCMake.BuildDepends APPEND PROPERTY LABELS "Fortran")
 add_RunCMake_test(BuiltinTargets)
@@ -461,10 +468,12 @@ if(CMAKE_GENERATOR MATCHES "Make|Ninja|FASTBuild")
     add_RunCMake_test(Instrumentation${variant}
       TEST_DIR Instrumentation
       -DPython_EXECUTABLE=${Python_EXECUTABLE}
+      -DPython_VERSION=${Python_VERSION}
       -DCMAKE_C_COMPILER_ID=${CMAKE_C_COMPILER_ID}
       -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}
       -DCMAKE_C_COMPILER_VERSION=${CMAKE_C_COMPILER_VERSION}
       -DCMAKE_EXECUTABLE_SUFFIX=${CMAKE_EXECUTABLE_SUFFIX}
+      -DCMAKE_HOST_SYSTEM_VERSION=${CMAKE_HOST_SYSTEM_VERSION}
       -DCMake_TEST_JSON_SCHEMA=${CMake_TEST_JSON_SCHEMA}
       -DCMake_TEST_INSTRUMENTATION_VARIANT=${variant}
     )
@@ -546,6 +555,22 @@ if(CMake_TEST_FindPython2 OR CMake_TEST_FindPython2_SABIModule OR CMake_TEST_Fin
   set_property(TEST RunCMake.FindPython.Various PROPERTY LABELS Python2 Python3)
 endif()
 add_RunCMake_test(FindBoost)
+if(CMake_TEST_FindBISON)
+  find_package(BISON QUIET)
+  if(BISON_FOUND)
+    add_RunCMake_test(FindBISON
+      -DBISON_EXECUTABLE=${BISON_EXECUTABLE}
+      )
+  endif()
+endif()
+if(CMake_TEST_FindFLEX)
+  find_package(FLEX QUIET)
+  if(FLEX_FOUND)
+    add_RunCMake_test(FindFLEX
+      -DFLEX_EXECUTABLE=${FLEX_EXECUTABLE}
+      )
+  endif()
+endif()
 add_RunCMake_test(FindLua)
 add_RunCMake_test(FindTCL)
 if(CMake_TEST_FindRuby)
@@ -555,6 +580,15 @@ if(CMake_TEST_FindRuby)
     )
 endif()
 add_RunCMake_test(FindOpenGL)
+if(CMake_TEST_FindOpenMP_C AND CMake_TEST_FindOpenMP_CXX
+    AND CMAKE_C_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$"
+    AND NOT WIN32 AND CMAKE_GENERATOR MATCHES "Make|Ninja")
+  set(CMake_TEST_FindOpenMP_OFFLOAD 1)
+else()
+  set(CMake_TEST_FindOpenMP_OFFLOAD 0)
+endif()
+add_RunCMake_test(FindOpenMP -DCMAKE_C_COMPILER_ID=${CMAKE_C_COMPILER_ID}
+  -DCMake_TEST_FindOpenMP_OFFLOAD=${CMake_TEST_FindOpenMP_OFFLOAD})
 add_RunCMake_test(FindTclStub)
 add_RunCMake_test(InitialFlags)
 if(CMake_TEST_FindOpenSSL)
@@ -647,6 +681,7 @@ endif()
 
 add_RunCMake_test(LinkItemValidation)
 add_RunCMake_test(LinkStatic)
+add_RunCMake_test(ListFileCoverage)
 add_RunCMake_test(ARCHIVER-prefix -DCMAKE_C_COMPILER_ID=${CMAKE_C_COMPILER_ID})
 if(CMAKE_CXX_COMPILER_ID MATCHES "^(Cray|PGI|NVHPC|XL|XLClang|IBMClang|Fujitsu|FujitsuClang)$")
   add_RunCMake_test(MetaCompileFeatures)
@@ -658,6 +693,7 @@ if(MSVC)
   add_RunCMake_test(MSVCRuntimeTypeInfo)
   add_RunCMake_test(MSVCDebugInformationFormat)
 endif()
+add_RunCMake_test(EMBTClang)
 if(XCODE_VERSION)
   set(ObjectLibrary_ARGS -DXCODE_VERSION=${XCODE_VERSION})
 endif()
@@ -723,6 +759,14 @@ add_RunCMake_test(ToolchainSkipsChecks
 if(NOT CMake_TEST_EXTERNAL_CMAKE)
   set(Tutorial_ARGS TEST_DIR Tutorial -DTutorial_SOURCE_DIR=${CMake_SOURCE_DIR}/Help/guide/tutorial)
   add_RunCMake_test(Tutorial ${Tutorial_ARGS})
+  if(Python_EXECUTABLE AND Python_VERSION VERSION_GREATER_EQUAL 3.7)
+    add_RunCMake_test(CTestDashboardGuide
+      -DGuide_SOURCE_DIR=${CMake_SOURCE_DIR}/Help/guide/ctest-dashboard-client
+      -DPython_EXECUTABLE=${Python_EXECUTABLE}
+      -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}
+      -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
+    )
+  endif()
 endif()
 
 add_RunCMake_test(find_dependency)
@@ -743,6 +787,33 @@ if((CMAKE_C_COMPILER_ID MATCHES "AppleClang|MSVC"
   add_RunCMake_test(LinkWarningAsError)
 endif()
 add_RunCMake_test(CompileFeatures -DCMake_NO_C_STANDARD=${CMake_NO_C_STANDARD} -DCMake_NO_CXX_STANDARD=${CMake_NO_CXX_STANDARD})
+if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC"
+    OR (CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
+      AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC"))
+  add_RunCMake_test(CMP0231
+    -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
+    -DCMAKE_CXX_COMPILER_ID=${CMAKE_CXX_COMPILER_ID}
+    -DCMAKE_CXX_COMPILER_VERSION=${CMAKE_CXX_COMPILER_VERSION}
+    -DCMAKE_CXX_STANDARD_DEFAULT=${CMAKE_CXX_STANDARD_DEFAULT})
+endif()
+if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+  add_RunCMake_test(CMP0232
+    -DCMAKE_CXX_COMPILER_VERSION=${CMAKE_CXX_COMPILER_VERSION})
+endif()
+if(CMAKE_C_COMPILER_ID STREQUAL "MSVC" OR
+    (CMAKE_C_COMPILER_ID STREQUAL "Clang" AND
+     CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC"))
+  add_RunCMake_test(CMP0233
+    -DCMAKE_C_COMPILER_ID=${CMAKE_C_COMPILER_ID}
+    -DCMAKE_C_COMPILER_VERSION=${CMAKE_C_COMPILER_VERSION}
+    -DCMAKE_C_STANDARD_LATEST=${CMAKE_C_STANDARD_LATEST})
+endif()
+if(CMAKE_C_COMPILER_ID STREQUAL "MSVC" AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+  add_RunCMake_test(CMP0234
+    -DCMAKE_C_COMPILER_VERSION=${CMAKE_C_COMPILER_VERSION}
+    -DCMAKE_C_STANDARD_LATEST=${CMAKE_C_STANDARD_LATEST}
+    -DCMAKE_CXX_COMPILER_VERSION=${CMAKE_CXX_COMPILER_VERSION})
+endif()
 add_RunCMake_test(Policy)
 add_RunCMake_test(PolicyScope)
 add_RunCMake_test(Diagnostics)
@@ -825,7 +896,10 @@ if(COVERAGE_COMMAND)
   add_RunCMake_test(ctest_coverage -DCOVERAGE_COMMAND=${COVERAGE_COMMAND})
 endif()
 add_RunCMake_test(ctest_start)
-add_RunCMake_test(ctest_submit)
+add_RunCMake_test(ctest_submit
+  -DPython_EXECUTABLE=${Python_EXECUTABLE}
+  -DPython_VERSION=${Python_VERSION}
+)
 add_RunCMake_test(ctest_test
   -DIMAGE_DIR=${CMAKE_SOURCE_DIR}/Utilities/Sphinx/static
 )
@@ -894,7 +968,7 @@ add_RunCMake_test(option)
 add_RunCMake_test(PrintHelpers)
 add_RunCMake_test(project -DCMake_TEST_RESOURCES=${CMake_TEST_RESOURCES})
 add_RunCMake_test(project_injected)
-add_RunCMake_test(property_init)
+add_RunCMake_test(property_init -DCMake_SOURCE_DIR=${CMake_SOURCE_DIR})
 add_RunCMake_test(DependencyProviders)
 add_RunCMake_test(return)
 add_RunCMake_test(SarifOutput)
@@ -1152,6 +1226,7 @@ add_RunCMake_test(target_link_libraries-LINK_LIBRARY -DCMAKE_SYSTEM_NAME=${CMAKE
                                                      -DMSVC_VERSION=${MSVC_VERSION}
                                                      -DXCODE=${XCODE}
                                                      -DXCODE_VERSION=${XCODE_VERSION}
+                                                     -DCMake_TEST_OBJC=${CMake_TEST_OBJC}
                                                      -DCMAKE_SHARED_LIBRARY_PREFIX=${CMAKE_SHARED_LIBRARY_PREFIX}
                                                      -DCMAKE_SHARED_LIBRARY_SUFFIX=${CMAKE_SHARED_LIBRARY_SUFFIX}
                                                      -DCMAKE_IMPORT_LIBRARY_PREFIX=${CMAKE_IMPORT_LIBRARY_PREFIX}
@@ -1190,21 +1265,25 @@ add_RunCMake_test(target_compile_options
   )
 add_RunCMake_test(target_include_directories)
 add_RunCMake_test(target_sources)
-add_RunCMake_test(CheckCompilerFlag   -DCMake_TEST_CUDA=${CMake_TEST_CUDA}
+add_RunCMake_test(CheckCompilerFlag   -DCMAKE_C_COMPILER_ID=${CMAKE_C_COMPILER_ID}
+                                      -DCMake_TEST_CUDA=${CMake_TEST_CUDA}
                                       -DCMake_TEST_SYCL=${CMake_TEST_SYCL}
                                       -DCMake_TEST_ISPC=${CMake_TEST_ISPC}
                                       -DCMAKE_Fortran_COMPILER_ID=${CMAKE_Fortran_COMPILER_ID}
+                                      -DCMake_TEST_OBJC=${CMake_TEST_OBJC}
                                       -DCMake_TEST_HIP=${CMake_TEST_HIP}
                                       -DCMake_TEST_Swift=${CMake_TEST_Swift})
 add_RunCMake_test(CheckSourceCompiles -DCMake_TEST_CUDA=${CMake_TEST_CUDA}
                                       -DCMake_TEST_SYCL=${CMake_TEST_SYCL}
                                       -DCMake_TEST_ISPC=${CMake_TEST_ISPC}
                                       -DCMAKE_Fortran_COMPILER_ID=${CMAKE_Fortran_COMPILER_ID}
+                                      -DCMake_TEST_OBJC=${CMake_TEST_OBJC}
                                       -DCMake_TEST_HIP=${CMake_TEST_HIP}
                                       -DCMake_TEST_Swift=${CMake_TEST_Swift})
 add_RunCMake_test(CheckSourceRuns     -DCMake_TEST_CUDA=${CMake_TEST_CUDA}
                                       -DCMake_TEST_SYCL=${CMake_TEST_SYCL}
                                       -DCMAKE_Fortran_COMPILER_ID=${CMAKE_Fortran_COMPILER_ID}
+                                      -DCMake_TEST_OBJC=${CMake_TEST_OBJC}
                                       -DCMake_TEST_HIP=${CMake_TEST_HIP})
 set_property(TEST RunCMake.CheckCompilerFlag
                   RunCMake.CheckSourceCompiles
@@ -1302,9 +1381,7 @@ endif()
 add_RunCMake_test(ExternalProject-CMP0225)
 add_RunCMake_test(FetchContent)
 add_RunCMake_test(FetchContent_find_package)
-if(CMake_TEST_CLANG_COVERAGE)
-  add_RunCMake_test(CTestCoverage -DCMake_TEST_CLANG_COVERAGE=${CMake_TEST_CLANG_COVERAGE})
-endif()
+add_RunCMake_test(CTestCoverage -DCMake_TEST_CLANG_COVERAGE=${CMake_TEST_CLANG_COVERAGE})
 set(CTestCommandLine_ARGS
   -DPython_EXECUTABLE=${Python_EXECUTABLE}
   -DCMake_TEST_JSON_SCHEMA=${CMake_TEST_JSON_SCHEMA}
@@ -1421,18 +1498,24 @@ if("${CMAKE_GENERATOR}" MATCHES "Make|Ninja|FASTBuild")
     list(APPEND CompilerLauncher_ARGS -DCMake_TEST_ISPC=${CMake_TEST_ISPC})
     list(APPEND ToolchainWrappers_ARGS -DCMake_TEST_ISPC=${CMake_TEST_ISPC})
   endif()
+  if(DEFINED CMake_TEST_Rust)
+    list(APPEND CompilerLauncher_ARGS -DCMake_TEST_Rust=${CMake_TEST_Rust})
+  endif()
+  if(DEFINED CMake_TEST_Swift)
+    list(APPEND LauncherCommon_ARGS -DCMake_TEST_Swift=${CMake_TEST_Swift})
+  endif()
   add_RunCMake_test(CompilerLauncher)
   set_property(TEST RunCMake.CompilerLauncher APPEND
-    PROPERTY LABELS "CUDA" "HIP" "ISPC" "Fortran" "SYCL")
+    PROPERTY LABELS "CUDA" "HIP" "ISPC" "Fortran" "SYCL" "Rust" "Swift")
   add_RunCMake_test(LinkerLauncher)
   set_property(TEST RunCMake.LinkerLauncher APPEND
-    PROPERTY LABELS "CUDA" "HIP" "Fortran" "SYCL")
+    PROPERTY LABELS "CUDA" "HIP" "Fortran" "SYCL" "Swift")
   # FIXME(#27402,#28110): FASTBuild doesn't currently support this feature, but
   # it should.
   if (NOT "${CMAKE_GENERATOR}" STREQUAL "FASTBuild")
     add_RunCMake_test(ToolchainWrappers)
     set_property(TEST RunCMake.ToolchainWrappers APPEND
-      PROPERTY LABELS "CUDA" "HIP" "ISPC" "Fortran" "SYCL")
+      PROPERTY LABELS "CUDA" "HIP" "ISPC" "Fortran" "SYCL" "Swift")
   endif()
 endif()
 
@@ -1454,6 +1537,7 @@ set(cpack_tests
   DEB.MD5SUMS
   DEB.DEB_PACKAGE_VERSION_BACK_COMPATIBILITY
   DEB.DEB_DESCRIPTION
+  DEB.DEB_COMPRESSION_TYPE
   DEB.PROJECT_META
   DEB.COMPONENT_WITH_SPECIAL_CHARS
   DEB.MULTIARCH
@@ -1606,6 +1690,7 @@ if(CMake_TEST_CPACK_WIX3 OR CMake_TEST_CPACK_WIX4)
   add_RunCMake_test(CPack_WIX
     -DCMake_TEST_CPACK_WIX3=${CMake_TEST_CPACK_WIX3}
     -DCMake_TEST_CPACK_WIX4=${CMake_TEST_CPACK_WIX4}
+    -DCMake_TEST_CPACK_WIX_VALIDATE=${CMake_TEST_CPACK_WIX_VALIDATE}
     )
 endif()
 
@@ -1663,8 +1748,10 @@ add_RunCMake_test("CTestCommandExpandLists")
 
 add_RunCMake_test(PrecompileHeaders -DCMAKE_C_COMPILER_ID=${CMAKE_C_COMPILER_ID}
   -DCMAKE_C_SIMULATE_ID=${CMAKE_C_SIMULATE_ID}
-  -DCMAKE_C_COMPILER_VERSION=${CMAKE_C_COMPILER_VERSION})
-add_RunCMake_test(PrecompileHeaders-Reuse -DCMAKE_C_COMPILER_ID=${CMAKE_C_COMPILER_ID})
+  -DCMAKE_C_COMPILER_VERSION=${CMAKE_C_COMPILER_VERSION}
+  -DMSVC_VERSION=${MSVC_VERSION})
+add_RunCMake_test(PrecompileHeaders-Reuse -DCMAKE_C_COMPILER_ID=${CMAKE_C_COMPILER_ID}
+  -DMSVC_VERSION=${MSVC_VERSION})
 
 # This test can take a long time due to the number of test cases.
 # Provide an option to customize it.
@@ -1672,9 +1759,17 @@ if(DEFINED CMake_TEST_PrecompileHeaders_TIMEOUT)
   set_property(TEST RunCMake.PrecompileHeaders PROPERTY TIMEOUT ${CMake_TEST_PrecompileHeaders_TIMEOUT})
 endif()
 
-add_RunCMake_test(UnityBuild -DCMake_TEST_OBJC=${CMake_TEST_OBJC} -DCMake_TEST_CUDA=${CMake_TEST_CUDA})
+if (CMAKE_Fortran_COMPILER)
+  list(APPEND UnityBuild_ARGS
+    -DCMake_TEST_Fortran=1
+  )
+endif()
+add_RunCMake_test(UnityBuild
+  -DCMake_TEST_OBJC=${CMake_TEST_OBJC}
+  -DCMake_TEST_CUDA=${CMake_TEST_CUDA}
+)
 set_property(TEST RunCMake.UnityBuild APPEND
-  PROPERTY LABELS "CUDA")
+  PROPERTY LABELS "CUDA;Fortran")
 
 add_RunCMake_test(CMakePresets
   -DPython_EXECUTABLE=${Python_EXECUTABLE}

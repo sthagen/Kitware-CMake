@@ -8,12 +8,12 @@
 #include <cstdio>
 #include <functional>
 #include <iterator>
+#include <memory>
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
-#include <cm/memory>
 #include <cm/optional>
 #include <cm/string_view>
 #include <cmext/algorithm>
@@ -76,7 +76,7 @@ cmMakefileTargetGenerator::cmMakefileTargetGenerator(cmGeneratorTarget* target)
   }
   switch (this->GeneratorTarget->GetPolicyStatusCMP0113()) {
     case cmPolicies::WARN:
-      CM_FALLTHROUGH;
+      [[fallthrough]];
     case cmPolicies::OLD:
       this->CMP0113New = false;
       break;
@@ -85,7 +85,7 @@ cmMakefileTargetGenerator::cmMakefileTargetGenerator(cmGeneratorTarget* target)
       break;
   }
   this->MacOSXContentGenerator =
-    cm::make_unique<MacOSXContentGeneratorType>(this);
+    std::make_unique<MacOSXContentGeneratorType>(this);
 }
 
 cmMakefileTargetGenerator::~cmMakefileTargetGenerator() = default;
@@ -97,17 +97,17 @@ std::unique_ptr<cmMakefileTargetGenerator> cmMakefileTargetGenerator::New(
 
   switch (tgt->GetType()) {
     case cm::TargetType::EXECUTABLE:
-      result = cm::make_unique<cmMakefileExecutableTargetGenerator>(tgt);
+      result = std::make_unique<cmMakefileExecutableTargetGenerator>(tgt);
       break;
     case cm::TargetType::STATIC_LIBRARY:
     case cm::TargetType::SHARED_LIBRARY:
     case cm::TargetType::MODULE_LIBRARY:
     case cm::TargetType::OBJECT_LIBRARY:
-      result = cm::make_unique<cmMakefileLibraryTargetGenerator>(tgt);
+      result = std::make_unique<cmMakefileLibraryTargetGenerator>(tgt);
       break;
     case cm::TargetType::INTERFACE_LIBRARY:
     case cm::TargetType::UTILITY:
-      result = cm::make_unique<cmMakefileUtilityTargetGenerator>(tgt);
+      result = std::make_unique<cmMakefileUtilityTargetGenerator>(tgt);
       break;
     default:
       return result;
@@ -173,20 +173,20 @@ void cmMakefileTargetGenerator::CreateRuleFile()
   cmSystemTools::MakeDirectory(this->TargetBuildDirectoryFull);
 
   // Construct the rule file name.
-  this->BuildFileName = cmStrCat(this->TargetBuildDirectory, "/build.make");
+  this->BuildFileName = cmStrCat(this->TargetBuildDirectory, "/build.make"_s);
   this->BuildFileNameFull =
-    cmStrCat(this->TargetBuildDirectoryFull, "/build.make");
+    cmStrCat(this->TargetBuildDirectoryFull, "/build.make"_s);
 
   // Construct the rule file name.
   this->ProgressFileNameFull =
-    cmStrCat(this->TargetBuildDirectoryFull, "/progress.make");
+    cmStrCat(this->TargetBuildDirectoryFull, "/progress.make"_s);
 
   // reset the progress count
   this->NumberOfProgressActions = 0;
 
   // Open the rule file.  This should be copy-if-different because the
   // rules may depend on this file itself.
-  this->BuildFileStream = cm::make_unique<cmGeneratedFileStream>(
+  this->BuildFileStream = std::make_unique<cmGeneratedFileStream>(
     this->BuildFileNameFull, false,
     this->GlobalGenerator->GetMakefileEncoding());
   if (!this->BuildFileStream) {
@@ -299,7 +299,7 @@ void cmMakefileTargetGenerator::WriteTargetBuildRules()
   {
     std::string const codegenTarget = cmStrCat(
       this->LocalGenerator->GetRelativeTargetDirectory(this->GeneratorTarget),
-      "/codegen");
+      "/codegen"_s);
 
     // Write the rule.
     this->LocalGenerator->WriteMakeRule(*this->BuildFileStream, nullptr,
@@ -368,11 +368,11 @@ void cmMakefileTargetGenerator::WriteTargetBuildRules()
         sf->GetLanguage() != "CXX"_s) {
       this->Makefile->IssueMessage(
         MessageType::FATAL_ERROR,
-        cmStrCat("Target \"", this->GeneratorTarget->GetName(),
-                 "\" contains the source\n  ", sf->GetFullPath(),
-                 "\nin a file set of type \"",
-                 cm::FileSetMetadata::CXX_MODULES,
-                 R"(" but the source is not classified as a "CXX" source.)"));
+        cmStrCat(
+          "Target \""_s, this->GeneratorTarget->GetName(),
+          "\" contains the source\n  "_s, sf->GetFullPath(),
+          "\nin a file set of type \""_s, cm::FileSetMetadata::CXX_MODULES,
+          R"(" but the source is not classified as a "CXX" source.)"_s));
     }
   }
 }
@@ -385,7 +385,7 @@ void cmMakefileTargetGenerator::WriteCommonCodeRules()
 
   // Include the dependencies for the target.
   std::string dependFileNameFull =
-    cmStrCat(this->TargetBuildDirectoryFull, "/depend.make");
+    cmStrCat(this->TargetBuildDirectoryFull, "/depend.make"_s);
   *this->BuildFileStream
     << "# Include any dependencies generated for this target.\n"
     << this->GlobalGenerator->IncludeDirective << " " << root
@@ -415,7 +415,7 @@ void cmMakefileTargetGenerator::WriteCommonCodeRules()
 
   if (compilerGenerateDeps || linkerGenerateDeps || ccGenerateDeps) {
     std::string const compilerDependFile =
-      cmStrCat(this->TargetBuildDirectoryFull, "/compiler_depend.make");
+      cmStrCat(this->TargetBuildDirectoryFull, "/compiler_depend.make"_s);
     *this->BuildFileStream << "# Include any dependencies generated by the "
                               "compiler for this target.\n"
                            << this->GlobalGenerator->IncludeDirective << " "
@@ -433,10 +433,10 @@ void cmMakefileTargetGenerator::WriteCommonCodeRules()
                   << "# This may be replaced when dependencies are built.\n";
     // remove internal dependency file
     cmSystemTools::RemoveFile(
-      cmStrCat(this->TargetBuildDirectoryFull, "/compiler_depend.internal"));
+      cmStrCat(this->TargetBuildDirectoryFull, "/compiler_depend.internal"_s));
 
     std::string compilerDependTimestamp =
-      cmStrCat(this->TargetBuildDirectoryFull, "/compiler_depend.ts");
+      cmStrCat(this->TargetBuildDirectoryFull, "/compiler_depend.ts"_s);
     if (!cmSystemTools::FileExists(compilerDependTimestamp)) {
       // Write a dependency timestamp file.
       cmGeneratedFileStream timestampFileStream(
@@ -461,7 +461,7 @@ void cmMakefileTargetGenerator::WriteCommonCodeRules()
       << "# This may be replaced when dependencies are built.\n";
     // remove internal dependency file
     cmSystemTools::RemoveFile(
-      cmStrCat(this->TargetBuildDirectoryFull, "/depend.internal"));
+      cmStrCat(this->TargetBuildDirectoryFull, "/depend.internal"_s));
   } else {
     // make sure the depend file exists
     if (!cmSystemTools::FileExists(dependFileNameFull)) {
@@ -489,8 +489,8 @@ void cmMakefileTargetGenerator::WriteCommonCodeRules()
   // Open the flags file.  This should be copy-if-different because the
   // rules may depend on this file itself.
   this->FlagFileNameFull =
-    cmStrCat(this->TargetBuildDirectoryFull, "/flags.make");
-  this->FlagFileStream = cm::make_unique<cmGeneratedFileStream>(
+    cmStrCat(this->TargetBuildDirectoryFull, "/flags.make"_s);
+  this->FlagFileStream = std::make_unique<cmGeneratedFileStream>(
     this->FlagFileNameFull, false,
     this->GlobalGenerator->GetMakefileEncoding());
   if (!this->FlagFileStream) {
@@ -518,7 +518,7 @@ void cmMakefileTargetGenerator::WriteTargetLanguageFlags()
   // put the compiler in the rules.make file so that if it changes
   // things rebuild
   for (std::string const& language : languages) {
-    std::string compiler = cmStrCat("CMAKE_", language, "_COMPILER");
+    std::string compiler = cmStrCat("CMAKE_"_s, language, "_COMPILER"_s);
     *this->FlagFileStream << "# compile " << language << " with "
                           << this->Makefile->GetSafeDefinition(compiler)
                           << "\n";
@@ -579,7 +579,7 @@ void cmMakefileTargetGenerator::MacOSXContentGeneratorType::operator()(
   std::vector<std::string> depends;
   std::vector<std::string> commands;
   depends.push_back(input);
-  std::string copyEcho = cmStrCat("Copying OS X content ", output);
+  std::string copyEcho = cmStrCat("Copying OS X content "_s, output);
   this->Generator->LocalGenerator->AppendEcho(
     commands, copyEcho, cmLocalUnixMakefileGenerator3::EchoBuild);
   std::string copyCommand =
@@ -613,7 +613,7 @@ void cmMakefileTargetGenerator::WriteObjectRuleFiles(
   bool const compilerGenerateDeps =
     this->GlobalGenerator->SupportsCompilerDependencies() &&
     this->Makefile
-      ->GetDefinition(cmStrCat("CMAKE_", lang, "_DEPENDS_USE_COMPILER"))
+      ->GetDefinition(cmStrCat("CMAKE_"_s, lang, "_DEPENDS_USE_COMPILER"_s))
       .IsOn();
   auto const scanner = compilerGenerateDeps ? cmDependencyScannerKind::Compiler
                                             : cmDependencyScannerKind::CMake;
@@ -625,13 +625,13 @@ void cmMakefileTargetGenerator::WriteObjectRuleFiles(
     cmStrCat(this->TargetBuildDirectory, '/', objectName);
 
   // Avoid generating duplicate rules.
-  if (this->ObjectFiles.find(obj) == this->ObjectFiles.end()) {
+  if (!cm::contains(this->ObjectFiles, obj)) {
     this->ObjectFiles.insert(obj);
   } else {
     cmSystemTools::Message(
-      cmStrCat("Warning: Source file \"", source.GetFullPath(),
-               "\" is listed multiple times for target \"",
-               this->GeneratorTarget->GetName(), "\"."),
+      cmStrCat("Warning: Source file \""_s, source.GetFullPath(),
+               "\" is listed multiple times for target \""_s,
+               this->GeneratorTarget->GetName(), "\"."_s),
       "Warning");
     return;
   }
@@ -695,7 +695,7 @@ void cmMakefileTargetGenerator::WriteObjectRuleFiles(
       std::string const& pchHeader =
         this->GeneratorTarget->GetPchHeader(config, lang, arch);
       depends.push_back(pchHeader);
-      if (pchSources.find(source.GetFullPath()) == pchSources.end()) {
+      if (!cm::contains(pchSources, source.GetFullPath())) {
         depends.push_back(
           this->GeneratorTarget->GetPchFile(config, lang, arch));
       }
@@ -725,7 +725,7 @@ void cmMakefileTargetGenerator::WriteObjectRuleFiles(
 
   // Add language-specific flags.
   std::string const langFlags =
-    cmStrCat("$(", lang, "_FLAGS", filterArch, ')');
+    cmStrCat("$("_s, lang, "_FLAGS"_s, filterArch, ')');
   this->LocalGenerator->AppendFlags(flags, langFlags);
 
   cmGeneratorExpressionInterpreter genexInterpreter(
@@ -784,7 +784,8 @@ void cmMakefileTargetGenerator::WriteObjectRuleFiles(
   if (fileSet) {
     auto options = fileSet->BelongsTo(this->GeneratorTarget)
       ? fileSet->GetCompileOptions(config, lang)
-      : fileSet->GetInterfaceCompileOptions(config, lang);
+      : fileSet->GetInterfaceCompileOptions(config, lang,
+                                            this->GeneratorTarget);
     if (!options.empty()) {
       this->LocalGenerator->AppendCompileOptions(flags,
                                                  cm::remove_BT(options));
@@ -825,7 +826,8 @@ void cmMakefileTargetGenerator::WriteObjectRuleFiles(
   if (fileSet) {
     auto fsIncludes = fileSet->BelongsTo(this->GeneratorTarget)
       ? fileSet->GetIncludeDirectories(config, lang)
-      : fileSet->GetInterfaceIncludeDirectories(config, lang);
+      : fileSet->GetInterfaceIncludeDirectories(config, lang,
+                                                this->GeneratorTarget);
     if (!fsIncludes.empty()) {
       this->LocalGenerator->AppendIncludeDirectories(
         includes, cm::remove_BT(fsIncludes), source);
@@ -864,7 +866,7 @@ void cmMakefileTargetGenerator::WriteObjectRuleFiles(
                           << "\n";
   }
   std::string const defPropName =
-    cmStrCat("COMPILE_DEFINITIONS_", configUpper);
+    cmStrCat("COMPILE_DEFINITIONS_"_s, configUpper);
   if (cmValue config_compile_defs = source.GetProperty(defPropName)) {
     std::string const& evaluatedDefs =
       genexInterpreter.Evaluate(*config_compile_defs, COMPILE_DEFINITIONS);
@@ -878,7 +880,8 @@ void cmMakefileTargetGenerator::WriteObjectRuleFiles(
   if (fileSet) {
     auto fsDefines = fileSet->BelongsTo(this->GeneratorTarget)
       ? fileSet->GetCompileDefinitions(config, lang)
-      : fileSet->GetInterfaceCompileDefinitions(config, lang);
+      : fileSet->GetInterfaceCompileDefinitions(config, lang,
+                                                this->GeneratorTarget);
     if (!fsDefines.empty()) {
       this->LocalGenerator->AppendDefines(defines, fsDefines);
       *this->FlagFileStream << "# Custom defines (File Set '"
@@ -904,7 +907,7 @@ void cmMakefileTargetGenerator::WriteObjectRuleFiles(
     cmLocalUnixMakefileGenerator3::EchoProgress progress;
     this->MakeEchoProgress(progress);
     std::string buildEcho =
-      cmStrCat("Building ", lang, " object ", relativeObj);
+      cmStrCat("Building "_s, lang, " object "_s, relativeObj);
     this->LocalGenerator->AppendEcho(commands, buildEcho,
                                      cmLocalUnixMakefileGenerator3::EchoBuild,
                                      &progress);
@@ -917,13 +920,14 @@ void cmMakefileTargetGenerator::WriteObjectRuleFiles(
     std::string targetFullPathReal;
     std::string targetFullPathPDB;
     std::string targetFullPathCompilePDB =
-      this->ComputeTargetCompilePDB(this->GetConfigName());
+      this->ComputeTargetCompilePDB(this->GetConfigName(), &source);
     if (this->GeneratorTarget->GetType() == cm::TargetType::EXECUTABLE ||
         this->GeneratorTarget->GetType() == cm::TargetType::STATIC_LIBRARY ||
         this->GeneratorTarget->GetType() == cm::TargetType::SHARED_LIBRARY ||
         this->GeneratorTarget->GetType() == cm::TargetType::MODULE_LIBRARY) {
       targetFullPathReal = this->GeneratorTarget->GetFullPath(
-        this->GetConfigName(), cmStateEnums::RuntimeBinaryArtifact, true);
+        this->GetConfigName(), cmStateEnums::RuntimeBinaryArtifact,
+        cmGeneratorTarget::NameType::Real);
       targetFullPathPDB = cmStrCat(
         this->GeneratorTarget->GetPDBDirectory(this->GetConfigName()), '/',
         this->GeneratorTarget->GetPDBName(this->GetConfigName()));
@@ -983,7 +987,7 @@ void cmMakefileTargetGenerator::WriteObjectRuleFiles(
   vars.Config = this->GetConfigName().c_str();
   vars.RustEmit = source.GetRustEmitProperty()->c_str();
 
-  std::string definesString = cmStrCat("$(", lang, "_DEFINES)");
+  std::string definesString = cmStrCat("$("_s, lang, "_DEFINES)"_s);
 
   this->LocalGenerator->JoinDefines(defines, definesString, lang);
 
@@ -992,7 +996,7 @@ void cmMakefileTargetGenerator::WriteObjectRuleFiles(
   std::string includesString = this->LocalGenerator->GetIncludeFlags(
     includes, this->GeneratorTarget, lang, config);
   this->LocalGenerator->AppendFlags(includesString,
-                                    cmStrCat("$(", lang, "_INCLUDES)"));
+                                    cmStrCat("$("_s, lang, "_INCLUDES)"_s));
   vars.Includes = includesString.c_str();
 
   std::string dependencyTarget;
@@ -1004,14 +1008,14 @@ void cmMakefileTargetGenerator::WriteObjectRuleFiles(
         this->LocalGenerator->MaybeRelativeToTopBinDir(relativeObj)));
     vars.DependencyTarget = dependencyTarget.c_str();
 
-    auto depFile = cmStrCat(obj, ".d");
+    auto depFile = cmStrCat(obj, ".d"_s);
     shellDependencyFile = this->LocalGenerator->ConvertToOutputFormat(
       depFile, cmOutputConverter::SHELL);
     vars.DependencyFile = shellDependencyFile.c_str();
     this->CleanFiles.insert(depFile);
 
     dependencyTimestamp = this->LocalGenerator->MaybeRelativeToTopBinDir(
-      cmStrCat(this->TargetBuildDirectoryFull, "/compiler_depend.ts"));
+      cmStrCat(this->TargetBuildDirectoryFull, "/compiler_depend.ts"_s));
   }
 
   bool const lang_has_preprocessor =
@@ -1038,8 +1042,8 @@ void cmMakefileTargetGenerator::WriteObjectRuleFiles(
       };
       bool useNormalCompileMode = true;
       for (cm::string_view mode : compileModes) {
-        auto propName = cmStrCat("CUDA_", mode, "_COMPILATION");
-        auto defName = cmStrCat("_CMAKE_CUDA_", mode, "_FLAG");
+        auto propName = cmStrCat("CUDA_"_s, mode, "_COMPILATION"_s);
+        auto defName = cmStrCat("_CMAKE_CUDA_"_s, mode, "_FLAG"_s);
         if (this->GeneratorTarget->GetPropertyAsBool(propName)) {
           std::string const& flag =
             this->Makefile->GetRequiredDefinition(defName);
@@ -1058,7 +1062,7 @@ void cmMakefileTargetGenerator::WriteObjectRuleFiles(
 
     cmList compileCommands;
     std::string const& compileRule = this->Makefile->GetRequiredDefinition(
-      cmStrCat("CMAKE_", lang, "_COMPILE_OBJECT"));
+      cmStrCat("CMAKE_"_s, lang, "_COMPILE_OBJECT"_s));
     compileCommands.assign(compileRule);
 
     if (this->GeneratorTarget->GetPropertyAsBool("EXPORT_COMPILE_COMMANDS") &&
@@ -1075,13 +1079,13 @@ void cmMakefileTargetGenerator::WriteObjectRuleFiles(
         compileCommand.replace(lfPos, langFlags.size(),
                                this->GetFlags(lang, this->GetConfigName()));
       }
-      std::string const langDefines = cmStrCat("$(", lang, "_DEFINES)");
+      std::string const langDefines = cmStrCat("$("_s, lang, "_DEFINES)"_s);
       std::string::size_type const ldPos = compileCommand.find(langDefines);
       if (ldPos != std::string::npos) {
         compileCommand.replace(ldPos, langDefines.size(),
                                this->GetDefines(lang, this->GetConfigName()));
       }
-      std::string const langIncludes = cmStrCat("$(", lang, "_INCLUDES)");
+      std::string const langIncludes = cmStrCat("$("_s, lang, "_INCLUDES)"_s);
       std::string::size_type const liPos = compileCommand.find(langIncludes);
       if (liPos != std::string::npos) {
         compileCommand.replace(liPos, langIncludes.size(),
@@ -1147,7 +1151,7 @@ void cmMakefileTargetGenerator::WriteObjectRuleFiles(
     if (compilerGenerateDeps) {
       // Injects dependency computation
       auto depFlags = this->Makefile->GetSafeDefinition(
-        cmStrCat("CMAKE_DEPFILE_FLAGS_", lang));
+        cmStrCat("CMAKE_DEPFILE_FLAGS_"_s, lang));
 
       if (!depFlags.empty()) {
         // Add dependency flags
@@ -1159,28 +1163,28 @@ void cmMakefileTargetGenerator::WriteObjectRuleFiles(
       vars.Flags = flagsWithDeps.c_str();
 
       auto const& extraCommands = this->Makefile->GetSafeDefinition(
-        cmStrCat("CMAKE_", lang, "_DEPENDS_EXTRA_COMMANDS"));
+        cmStrCat("CMAKE_"_s, lang, "_DEPENDS_EXTRA_COMMANDS"_s));
       if (!extraCommands.empty()) {
         compileCommands.append(extraCommands);
       }
 
       auto const& depFormat = this->Makefile->GetRequiredDefinition(
-        cmStrCat("CMAKE_", lang, "_DEPFILE_FORMAT"));
+        cmStrCat("CMAKE_"_s, lang, "_DEPFILE_FORMAT"_s));
 
       if (depFormat == "msvc"_s) {
         // compiler must be launched through a wrapper to pick-up dependencies
         std::string depFilter =
           "$(CMAKE_COMMAND) -E cmake_cl_compile_depends ";
         depFilter =
-          cmStrCat(std::move(depFilter), "--dep-file=", shellDependencyFile);
+          cmStrCat(std::move(depFilter), "--dep-file="_s, shellDependencyFile);
         depFilter =
-          cmStrCat(std::move(depFilter), " --working-dir=",
+          cmStrCat(std::move(depFilter), " --working-dir="_s,
                    this->LocalGenerator->ConvertToOutputFormat(
                      this->LocalGenerator->GetCurrentBinaryDirectory(),
                      cmOutputConverter::SHELL));
         auto const& prefix = this->Makefile->GetSafeDefinition(
-          cmStrCat("CMAKE_", lang, "_CL_SHOWINCLUDES_PREFIX"));
-        depFilter = cmStrCat(std::move(depFilter), " --filter-prefix=",
+          cmStrCat("CMAKE_"_s, lang, "_CL_SHOWINCLUDES_PREFIX"_s));
+        depFilter = cmStrCat(std::move(depFilter), " --filter-prefix="_s,
                              this->LocalGenerator->ConvertToOutputFormat(
                                prefix, cmOutputConverter::SHELL));
         depFilter += " -- ";
@@ -1254,12 +1258,12 @@ void cmMakefileTargetGenerator::WriteObjectRuleFiles(
       std::string const objI = objBase + ".i";
 
       std::string preprocessEcho =
-        cmStrCat("Preprocessing ", lang, " source to ", objI);
+        cmStrCat("Preprocessing "_s, lang, " source to "_s, objI);
       this->LocalGenerator->AppendEcho(
         commands, preprocessEcho, cmLocalUnixMakefileGenerator3::EchoBuild);
 
       std::string preprocessRuleVar =
-        cmStrCat("CMAKE_", lang, "_CREATE_PREPROCESSED_SOURCE");
+        cmStrCat("CMAKE_"_s, lang, "_CREATE_PREPROCESSED_SOURCE"_s);
       if (cmValue preprocessRule =
             this->Makefile->GetDefinition(preprocessRuleVar)) {
         cmList preprocessCommands{ *preprocessRule };
@@ -1282,7 +1286,7 @@ void cmMakefileTargetGenerator::WriteObjectRuleFiles(
         cm::append(commands, preprocessCommands);
       } else {
         std::string cmd =
-          cmStrCat("$(CMAKE_COMMAND) -E cmake_unimplemented_variable ",
+          cmStrCat("$(CMAKE_COMMAND) -E cmake_unimplemented_variable "_s,
                    preprocessRuleVar);
         commands.push_back(std::move(cmd));
       }
@@ -1298,12 +1302,12 @@ void cmMakefileTargetGenerator::WriteObjectRuleFiles(
       std::string objS = objBase + ".s";
 
       std::string assemblyEcho =
-        cmStrCat("Compiling ", lang, " source to assembly ", objS);
+        cmStrCat("Compiling "_s, lang, " source to assembly "_s, objS);
       this->LocalGenerator->AppendEcho(
         commands, assemblyEcho, cmLocalUnixMakefileGenerator3::EchoBuild);
 
       std::string assemblyRuleVar =
-        cmStrCat("CMAKE_", lang, "_CREATE_ASSEMBLY_SOURCE");
+        cmStrCat("CMAKE_"_s, lang, "_CREATE_ASSEMBLY_SOURCE"_s);
       if (cmValue assemblyRule =
             this->Makefile->GetDefinition(assemblyRuleVar)) {
         cmList assemblyCommands{ *assemblyRule };
@@ -1325,7 +1329,7 @@ void cmMakefileTargetGenerator::WriteObjectRuleFiles(
         cm::append(commands, assemblyCommands);
       } else {
         std::string cmd =
-          cmStrCat("$(CMAKE_COMMAND) -E cmake_unimplemented_variable ",
+          cmStrCat("$(CMAKE_COMMAND) -E cmake_unimplemented_variable "_s,
                    assemblyRuleVar);
         commands.push_back(std::move(cmd));
       }
@@ -1345,7 +1349,7 @@ void cmMakefileTargetGenerator::WriteTargetCleanRules()
   // Construct the clean target name.
   std::string const cleanTarget = cmStrCat(
     this->LocalGenerator->GetRelativeTargetDirectory(this->GeneratorTarget),
-    "/clean");
+    "/clean"_s);
 
   // Construct the clean command.
   this->LocalGenerator->AppendCleanCommand(commands, this->CleanFiles,
@@ -1456,7 +1460,7 @@ std::string cmMakefileTargetGenerator::GetClangTidyReplacementsFilePath(
     cmStrCat(directory, '/',
              lg->CreateSafeObjectFileName(
                lg->MaybeRelativeToTopBinDir(this->TargetBuildDirectoryFull)),
-             '/', objectName, ".yaml"));
+             '/', objectName, ".yaml"_s));
   return fixesFile;
 }
 
@@ -1464,9 +1468,9 @@ void cmMakefileTargetGenerator::WriteTargetDependRules()
 {
   // must write the targets depend info file
   this->InfoFileNameFull =
-    cmStrCat(this->TargetBuildDirectoryFull, "/DependInfo.cmake");
+    cmStrCat(this->TargetBuildDirectoryFull, "/DependInfo.cmake"_s);
   this->InfoFileStream =
-    cm::make_unique<cmGeneratedFileStream>(this->InfoFileNameFull);
+    std::make_unique<cmGeneratedFileStream>(this->InfoFileNameFull);
   if (!this->InfoFileStream) {
     return;
   }
@@ -1543,7 +1547,7 @@ void cmMakefileTargetGenerator::WriteTargetDependRules()
   // Construct the name of the dependency generation target.
   std::string const depTarget = cmStrCat(
     this->LocalGenerator->GetRelativeTargetDirectory(this->GeneratorTarget),
-    "/depend");
+    "/depend"_s);
 
   // Add a command to call CMake to scan dependencies.  CMake will
   // touch the corresponding depends file after scanning dependencies.
@@ -1672,7 +1676,7 @@ void cmMakefileTargetGenerator::WriteDeviceLinkRule(
   std::string profiles;
   std::vector<std::string> fatbinaryDepends;
   std::string const registerFile =
-    cmStrCat(objectDir, "cmake_cuda_register.h");
+    cmStrCat(objectDir, "cmake_cuda_register.h"_s);
 
   // Link device code for each architecture.
   for (std::string const& architectureKind : architectures) {
@@ -1684,9 +1688,9 @@ void cmMakefileTargetGenerator::WriteDeviceLinkRule(
     // generate it only on the first invocation to reduce overhead.
     if (fatbinaryDepends.empty()) {
       std::string const registerFileRel =
-        cmStrCat(relPath, relObjectDir, "cmake_cuda_register.h");
+        cmStrCat(relPath, relObjectDir, "cmake_cuda_register.h"_s);
       registerFileCmd =
-        cmStrCat(" --register-link-binaries=", registerFileRel);
+        cmStrCat(" --register-link-binaries="_s, registerFileRel);
       cleanFiles.push_back(registerFileRel);
     }
 
@@ -1694,15 +1698,15 @@ void cmMakefileTargetGenerator::WriteDeviceLinkRule(
     std::string const architecture =
       architectureKind.substr(0, architectureKind.find('-'));
     std::string const cubin =
-      cmStrCat(objectDir, "sm_", architecture, ".cubin");
+      cmStrCat(objectDir, "sm_"_s, architecture, ".cubin"_s);
 
-    profiles = cmStrCat(std::move(profiles), " -im=profile=sm_", architecture,
-                        ",file=", cubin);
+    profiles = cmStrCat(std::move(profiles), " -im=profile=sm_"_s,
+                        architecture, ",file="_s, cubin);
     fatbinaryDepends.emplace_back(cubin);
 
     std::string command = cmStrCat(
       this->Makefile->GetRequiredDefinition("CMAKE_CUDA_DEVICE_LINKER"),
-      " -arch=sm_", architecture, registerFileCmd, " -o=$@ ",
+      " -arch=sm_"_s, architecture, registerFileCmd, " -o=$@ "_s,
       cmJoin(linkDeps, " "));
 
     localGen->WriteMakeRule(*this->BuildFileStream, nullptr, cubin, linkDeps,
@@ -1713,12 +1717,12 @@ void cmMakefileTargetGenerator::WriteDeviceLinkRule(
   std::string const fatbinaryCommand =
     cmStrCat(this->Makefile->GetRequiredDefinition("CMAKE_CUDA_FATBINARY"),
              " -64 -cmdline=--compile-only -compress-all -link "
-             "--embedded-fatbin=$@",
+             "--embedded-fatbin=$@"_s,
              profiles);
   std::string const fatbinaryOutput =
-    cmStrCat(objectDir, "cmake_cuda_fatbin.h");
+    cmStrCat(objectDir, "cmake_cuda_fatbin.h"_s);
   std::string const fatbinaryOutputRel =
-    cmStrCat(relPath, relObjectDir, "cmake_cuda_fatbin.h");
+    cmStrCat(relPath, relObjectDir, "cmake_cuda_fatbin.h"_s);
 
   localGen->WriteMakeRule(*this->BuildFileStream, nullptr, fatbinaryOutputRel,
                           fatbinaryDepends, { fatbinaryCommand }, false);
@@ -1786,7 +1790,7 @@ void cmMakefileTargetGenerator::GenerateCustomRuleFile(
   if (!ccg.GetCC().GetDepfile().empty()) {
     // Add dependency over timestamp file for dependencies management
     auto dependTimestamp = this->LocalGenerator->MaybeRelativeToTopBinDir(
-      cmStrCat(this->TargetBuildDirectoryFull, "/compiler_depend.ts"));
+      cmStrCat(this->TargetBuildDirectoryFull, "/compiler_depend.ts"_s));
 
     depends.emplace_back(std::move(dependTimestamp));
   }
@@ -1843,9 +1847,9 @@ void cmMakefileTargetGenerator::MakeEchoProgress(
   cmLocalUnixMakefileGenerator3::EchoProgress& progress) const
 {
   progress.Dir =
-    cmStrCat(this->LocalGenerator->GetBinaryDirectory(), "/CMakeFiles");
+    cmStrCat(this->LocalGenerator->GetBinaryDirectory(), "/CMakeFiles"_s);
   progress.Arg =
-    cmStrCat("$(CMAKE_PROGRESS_", this->NumberOfProgressActions, ')');
+    cmStrCat("$(CMAKE_PROGRESS_"_s, this->NumberOfProgressActions, ')');
 }
 
 void cmMakefileTargetGenerator::WriteObjectsVariable(
@@ -2011,6 +2015,42 @@ void cmMakefileTargetGenerator::WriteTargetDriverRule(
                                       no_commands, true);
 }
 
+void cmMakefileTargetGenerator::WriteTargetCompileDriverRule()
+{
+  // Driver that builds the object files (compilation) without requiring
+  // the linked dependencies to have finished linking.
+  std::string dir =
+    this->LocalGenerator->GetRelativeTargetDirectory(this->GeneratorTarget);
+  std::string compileTargetRuleName = cmStrCat(std::move(dir), "/compile"_s);
+  compileTargetRuleName =
+    this->LocalGenerator->MaybeRelativeToTopBinDir(compileTargetRuleName);
+
+  std::vector<std::string> depends;
+  // Only the target's own objects: ExternalObjects are built by other
+  // targets' build.make files (no rule here).  Depending on them would
+  // fail when .../compile runs before the owning target is built;
+  // the .../all → dep/all ordering still guarantees they exist
+  // before linking.  This mirrors Ninja, where the link edge (not the
+  // compile edge) consumes object-library outputs.
+  std::string const& relPath =
+    this->LocalGenerator->GetHomeRelativeOutputPath();
+  depends.reserve(this->Objects.size());
+  for (std::string const& obj : this->Objects) {
+    depends.push_back(cmStrCat(relPath, obj));
+  }
+  this->LocalGenerator->AppendRuleDepend(depends,
+                                         this->BuildFileNameFull.c_str());
+  if (this->CustomCommandDriver == OnBuild) {
+    this->DriveCustomCommands(depends);
+  }
+  cm::append(depends, this->ExtraFiles);
+
+  std::vector<std::string> no_commands;
+  this->LocalGenerator->WriteMakeRule(
+    *this->BuildFileStream, "Rule to compile all sources for this target.",
+    compileTargetRuleName, depends, no_commands, true);
+}
+
 void cmMakefileTargetGenerator::AppendTargetDepends(
   std::vector<std::string>& depends, bool ignoreType)
 {
@@ -2024,7 +2064,7 @@ void cmMakefileTargetGenerator::AppendTargetDepends(
 
   if (this->GeneratorTarget->HasLinkDependencyFile(cfg)) {
     depends.push_back(
-      cmStrCat(this->TargetBuildDirectoryFull, "/compiler_depend.ts"));
+      cmStrCat(this->TargetBuildDirectoryFull, "/compiler_depend.ts"_s));
   }
 
   // Loop over all library dependencies.
@@ -2040,6 +2080,8 @@ void cmMakefileTargetGenerator::AppendObjectDepends(
   // Add dependencies on the compiled object files.
   std::string const& relPath =
     this->LocalGenerator->GetHomeRelativeOutputPath();
+  depends.reserve(depends.size() + this->Objects.size() +
+                  this->ExternalObjects.size() + 1);
   for (std::string const& obj : this->Objects) {
     std::string objTarget = cmStrCat(relPath, obj);
     depends.push_back(std::move(objTarget));
@@ -2094,9 +2136,9 @@ std::string cmMakefileTargetGenerator::GetLinkRule(
   std::string linkRule = this->Makefile->GetRequiredDefinition(linkRuleVar);
   if (this->GeneratorTarget->HasImplibGNUtoMS(this->GetConfigName())) {
     std::string ruleVar =
-      cmStrCat("CMAKE_",
+      cmStrCat("CMAKE_"_s,
                this->GeneratorTarget->GetLinkerLanguage(this->GetConfigName()),
-               "_GNUtoMS_RULE");
+               "_GNUtoMS_RULE"_s);
     if (cmValue rule = this->Makefile->GetDefinition(ruleVar)) {
       linkRule += *rule;
     }
@@ -2131,11 +2173,11 @@ void cmMakefileTargetGenerator::CreateLinkScript(
 
   // Create the makefile command to invoke the link script.
   std::string link_command =
-    cmStrCat("$(CMAKE_COMMAND) -E cmake_link_script ",
+    cmStrCat("$(CMAKE_COMMAND) -E cmake_link_script "_s,
              this->LocalGenerator->ConvertToOutputFormat(
                this->LocalGenerator->MaybeRelativeToCurBinDir(linkScriptName),
                cmOutputConverter::SHELL),
-             " --verbose=$(VERBOSE)");
+             " --verbose=$(VERBOSE)"_s);
   makefile_commands.push_back(std::move(link_command));
   makefile_depends.push_back(std::move(linkScriptName));
 }
@@ -2145,7 +2187,7 @@ bool cmMakefileTargetGenerator::CheckUseResponseFileForObjects(
 {
   // Check for an explicit setting one way or the other.
   std::string const responseVar =
-    cmStrCat("CMAKE_", l, "_USE_RESPONSE_FILE_FOR_OBJECTS");
+    cmStrCat("CMAKE_"_s, l, "_USE_RESPONSE_FILE_FOR_OBJECTS"_s);
   if (cmValue val = this->Makefile->GetDefinition(responseVar)) {
     if (!val->empty()) {
       return val.IsOn();
@@ -2184,7 +2226,7 @@ bool cmMakefileTargetGenerator::CheckUseResponseFileForLibraries(
 {
   // Check for an explicit setting one way or the other.
   std::string const responseVar =
-    cmStrCat("CMAKE_", l, "_USE_RESPONSE_FILE_FOR_LIBRARIES");
+    cmStrCat("CMAKE_"_s, l, "_USE_RESPONSE_FILE_FOR_LIBRARIES"_s);
   if (cmValue val = this->Makefile->GetDefinition(responseVar)) {
     if (!val->empty()) {
       return val.IsOn();
@@ -2302,7 +2344,7 @@ void cmMakefileTargetGenerator::CreateObjectLists(
       // Number the response files.
       std::string responseFileName =
         cmStrCat((responseMode == DeviceLink) ? "deviceObjects" : "objects",
-                 i + 1, ".rsp");
+                 i + 1, ".rsp"_s);
 
       // Create this response file.
       std::string objects_rsp = this->CreateResponseFile(
@@ -2324,7 +2366,7 @@ void cmMakefileTargetGenerator::CreateObjectLists(
     }
   } else {
     buildObjs =
-      cmStrCat("$(", variableName, ") $(", variableNameExternal, ')');
+      cmStrCat("$("_s, variableName, ") $("_s, variableNameExternal, ')');
   }
 }
 
@@ -2342,9 +2384,9 @@ bool cmMakefileTargetGenerator::CreateRustLinkArguments(
       this->GeneratorTarget->GetRustMainCrateRoot(this->GetConfigName());
     if (!mainCrateRoot) {
       this->Makefile->IssueMessage(MessageType::FATAL_ERROR,
-                                   cmStrCat("Target ",
+                                   cmStrCat("Target "_s,
                                             this->GeneratorTarget->GetName(),
-                                            " has no main crate root."));
+                                            " has no main crate root."_s));
       return false;
     }
     rustMainCrateRootPath = mainCrateRoot->GetFullPath();
@@ -2360,7 +2402,7 @@ void cmMakefileTargetGenerator::AddIncludeFlags(std::string& flags,
                                                 std::string const& /*config*/)
 {
   std::string const responseVar =
-    cmStrCat("CMAKE_", lang, "_USE_RESPONSE_FILE_FOR_INCLUDES");
+    cmStrCat("CMAKE_"_s, lang, "_USE_RESPONSE_FILE_FOR_INCLUDES"_s);
   bool const useResponseFile = this->Makefile->IsOn(responseVar);
 
   std::vector<std::string> includes;
@@ -2376,13 +2418,13 @@ void cmMakefileTargetGenerator::AddIncludeFlags(std::string& flags,
 
   if (useResponseFile) {
     std::string const responseFlagVar =
-      cmStrCat("CMAKE_", lang, "_RESPONSE_FILE_FLAG");
+      cmStrCat("CMAKE_"_s, lang, "_RESPONSE_FILE_FLAG"_s);
     std::string responseFlag =
       this->Makefile->GetSafeDefinition(responseFlagVar);
     if (responseFlag.empty()) {
       responseFlag = "@";
     }
-    std::string const name = cmStrCat("includes_", lang, ".rsp");
+    std::string const name = cmStrCat("includes_"_s, lang, ".rsp"_s);
     std::string const includes_rsp = this->CreateResponseFile(
       name, includeFlags, this->FlagFileDepends[lang], lang);
     std::string const arg =
@@ -2406,7 +2448,7 @@ void cmMakefileTargetGenerator::GenDefFile(
   std::string cmd = cmSystemTools::GetCMakeCommand();
   cmd = cmStrCat(
     this->LocalGenerator->ConvertToOutputFormat(cmd, cmOutputConverter::SHELL),
-    " -E __create_def ",
+    " -E __create_def "_s,
     this->LocalGenerator->ConvertToOutputFormat(
       this->LocalGenerator->MaybeRelativeToCurBinDir(mdi->DefFile),
       cmOutputConverter::SHELL),
@@ -2450,17 +2492,18 @@ std::string cmMakefileTargetGenerator::GetResponseFlag(
   auto const lang =
     this->GeneratorTarget->GetLinkerLanguage(this->GetConfigName());
   if (mode == cmMakefileTargetGenerator::ResponseFlagFor::Link) {
-    responseFlagVar = cmStrCat("CMAKE_", lang, "_RESPONSE_FILE_LINK_FLAG");
+    responseFlagVar = cmStrCat("CMAKE_"_s, lang, "_RESPONSE_FILE_LINK_FLAG"_s);
   } else if (mode == cmMakefileTargetGenerator::ResponseFlagFor::DeviceLink) {
     responseFlagVar = "CMAKE_CUDA_RESPONSE_FILE_DEVICE_LINK_FLAG";
   } else if (mode == cmMakefileTargetGenerator::ResponseFlagFor::Archive) {
-    responseFlagVar = cmStrCat("CMAKE_", lang, "_RESPONSE_FILE_ARCHIVE_FLAG");
+    responseFlagVar =
+      cmStrCat("CMAKE_"_s, lang, "_RESPONSE_FILE_ARCHIVE_FLAG"_s);
   }
 
   if (cmValue const p = this->Makefile->GetDefinition(responseFlagVar)) {
     responseFlag = *p;
   } else if (mode == cmMakefileTargetGenerator::ResponseFlagFor::Archive) {
-    responseFlagVar = cmStrCat("CMAKE_", lang, "_RESPONSE_FILE_LINK_FLAG");
+    responseFlagVar = cmStrCat("CMAKE_"_s, lang, "_RESPONSE_FILE_LINK_FLAG"_s);
     if (cmValue const q = this->Makefile->GetDefinition(responseFlagVar)) {
       responseFlag = *q;
     }

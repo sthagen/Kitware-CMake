@@ -6,6 +6,19 @@ __compiler_msvc(C)
 
 include(Compiler/CMakeCommonCompilerMacros)
 
+if(CMAKE_C_COMPILER_VERSION VERSION_GREATER_EQUAL 19.25)
+  # VS 2019 16.5 and above have the conformant preprocessor.  It is passed
+  # when extensions are off for C or C++.  See policy CMP0234.
+  set(CMAKE_C_COMPILE_OPTION_MSVC_PREPROCESSOR "-Zc:preprocessor")
+endif()
+if(CMAKE_C_COMPILER_VERSION VERSION_GREATER_EQUAL 19.28)
+  # /std:c11 and later imply /Zc:preprocessor.  With extensions on, the
+  # traditional preprocessor is selected back with /Zc:preprocessor-.
+  # See policy CMP0234.
+  set(CMAKE_C_STANDARD_IMPLIES_MSVC_PREPROCESSOR ON)
+  set(CMAKE_C_COMPILE_OPTION_MSVC_TRADITIONAL_PREPROCESSOR "-Zc:preprocessor-")
+endif()
+
 if(CMAKE_C_COMPILER_VERSION VERSION_GREATER_EQUAL 19.27)
   set(CMAKE_C90_STANDARD_COMPILE_OPTION "")
   set(CMAKE_C90_EXTENSION_COMPILE_OPTION "")
@@ -41,6 +54,19 @@ if(CMAKE_C_COMPILER_VERSION VERSION_GREATER_EQUAL 19.27)
       set(CMAKE_C23_EXTENSION_COMPILE_OPTION "-std:clatest")
       set(CMAKE_C_STANDARD_LATEST 23)
     endif()
+  endif()
+
+  if(CMAKE_C_COMPILER_VERSION VERSION_GREATER_EQUAL 19.32)
+    # VS 2022 17.2 and above can disable the MSVC and UCRT extensions with
+    # /Zc:__STDC__ in C11 and later modes.  It is passed when extensions are
+    # off.  See policy CMP0233.
+    foreach(_msvc_stdc_std IN ITEMS 11 17 23)
+      if(DEFINED CMAKE_C${_msvc_stdc_std}_STANDARD_COMPILE_OPTION)
+        set(CMAKE_C${_msvc_stdc_std}_STANDARD_COMPILE_OPTION_MSVC_STDC
+          "-Zc:__STDC__")
+      endif()
+    endforeach()
+    unset(_msvc_stdc_std)
   endif()
 
   __compiler_check_default_language_standard(C 19.27 99)

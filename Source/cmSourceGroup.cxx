@@ -2,9 +2,10 @@
    file LICENSE.rst or https://cmake.org/licensing for details.  */
 #include "cmSourceGroup.h"
 
+#include <memory>
 #include <utility>
 
-#include <cm/memory>
+#include <cmext/algorithm>
 
 #include "cmGeneratorExpression.h"
 #include "cmList.h"
@@ -20,7 +21,7 @@ cmSourceGroup::cmSourceGroup(std::string name, cm::string_view regex,
                              cm::string_view parentName)
   : Name(std::move(name))
 {
-  this->Internal = cm::make_unique<cmSourceGroupInternals>();
+  this->Internal = std::make_unique<cmSourceGroupInternals>();
   this->SetGroupRegex(regex);
   if (parentName.empty()) {
     this->FullName = this->Name;
@@ -179,7 +180,7 @@ cmSourceGroup* cmSourceGroup::MatchChildrenFileSets(std::string const& target,
 {
   auto item = this->GroupFileSets.find(target);
   if (item != this->GroupFileSets.end() &&
-      item->second.find(fileSet) != item->second.end()) {
+      cm::contains(item->second, fileSet)) {
     return this;
   }
   for (auto const& group : this->Internal->GroupChildren) {

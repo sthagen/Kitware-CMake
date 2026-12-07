@@ -240,9 +240,11 @@ This module accepts the following variables:
       correspond to GLVND libraries).
 
   ``LEGACY``
-    Prefer to use the legacy libGL library, if available. This makes
-    ``OPENGL_opengl_LIBRARY`` and ``OPENGL_glx_LIBRARY``
-    point to ``OPENGL_gl_LIBRARY``.
+    Prefer to use the legacy libGL library, if available.
+
+    .. versionchanged:: 4.4
+      This makes ``OPENGL_opengl_LIBRARY`` and ``OPENGL_glx_LIBRARY`` point to
+      ``OPENGL_gl_LIBRARY``.
 
 .. _`Linux Specific`:
 
@@ -272,6 +274,12 @@ module does not currently support that; contributions welcome.
 
 ``OPENGL_egl_LIBRARY`` and ``OPENGL_EGL_INCLUDE_DIRS`` are defined in the case of
 GLVND.  For non-GLVND Linux and other systems these are left undefined.
+
+For backwards compatibility, when no components are requested and "libGLX" is
+not installed ``OpenGL_FOUND`` will be set to ``FALSE``.
+
+.. versionchanged:: 4.6
+  GLVND without "libGL" and "libGLX" is fully supported.
 
 macOS-Specific
 ^^^^^^^^^^^^^^
@@ -705,7 +713,7 @@ unset(FPHSA_NAME_MISMATCHED)
 unset(_OpenGL_REQUIRED_VARS)
 
 # OpenGL:: targets
-if(OpenGL_FOUND)
+if(OpenGL_FOUND OR OpenGL_OpenGL_FOUND)
   set(OPENGL_INCLUDE_DIRS ${OPENGL_INCLUDE_DIR})
 
   # ::OpenGL is a GLVND library, and thus Linux-only: we don't bother checking
@@ -870,8 +878,15 @@ if(OpenGL_FOUND)
       set_target_properties(OpenGL::GLU PROPERTIES
         IMPORTED_LIBNAME "${OPENGL_glu_LIBRARY}")
     endif()
-    set_target_properties(OpenGL::GLU PROPERTIES
-      INTERFACE_LINK_LIBRARIES OpenGL::GL)
+
+    if(TARGET OpenGL::OpenGL)
+      set_target_properties(OpenGL::GLU PROPERTIES
+        INTERFACE_LINK_LIBRARIES OpenGL::OpenGL)
+    else()
+      set_target_properties(OpenGL::GLU PROPERTIES
+        INTERFACE_LINK_LIBRARIES OpenGL::GL)
+    endif()
+
     # Note that GLU's include directory may be different from OpenGL's!
     set_target_properties(OpenGL::GLU PROPERTIES INTERFACE_INCLUDE_DIRECTORIES
                           "${OPENGL_GLU_INCLUDE_DIR}")
@@ -901,3 +916,8 @@ set(OPENGL_INCLUDE_PATH ${OPENGL_INCLUDE_DIR})
 
 mark_as_advanced(${_OpenGL_CACHE_VARS})
 unset(_OpenGL_CACHE_VARS)
+
+foreach(component ${OpenGL_FIND_COMPONENTS})
+  string(TOUPPER ${component} _COMPONENT)
+  unset(OPENGL_USE_${_COMPONENT})
+endforeach()

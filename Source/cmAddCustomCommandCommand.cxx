@@ -4,12 +4,13 @@
 
 #include <algorithm>
 #include <iterator>
+#include <memory>
 #include <set>
 #include <unordered_set>
 #include <utility>
 
-#include <cm/memory>
 #include <cm/optional>
+#include <cmext/algorithm>
 #include <cmext/string_view>
 
 #include "cmCustomCommand.h"
@@ -197,12 +198,12 @@ bool cmAddCustomCommandCommand(std::vector<std::string> const& args,
   auto const cmp0175 = mf.GetPolicyStatus(cmPolicies::CMP0175);
 
   for (std::string const& copy : args) {
-    if (keywords.count(copy)) {
+    if (cm::contains(keywords, copy)) {
       // Check if a preceding keyword expected a value but there wasn't one
       if (keywordExpectingValue) {
         std::string const msg =
-          cmStrCat("Keyword ", *keywordExpectingValue,
-                   " requires a value, but none was given.");
+          cmStrCat("Keyword "_s, *keywordExpectingValue,
+                   " requires a value, but none was given."_s);
         if (cmp0175 == cmPolicies::NEW) {
           mf.IssueMessage(MessageType::FATAL_ERROR, msg);
           return false;
@@ -271,7 +272,7 @@ bool cmAddCustomCommandCommand(std::vector<std::string> const& args,
       } else if (copy == keyDEPFILE) {
         doing = doing_depfile;
         if (!mf.GetGlobalGenerator()->SupportsCustomCommandDepfile()) {
-          status.SetError(cmStrCat("Option DEPFILE not supported by ",
+          status.SetError(cmStrCat("Option DEPFILE not supported by "_s,
                                    mf.GetGlobalGenerator()->GetName()));
           return false;
         }
@@ -472,7 +473,7 @@ bool cmAddCustomCommandCommand(std::vector<std::string> const& args,
   }
 
   // Choose which mode of the command to use.
-  auto cc = cm::make_unique<cmCustomCommand>();
+  auto cc = std::make_unique<cmCustomCommand>();
   cc->SetByproducts(byproducts);
   cc->SetCommandLines(commandLines);
   cc->SetComment(comment);

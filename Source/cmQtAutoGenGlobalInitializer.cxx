@@ -2,11 +2,16 @@
    file LICENSE.rst or https://cmake.org/licensing for details.  */
 #include "cmQtAutoGenGlobalInitializer.h"
 
+#include <algorithm>
+#include <memory>
 #include <set>
 #include <utility>
 
-#include <cm/memory>
 #include <cm/optional>
+#include <cmext/algorithm>
+#include <cmext/string_view>
+
+#include "cmsys/Directory.hxx"
 
 #include "cmCustomCommand.h"
 #include "cmDiagnostics.h"
@@ -95,22 +100,23 @@ cmQtAutoGenGlobalInitializer::cmQtAutoGenGlobalInitializer(
         // Don't process target
         continue;
       }
-      std::set<std::string> const& languages =
-        target->GetAllConfigCompileLanguages();
-      // cmGeneratorTarget::GetAllConfigCompileLanguages caches the target's
-      // sources. Clear it so that OBJECT library targets that are AUTOGEN
-      // initialized after this target get their added mocs_compilation.cpp
-      // source acknowledged by this target.
-      target->ClearSourcesCache();
-      if (languages.count("CSharp")) {
-        // Don't process target if it's a CSharp target
-        continue;
-      }
 
       bool const moc = target->GetPropertyAsBool(this->kw().AUTOMOC);
       bool const uic = target->GetPropertyAsBool(this->kw().AUTOUIC);
       bool const rcc = target->GetPropertyAsBool(this->kw().AUTORCC);
       if (moc || uic || rcc) {
+        std::set<std::string> const& languages =
+          target->GetAllConfigCompileLanguages();
+        // cmGeneratorTarget::GetAllConfigCompileLanguages caches the target's
+        // sources. Clear it so that OBJECT library targets that are AUTOGEN
+        // initialized after this target get their added mocs_compilation.cpp
+        // source acknowledged by this target.
+        target->ClearSourcesCache();
+        if (cm::contains(languages, "CSharp")) {
+          // Don't process target if it's a CSharp target
+          continue;
+        }
+
         std::string const& mocExec =
           target->GetSafeProperty(this->kw().AUTOMOC_EXECUTABLE);
         std::string const& uicExec =
@@ -141,17 +147,17 @@ cmQtAutoGenGlobalInitializer::cmQtAutoGenGlobalInitializer(
           cmAlphaNum component = uicDisabled ? "Widgets" : "Core";
 
           std::string const msg = cmStrCat(
-            "AUTOGEN: No valid Qt version found for target ",
-            target->GetName(), ".  ",
+            "AUTOGEN: No valid Qt version found for target "_s,
+            target->GetName(), ".  "_s,
             cmQtAutoGen::Tools(mocDisabled, uicDisabled, rccDisabled),
-            " disabled.  Consider adding:\n  find_package(Qt", version,
-            " COMPONENTS ", component, ")\nto your CMakeLists.txt file.");
+            " disabled.  Consider adding:\n  find_package(Qt"_s, version,
+            " COMPONENTS "_s, component, ")\nto your CMakeLists.txt file."_s);
           target->Makefile->IssueDiagnostic(cmDiagnostics::CMD_AUTHOR, msg);
         }
         if (mocIsValid || uicIsValid || rccIsValid) {
           // Create autogen target initializer
           this->Initializers_.emplace_back(
-            cm::make_unique<cmQtAutoGenInitializer>(
+            std::make_unique<cmQtAutoGenInitializer>(
               this, target.get(), qtVersion.first, mocIsValid, uicIsValid,
               rccIsValid, globalAutoGenTarget, globalAutoRccTarget));
         }
@@ -162,6 +168,46 @@ cmQtAutoGenGlobalInitializer::cmQtAutoGenGlobalInitializer(
 
 cmQtAutoGenGlobalInitializer::~cmQtAutoGenGlobalInitializer() = default;
 
+bool cmQtAutoGenGlobalInitializer::CachedFileExists(std::string const& path)
+{
+  // Most of the header paths probed for a source file do not exist.
+  // A file whose name is not in the directory, compared without regard
+  // to case, cannot exist.  Names that are present, and names whose case
+  // cannot be folded reliably, are checked on disk as before.  So are
+  // names Windows may resolve without a matching directory entry: short
+  // 8.3 names, and names with a trailing dot or space.
+  //
+  // The listings are kept only while the per target initializers scan
+  // their sources.  Nothing creates files in the probed directories
+  // meanwhile; AUTOGEN writes only to its own build directories, and
+  // file(GENERATE) outputs are written later.
+  std::string const name = cmSystemTools::GetFilenameName(path);
+  bool const listable = !name.empty() && name.back() != '.' &&
+    name.back() != ' ' && name.find('~') == std::string::npos &&
+    std::all_of(name.begin(), name.end(),
+                [](char c) { return static_cast<unsigned char>(c) < 0x80; });
+  if (listable) {
+    std::string const dir = cmSystemTools::GetFilenamePath(path);
+    auto it = this->DirectoryNames_.find(dir);
+    if (it == this->DirectoryNames_.end()) {
+      cmsys::Directory d;
+      if (d.Load(dir)) {
+        std::unordered_set<std::string> names;
+        unsigned long const n = d.GetNumberOfFiles();
+        for (unsigned long i = 0; i < n; ++i) {
+          names.insert(cmSystemTools::LowerCase(d.GetFileName(i)));
+        }
+        it = this->DirectoryNames_.emplace(dir, std::move(names)).first;
+      }
+    }
+    if (it != this->DirectoryNames_.end() &&
+        !cm::contains(it->second, cmSystemTools::LowerCase(name))) {
+      return false;
+    }
+  }
+  return cmSystemTools::FileExists(path);
+}
+
 void cmQtAutoGenGlobalInitializer::GetOrCreateGlobalTarget(
   cmLocalGenerator* localGen, std::string const& name,
   std::string const& comment)
@@ -171,13 +217,13 @@ void cmQtAutoGenGlobalInitializer::GetOrCreateGlobalTarget(
     cmMakefile const* makefile = localGen->GetMakefile();
 
     // Create utility target
-    auto cc = cm::make_unique<cmCustomCommand>();
+    auto cc = std::make_unique<cmCustomCommand>();
     cc->SetWorkingDirectory(makefile->GetHomeOutputDirectory());
     cc->SetEscapeOldStyle(false);
     cc->SetComment(comment);
     cmTarget* target = localGen->AddUtilityCommand(name, true, std::move(cc));
     localGen->AddGeneratorTarget(
-      cm::make_unique<cmGeneratorTarget>(target, localGen));
+      std::make_unique<cmGeneratorTarget>(target, localGen));
 
     // Set FOLDER property in the target
     {
@@ -236,8 +282,8 @@ cmQtAutoGenGlobalInitializer::GetCompilerFeatures(
 
       // Check if the executable exists
       if (!cmSystemTools::FileExists(exe, true)) {
-        error = cmStrCat("The \"", generator, "\" executable ",
-                         cmQtAutoGen::Quoted(exe), " does not exist.");
+        error = cmStrCat("The \""_s, generator, "\" executable "_s,
+                         cmQtAutoGen::Quoted(exe), " does not exist."_s);
         res.Config[config.first] = {};
         continue;
       }
@@ -255,8 +301,8 @@ cmQtAutoGenGlobalInitializer::GetCompilerFeatures(
           cmSystemTools::OUTPUT_NONE, cmDuration::zero(),
           cmProcessOutput::Auto);
         if (!runResult) {
-          error = cmStrCat("Test run of \"", generator, "\" executable ",
-                           cmQtAutoGen::Quoted(exe), " failed.\n",
+          error = cmStrCat("Test run of \""_s, generator, "\" executable "_s,
+                           cmQtAutoGen::Quoted(exe), " failed.\n"_s,
                            cmQtAutoGen::QuotedCommand(command), '\n', stdOut,
                            '\n', stdErr);
           res.Config[config.first] = {};
@@ -288,8 +334,8 @@ cmQtAutoGenGlobalInitializer::GetCompilerFeatures(
   // Check if the executable exists
   if (!cmSystemTools::FileExists(executable.Default, true)) {
     error =
-      cmStrCat("The \"", generator, "\" executable ",
-               cmQtAutoGen::Quoted(executable.Default), " does not exist.");
+      cmStrCat("The \""_s, generator, "\" executable "_s,
+               cmQtAutoGen::Quoted(executable.Default), " does not exist."_s);
     return cmQtAutoGen::ConfigStrings<cmQtAutoGen::CompilerFeaturesHandle>();
   }
 
@@ -305,8 +351,8 @@ cmQtAutoGenGlobalInitializer::GetCompilerFeatures(
       command, &stdOut, &stdErr, &retVal, nullptr, cmSystemTools::OUTPUT_NONE,
       cmDuration::zero(), cmProcessOutput::Auto);
     if (!runResult) {
-      error = cmStrCat("Test run of \"", generator, "\" executable ",
-                       cmQtAutoGen::Quoted(executable.Default), " failed.\n",
+      error = cmStrCat("Test run of \""_s, generator, "\" executable "_s,
+                       cmQtAutoGen::Quoted(executable.Default), " failed.\n"_s,
                        cmQtAutoGen::QuotedCommand(command), '\n', stdOut, '\n',
                        stdErr);
       return cmQtAutoGen::ConfigStrings<cmQtAutoGen::CompilerFeaturesHandle>();
@@ -344,6 +390,8 @@ bool cmQtAutoGenGlobalInitializer::InitializeCustomTargets()
       return false;
     }
   }
+  // The directory listings are only valid while scanning sources.
+  this->DirectoryNames_.clear();
   return true;
 }
 

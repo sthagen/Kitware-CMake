@@ -2,9 +2,9 @@
    file LICENSE.rst or https://cmake.org/licensing for details.  */
 #include "cmCTestBuildCommand.h"
 
+#include <memory>
 #include <utility>
 
-#include <cm/memory>
 #include <cm/optional>
 #include <cmext/string_view>
 
@@ -50,7 +50,7 @@ std::unique_ptr<cmCTestGenericHandler> cmCTestBuildCommand::InitializeHandler(
 {
   cmMakefile& mf = status.GetMakefile();
   auto const& args = static_cast<BuildArguments&>(arguments);
-  auto handler = cm::make_unique<cmCTestBuildHandler>(this->CTest);
+  auto handler = std::make_unique<cmCTestBuildHandler>(this->CTest);
 
   // Build configuration is set according to the following priority order:
   // 1) The CONFIGURATION option to ctest_build()
@@ -108,8 +108,8 @@ std::unique_ptr<cmCTestGenericHandler> cmCTestBuildCommand::InitializeHandler(
       if (presetCheck == PresetCheckResult::Found) {
         effectivePreset = *v;
       } else {
-        cmCTestLog(this->CTest, WARNING, "No build preset named \"", *v,
-                   "\" found, ignoring CTEST_PRESET.\n");
+        cmCTestLog(this->CTest, WARNING, "No build preset named \""_s, *v,
+                   "\" found, ignoring CTEST_PRESET.\n"_s);
       }
     }
   }
@@ -124,13 +124,13 @@ std::unique_ptr<cmCTestGenericHandler> cmCTestBuildCommand::InitializeHandler(
   } else if (!effectivePreset.empty()) {
     if (cmNonempty(ctestBuildCommand)) {
       cmCTestOptionalLog(this->CTest, HANDLER_VERBOSE_OUTPUT, args.Quiet,
-                         "Ignoring CTEST_BUILD_COMMAND because preset \"",
-                         effectivePreset, "\" is in use.\n");
+                         "Ignoring CTEST_BUILD_COMMAND because preset \""_s,
+                         effectivePreset, "\" is in use.\n"_s);
     }
     cmCMakePresetsGraph presetsGraph;
     if (!presetsGraph.ReadProjectPresets(sourceDirectory, presetsFile)) {
-      status.SetError(cmStrCat("\n Could not read presets from \"",
-                               sourceDirectory, "\":\n ",
+      status.SetError(cmStrCat("\n Could not read presets from \""_s,
+                               sourceDirectory, "\":\n "_s,
                                presetsGraph.parseState.GetErrorMessage()));
       return nullptr;
     }
@@ -139,7 +139,7 @@ std::unique_ptr<cmCTestGenericHandler> cmCTestBuildCommand::InitializeHandler(
       presetsGraph.ResolvePreset(effectivePreset, presetsGraph.BuildPresets);
     auto resolveError = cmCMakePresetsGraph::FormatPresetError<BuildPreset>(
       resolveResult.StatusCode, resolveResult.ErrorPresetName,
-      sourceDirectory);
+      resolveResult.Suggestion, sourceDirectory);
     if (resolveError) {
       status.SetError(*resolveError);
       return nullptr;
@@ -147,35 +147,35 @@ std::unique_ptr<cmCTestGenericHandler> cmCTestBuildCommand::InitializeHandler(
 
     std::string buildCommand =
       cmStrCat('"', cmSystemTools::GetCMakeCommand(),
-               "\" --build . --preset \"", effectivePreset, '"');
+               "\" --build . --preset \""_s, effectivePreset, '"');
 
     if (!presetsFile.empty()) {
-      buildCommand = cmStrCat(std::move(buildCommand), " --presets-file \"",
+      buildCommand = cmStrCat(std::move(buildCommand), " --presets-file \""_s,
                               presetsFile, '"');
     }
 
     if (!cmakeBuildConfiguration.empty()) {
-      buildCommand = cmStrCat(std::move(buildCommand), " --config \"",
+      buildCommand = cmStrCat(std::move(buildCommand), " --config \""_s,
                               cmakeBuildConfiguration, '"');
     }
 
     if (!cmakeBuildTarget.empty()) {
-      buildCommand = cmStrCat(std::move(buildCommand), " --target \"",
+      buildCommand = cmStrCat(std::move(buildCommand), " --target \""_s,
                               cmakeBuildTarget, '"');
     }
 
     if (!args.ParallelLevel.empty()) {
-      buildCommand =
-        cmStrCat(std::move(buildCommand), " --parallel ", args.ParallelLevel);
+      buildCommand = cmStrCat(std::move(buildCommand), " --parallel "_s,
+                              args.ParallelLevel);
     }
 
     if (!cmakeBuildAdditionalFlags.empty()) {
       buildCommand =
-        cmStrCat(std::move(buildCommand), " -- ", cmakeBuildAdditionalFlags);
+        cmStrCat(std::move(buildCommand), " -- "_s, cmakeBuildAdditionalFlags);
     }
 
     cmCTestOptionalLog(this->CTest, HANDLER_VERBOSE_OUTPUT, args.Quiet,
-                       "SetMakeCommand:", buildCommand, '\n');
+                       "SetMakeCommand:"_s, buildCommand, '\n');
     this->CTest->SetCTestConfiguration("MakeCommand", buildCommand,
                                        args.Quiet);
   } else {
@@ -190,7 +190,7 @@ std::unique_ptr<cmCTestGenericHandler> cmCTestBuildCommand::InitializeHandler(
         mf.GetCMakeInstance()->CreateGlobalGenerator(*cmakeGeneratorName);
       if (!globalGenerator) {
         mf.IssueMessage(MessageType::FATAL_ERROR,
-                        cmStrCat("could not create generator named \"",
+                        cmStrCat("could not create generator named \""_s,
                                  *cmakeGeneratorName, '"'));
         cmSystemTools::SetFatalErrorOccurred();
         return nullptr;
@@ -199,12 +199,11 @@ std::unique_ptr<cmCTestGenericHandler> cmCTestBuildCommand::InitializeHandler(
         cmakeBuildConfiguration = "Debug";
       }
 
-      std::string dir = this->CTest->GetCTestConfiguration("BuildDirectory");
       std::string buildCommand = globalGenerator->GenerateCMakeBuildCommand(
         cmakeBuildTarget, cmakeBuildConfiguration, args.ParallelLevel,
         cmakeBuildAdditionalFlags, false);
       cmCTestOptionalLog(this->CTest, HANDLER_VERBOSE_OUTPUT, args.Quiet,
-                         "SetMakeCommand:", buildCommand, '\n');
+                         "SetMakeCommand:"_s, buildCommand, '\n');
       this->CTest->SetCTestConfiguration("MakeCommand", buildCommand,
                                          args.Quiet);
     } else {

@@ -17,12 +17,18 @@ will be placed by the compiler.
   subdirectory to the specified directory unless a generator expression
   is used.
 
+.. versionadded:: 4.6
+
+  The property value may use generator expressions that refer to the
+  target on which it is set, such as :genex:`$<TARGET_PROPERTY:prop>`.
+
 This property is initialized by the value of the
 :variable:`CMAKE_COMPILE_PDB_OUTPUT_DIRECTORY` variable if it is
 set when a target is created.
 
-If the :prop_tgt:`PRECOMPILE_HEADERS_REUSE_FROM` target is set, this property
-is ignored and the reusage target's value of this property is used instead.
+If the :prop_tgt:`PRECOMPILE_HEADERS_REUSE_FROM` target is set, the copy of
+that target's compiler ``.pdb`` file used with the precompiled header is also
+placed in this directory.
 
 .. |PDB_XXX| replace:: :prop_tgt:`PDB_OUTPUT_DIRECTORY`
 .. include:: include/COMPILE_PDB_NOTE.rst

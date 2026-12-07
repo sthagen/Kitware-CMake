@@ -14,6 +14,7 @@
 #include "cmAlgorithms.h"
 #include "cmListFileCache.h"
 #include "cmPropertyMap.h"
+#include "cmRuleHelper.h"
 #include "cmValue.h"
 
 class cmMakefile;
@@ -32,8 +33,8 @@ enum class RuleScope
 template <typename E>
 struct enum_hash
 {
-  typename std::enable_if<std::is_enum<E>::value, std::size_t>::type
-  operator()(E const key) const
+  std::enable_if_t<std::is_enum<E>::value, std::size_t> operator()(
+    E const key) const
   {
     return static_cast<std::size_t>(key);
   }
@@ -127,23 +128,12 @@ public:
 
   bool InGeneration() const { return this->Generation; }
 
-  struct Pattern
-  {
-    Pattern(std::string name, std::string value)
-      : Name(std::move(name))
-      , Value(std::move(value))
-    {
-    }
-
-    std::string Name;
-    std::string Value;
-  };
-  using PatternSet = std::vector<Pattern>;
   bool Instantiate(cmTarget const* target, cmFileSet const* fileSet,
-                   cmFileSet const* outputFileSet, PatternSet& patterns) const;
+                   cmFileSet const* outputFileSet,
+                   cm::RulePatternSet& patterns) const;
   bool Instantiate(cmTarget const* target, cmFileSet const* fileSet,
                    cmFileSet const* outputFileSet, cmSourceFile* source,
-                   PatternSet& patterns) const;
+                   cm::RulePatternSet& patterns) const;
 
 protected:
   cmRule(cmMakefile& makefile, std::string name, cm::RuleScope scope);

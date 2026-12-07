@@ -4,16 +4,15 @@
 
 #include <algorithm>
 #include <functional>
+#include <memory>
 #include <sstream>
 #include <utility>
 
-#include <cm/memory>
 #include <cmext/algorithm>
 #include <cmext/memory>
+#include <cmext/string_view>
 
-#include "cmsys/RegularExpression.hxx"
-
-#include "cmDuration.h"
+#include "cmCustomCommand.h"
 #include "cmGeneratedFileStream.h"
 #include "cmGeneratorTarget.h"
 #include "cmGlobalGenerator.h"
@@ -23,6 +22,7 @@
 #include "cmMakefileTargetGenerator.h"
 #include "cmMessageType.h"
 #include "cmOutputConverter.h"
+#include "cmSourceFile.h"
 #include "cmState.h"
 #include "cmStringAlgorithms.h"
 #include "cmSystemTools.h"
@@ -74,7 +74,7 @@ std::unique_ptr<cmLocalGenerator>
 cmGlobalUnixMakefileGenerator3::CreateLocalGenerator(cmMakefile* mf)
 {
   return std::unique_ptr<cmLocalGenerator>(
-    cm::make_unique<cmLocalUnixMakefileGenerator3>(this, mf));
+    std::make_unique<cmLocalUnixMakefileGenerator3>(this, mf));
 }
 
 cmDocumentationEntry cmGlobalUnixMakefileGenerator3::GetDocumentation()
@@ -94,6 +94,14 @@ void cmGlobalUnixMakefileGenerator3::ComputeTargetObjectDirectory(
   // Compute full path to object file directory for this target.
   std::string dir = cmStrCat(gt->GetSupportDirectory(), '/');
   gt->ObjectDirectory = dir;
+}
+
+bool cmGlobalUnixMakefileGenerator3::IsInstallPrepComponentRepresentable(
+  std::string const& component) const
+{
+  // A Makefile rule name cannot contain ':'.
+  return component.find(':') == std::string::npos &&
+    this->cmGlobalGenerator::IsInstallPrepComponentRepresentable(component);
 }
 
 bool cmGlobalUnixMakefileGenerator3::CanEscapeOctothorpe() const
@@ -118,9 +126,18 @@ void cmGlobalUnixMakefileGenerator3::Generate()
   this->TestPrepTargets.clear();
   this->TestPrepEnabled = false;
 
-  // Compute the "test_prep/" targets before generating the local makefiles
-  // so they can be emitted in a single pass.
+  // Read once so every makefile gets the same SHELL.  Windows command shell
+  // generators ignore it; leaving it unread there lets the unused -D warning
+  // tell the user.
+  this->MakefileShell.clear();
+  if (!this->GetCMakeInstance()->GetState()->UseWindowsShell()) {
+    this->MakefileShell = this->GetSafeGlobalSetting("CMAKE_MAKEFILE_SHELL");
+  }
+
+  // Compute the "test_prep/" and "install_prep/" targets before generating the
+  // local makefiles so they can be emitted in a single pass.
   this->ComputeTestPrepTargets();
+  this->ComputeInstallPrepTargets();
 
   // first do superclass method
   this->cmGlobalGenerator::Generate();
@@ -143,8 +160,8 @@ void cmGlobalUnixMakefileGenerator3::Generate()
     pmi.second.WriteProgressVariables(total, current);
   }
   for (auto const& lg : this->LocalGenerators) {
-    std::string markFileName =
-      cmStrCat(lg->GetCurrentBinaryDirectory(), "/CMakeFiles/progress.marks");
+    std::string markFileName = cmStrCat(lg->GetCurrentBinaryDirectory(),
+                                        "/CMakeFiles/progress.marks"_s);
     cmGeneratedFileStream markFile(markFileName);
     markFile << this->CountProgressMarksInAll(*lg) << "\n";
   }
@@ -170,7 +187,7 @@ void cmGlobalUnixMakefileGenerator3::AddCXXCompileCommand(
       this->GetCMakeInstance()->GetHomeOutputDirectory() +
       "/compile_commands.json";
     this->CommandDatabase =
-      cm::make_unique<cmGeneratedFileStream>(commandDatabaseName);
+      std::make_unique<cmGeneratedFileStream>(commandDatabaseName);
     *this->CommandDatabase << "[\n";
   } else {
     *this->CommandDatabase << ",\n";
@@ -196,7 +213,7 @@ void cmGlobalUnixMakefileGenerator3::WriteMainMakefile2()
   // see if the build system must be regenerated.
   std::string makefileName =
     cmStrCat(this->GetCMakeInstance()->GetHomeOutputDirectory(),
-             "/CMakeFiles/Makefile2");
+             "/CMakeFiles/Makefile2"_s);
   cmGeneratedFileStream makefileStream(makefileName, false,
                                        this->GetMakefileEncoding());
   if (!makefileStream) {
@@ -246,8 +263,9 @@ void cmGlobalUnixMakefileGenerator3::WriteMainMakefile2()
       cm::static_reference_cast<cmLocalUnixMakefileGenerator3>(localGen));
   }
 
-  // Write the internal test_prep/ rules.
+  // Write the internal test_prep/ and install_prep/ rules.
   this->WriteTestPrepRules(makefileStream, rootLG);
+  this->WriteInstallPrepRules(makefileStream, rootLG);
 
   // Write special bottom targets
   rootLG.WriteSpecialTargetsBottom(makefileStream);
@@ -264,14 +282,14 @@ void cmGlobalUnixMakefileGenerator3::WriteMainCMakefile()
   // see if the build system must be regenerated.
   std::string cmakefileName =
     cmStrCat(this->GetCMakeInstance()->GetHomeOutputDirectory(),
-             "/CMakeFiles/Makefile.cmake");
+             "/CMakeFiles/Makefile.cmake"_s);
   cmGeneratedFileStream cmakefileStream(cmakefileName);
   if (!cmakefileStream) {
     return;
   }
 
-  std::string makefileName =
-    cmStrCat(this->GetCMakeInstance()->GetHomeOutputDirectory(), "/Makefile");
+  std::string makefileName = cmStrCat(
+    this->GetCMakeInstance()->GetHomeOutputDirectory(), "/Makefile"_s);
 
   {
     // get a local generator for some useful methods
@@ -325,7 +343,7 @@ void cmGlobalUnixMakefileGenerator3::WriteMainCMakefile()
     // Build the path to the cache check file.
     std::string check =
       cmStrCat(this->GetCMakeInstance()->GetHomeOutputDirectory(),
-               "/CMakeFiles/cmake.check_cache");
+               "/CMakeFiles/cmake.check_cache"_s);
 
     // Set the corresponding makefile in the cmake file.
     cmakefileStream << "# The corresponding makefile is:\n"
@@ -348,7 +366,7 @@ void cmGlobalUnixMakefileGenerator3::WriteMainCMakefile()
                         << "\"\n";
       }
       tmpStr = cmStrCat(localGen->GetCurrentBinaryDirectory(),
-                        "/CMakeFiles/CMakeDirectoryInformation.cmake");
+                        "/CMakeFiles/CMakeDirectoryInformation.cmake"_s);
       cmakefileStream << "  \"" << localGen->MaybeRelativeToTopBinDir(tmpStr)
                       << "\"\n";
     }
@@ -374,7 +392,7 @@ void cmGlobalUnixMakefileGenerator3::WriteMainCMakefileLanguageRules(
       if (tgt->IsInBuildSystem() &&
           tgt->GetType() != cm::TargetType::GLOBAL_TARGET) {
         std::string tname = cmStrCat(lg.GetRelativeTargetDirectory(tgt.get()),
-                                     "/DependInfo.cmake");
+                                     "/DependInfo.cmake"_s);
         cmSystemTools::ConvertToUnixSlashes(tname);
         cmakefileStream << "  \"" << tname << "\"\n";
       }
@@ -428,9 +446,9 @@ void cmGlobalUnixMakefileGenerator3::WriteDirectoryRule2(
   // Write the rule.
   std::string doc;
   if (lg->IsRootMakefile()) {
-    doc = cmStrCat("The main recursive \"", pass, "\" target.");
+    doc = cmStrCat("The main recursive \""_s, pass, "\" target."_s);
   } else {
-    doc = cmStrCat("Recursive \"", pass, "\" directory target.");
+    doc = cmStrCat("Recursive \""_s, pass, "\" directory target."_s);
   }
 
   rootLG.WriteMakeRule(ruleFileStream, doc.c_str(), makeTarget, depends,
@@ -498,7 +516,7 @@ std::string ConvertToMakefilePathForUnix(std::string const& path,
       case ' ':
       case '#':
         result.push_back('\\');
-        CM_FALLTHROUGH;
+        [[fallthrough]];
       default:
         result.push_back(c);
         break;
@@ -593,22 +611,7 @@ cmGlobalUnixMakefileGenerator3::GenerateBuildCommand(
     if (jobs == cmake::DEFAULT_BUILD_PARALLEL_LEVEL) {
       makeCommand.Add("-j");
     } else {
-      makeCommand.Add(cmStrCat("-j", jobs));
-    }
-
-    // Group each recipe's output so parallel jobs do not interleave.  Only
-    // done when CMake is the one passing the parallel flag to make; a native
-    // `-- -j` leaves jobs unset and thus opts out.  Grouping requires GNU
-    // Make 4.0+ (its --output-sync); IsGNUMakeJobServerAware() excludes
-    // non-GNU makes such as JOM before the version probe runs.  Emitted
-    // before the user's make options so a native `-- -O<mode>` overrides it.
-    if (this->IsGNUMakeJobServerAware() &&
-        this->MakeSupportsOutputSync(makeProgram)) {
-      makeCommand.Add("-Otarget");
-      // Set the (empty by default) USES_TERMINAL recipe prefix to "+" so
-      // GNU Make leaves those recipes unbuffered, keeping interactive
-      // commands able to reach the terminal under -Otarget.
-      makeCommand.Add("CMAKE_USES_TERMINAL_PREFIX=+");
+      makeCommand.Add(cmStrCat("-j"_s, jobs));
     }
   }
 
@@ -623,35 +626,6 @@ cmGlobalUnixMakefileGenerator3::GenerateBuildCommand(
     }
   }
   return { std::move(makeCommand) };
-}
-
-bool cmGlobalUnixMakefileGenerator3::MakeSupportsOutputSync(
-  std::string const& makeProgram)
-{
-  if (this->OutputSyncSupportState == OutputSyncSupport::Unknown) {
-    // Any probe failure (spawn error, timeout, non-GNU or old make) leaves
-    // grouping off; it is a convenience and must never fail the build.
-    this->OutputSyncSupportState = OutputSyncSupport::No;
-
-    std::string version;
-    std::string error;
-    int retVal = 1;
-    std::vector<std::string> command{ this->SelectMakeProgram(makeProgram),
-                                      "--version" };
-    if (cmSystemTools::RunSingleCommand(command, &version, &error, &retVal,
-                                        nullptr, cmSystemTools::OUTPUT_NONE,
-                                        cmDuration(30)) &&
-        retVal == 0) {
-      // GNU Make's version line is not localized, so no LC_ALL=C is needed.
-      cmsys::RegularExpression versionRegex("GNU Make ([0-9]+(\\.[0-9]+)*)");
-      if (versionRegex.find(version) &&
-          !cmSystemTools::VersionCompare(cmSystemTools::OP_LESS,
-                                         versionRegex.match(1), "4.0")) {
-        this->OutputSyncSupportState = OutputSyncSupport::Yes;
-      }
-    }
-  }
-  return this->OutputSyncSupportState == OutputSyncSupport::Yes;
 }
 
 void cmGlobalUnixMakefileGenerator3::WriteConvenienceRules(
@@ -698,11 +672,11 @@ void cmGlobalUnixMakefileGenerator3::WriteConvenienceRules(
         // Add a fast rule to build the target
         std::string localName = lg.GetRelativeTargetDirectory(gtarget.get());
         std::string makefileName;
-        makefileName = cmStrCat(localName, "/build.make");
+        makefileName = cmStrCat(localName, "/build.make"_s);
         depends.clear();
         commands.clear();
-        std::string makeTargetName = cmStrCat(localName, "/build");
-        localName = cmStrCat(name, "/fast");
+        std::string makeTargetName = cmStrCat(localName, "/build"_s);
+        localName = cmStrCat(name, "/fast"_s);
         commands.push_back(
           lg.GetRecursiveMakeCall(makefileName, makeTargetName));
         lg.WriteMakeRule(ruleFileStream, "fast build rule for target.",
@@ -712,8 +686,8 @@ void cmGlobalUnixMakefileGenerator3::WriteConvenienceRules(
         // installation.
         if (gtarget->NeedRelinkBeforeInstall(lg.GetConfigName())) {
           makeTargetName = cmStrCat(
-            lg.GetRelativeTargetDirectory(gtarget.get()), "/preinstall");
-          localName = cmStrCat(name, "/preinstall");
+            lg.GetRelativeTargetDirectory(gtarget.get()), "/preinstall"_s);
+          localName = cmStrCat(name, "/preinstall"_s);
           depends.clear();
           commands.clear();
           commands.push_back(
@@ -726,8 +700,10 @@ void cmGlobalUnixMakefileGenerator3::WriteConvenienceRules(
     }
   }
 
-  // Forward the test_prep/ convenience targets to CMakeFiles/Makefile2.
+  // Forward the test_prep/ and install_prep/ convenience targets to
+  // CMakeFiles/Makefile2.
   this->WriteTestPrepConvenienceRules(ruleFileStream);
+  this->WriteInstallPrepConvenienceRules(ruleFileStream);
 }
 
 void cmGlobalUnixMakefileGenerator3::WriteConvenienceRules2(
@@ -753,26 +729,13 @@ void cmGlobalUnixMakefileGenerator3::WriteConvenienceRules2(
       std::string makefileName;
       // Add a rule to build the target by name.
       localName = lg.GetRelativeTargetDirectory(gtarget.get());
-      makefileName = cmStrCat(localName, "/build.make");
+      makefileName = cmStrCat(localName, "/build.make"_s);
 
       lg.WriteDivider(ruleFileStream);
       ruleFileStream << "# Target rules for target " << localName << "\n\n";
 
-      commands.clear();
-      makeTargetName = cmStrCat(localName, "/depend");
-      commands.push_back(
-        lg.GetRecursiveMakeCall(makefileName, makeTargetName));
-
-      makeTargetName = cmStrCat(localName, "/build");
-      commands.push_back(
-        lg.GetRecursiveMakeCall(makefileName, makeTargetName));
-
-      // Write the rule.
-      localName += "/all";
-      depends.clear();
-
       cmLocalUnixMakefileGenerator3::EchoProgress progress;
-      progress.Dir = cmStrCat(lg.GetBinaryDirectory(), "/CMakeFiles");
+      progress.Dir = cmStrCat(lg.GetBinaryDirectory(), "/CMakeFiles"_s);
       {
         progress.Arg = cmJoin(this->ProgressMap[gtarget.get()].Marks, ",");
       }
@@ -784,14 +747,79 @@ void cmGlobalUnixMakefileGenerator3::WriteConvenienceRules2(
         targetMessages = tgtMsg.IsOn();
       }
 
-      if (targetMessages) {
-        lg.AppendEcho(commands, "Built target " + name,
-                      cmLocalUnixMakefileGenerator3::EchoNormal, &progress);
-      }
+      bool const splitCompileAndLink = gtarget->CanCompileSources();
 
-      this->AppendGlobalTargetDepends(depends, gtarget.get());
-      rootLG.WriteMakeRule(ruleFileStream, "All Build rule for target.",
-                           localName, depends, commands, true);
+      if (splitCompileAndLink) {
+        // Depend phase: build own custom-command outputs.  Ordering (Util)
+        // deps are fully built first; link-only deps contribute their own
+        // custom-command outputs (via their .../depend rules) so that
+        // generated headers exist without waiting for the dependency to
+        // link.  This is the Makefile equivalent of Ninja's order-only
+        // dependencies on all of the dependency's custom command outputs
+        // (issue #15555), and covers plain add_custom_command() outputs,
+        // not just CODEGEN ones.
+        std::vector<std::string> dependDepends;
+        this->AppendGlobalTargetCompileDepends(dependDepends, gtarget.get());
+        std::vector<std::string> dependCommands;
+        makeTargetName = cmStrCat(localName, "/depend"_s);
+        dependCommands.push_back(
+          lg.GetRecursiveMakeCall(makefileName, makeTargetName));
+        rootLG.WriteMakeRule(ruleFileStream, "Depend rule for target.",
+                             makeTargetName, dependDepends, dependCommands,
+                             true);
+
+        // Compile phase: build own objects.  Prerequisites guarantee the
+        // depend step above (hence all needed generated inputs) ran first.
+        std::vector<std::string> compileCommands;
+        makeTargetName = cmStrCat(localName, "/compile"_s);
+        compileCommands.push_back(
+          lg.GetRecursiveMakeCall(makefileName, makeTargetName));
+        std::vector<std::string> compileDepends;
+        compileDepends.push_back(
+          cmStrCat(lg.GetRelativeTargetDirectory(gtarget.get()), "/depend"_s));
+        rootLG.WriteMakeRule(ruleFileStream, "Compile rule for target.",
+                             makeTargetName, compileDepends, compileCommands,
+                             true);
+
+        // Link phase: wait for own objects plus full dependency targets.
+        commands.clear();
+        makeTargetName = cmStrCat(localName, "/build"_s);
+        commands.push_back(
+          lg.GetRecursiveMakeCall(makefileName, makeTargetName));
+        if (targetMessages) {
+          lg.AppendEcho(commands, "Built target " + name,
+                        cmLocalUnixMakefileGenerator3::EchoNormal, &progress);
+        }
+        localName += "/all";
+        depends.clear();
+        depends.push_back(cmStrCat(
+          lg.GetRelativeTargetDirectory(gtarget.get()), "/compile"_s));
+        this->AppendGlobalTargetDepends(depends, gtarget.get());
+        rootLG.WriteMakeRule(ruleFileStream, "All Build rule for target.",
+                             localName, depends, commands, true);
+      } else {
+        commands.clear();
+        makeTargetName = cmStrCat(localName, "/depend"_s);
+        commands.push_back(
+          lg.GetRecursiveMakeCall(makefileName, makeTargetName));
+
+        makeTargetName = cmStrCat(localName, "/build"_s);
+        commands.push_back(
+          lg.GetRecursiveMakeCall(makefileName, makeTargetName));
+
+        // Write the rule.
+        localName += "/all";
+        depends.clear();
+
+        if (targetMessages) {
+          lg.AppendEcho(commands, "Built target " + name,
+                        cmLocalUnixMakefileGenerator3::EchoNormal, &progress);
+        }
+
+        this->AppendGlobalTargetDepends(depends, gtarget.get());
+        rootLG.WriteMakeRule(ruleFileStream, "All Build rule for target.",
+                             localName, depends, commands, true);
+      }
 
       // Write the rule.
       commands.clear();
@@ -800,7 +828,7 @@ void cmGlobalUnixMakefileGenerator3::WriteConvenienceRules2(
         // TODO: Convert the total progress count to a make variable.
         std::set<cmGeneratorTarget const*> emitted;
         commands.push_back(cmStrCat(
-          "$(CMAKE_COMMAND) -E cmake_progress_start ",
+          "$(CMAKE_COMMAND) -E cmake_progress_start "_s,
           lg.ConvertToOutputFormat(progress.Dir, cmOutputConverter::SHELL),
           ' ', this->CountProgressMarksInTarget(gtarget.get(), emitted)));
       }
@@ -808,16 +836,16 @@ void cmGlobalUnixMakefileGenerator3::WriteConvenienceRules2(
       commands.push_back(lg.GetRecursiveMakeCall(tmp, localName));
       {
         commands.push_back(cmStrCat(
-          "$(CMAKE_COMMAND) -E cmake_progress_start ",
+          "$(CMAKE_COMMAND) -E cmake_progress_start "_s,
           lg.ConvertToOutputFormat(progress.Dir, cmOutputConverter::SHELL),
-          " 0"));
+          " 0"_s));
       }
       depends.clear();
       if (regenerate) {
         depends.emplace_back("cmake_check_build_system");
       }
       localName =
-        cmStrCat(lg.GetRelativeTargetDirectory(gtarget.get()), "/rule");
+        cmStrCat(lg.GetRelativeTargetDirectory(gtarget.get()), "/rule"_s);
       rootLG.WriteMakeRule(ruleFileStream,
                            "Build rule for subdir invocation for target.",
                            localName, depends, commands, true);
@@ -832,7 +860,7 @@ void cmGlobalUnixMakefileGenerator3::WriteConvenienceRules2(
       // Add rules to prepare the target for installation.
       if (gtarget->NeedRelinkBeforeInstall(lg.GetConfigName())) {
         localName = cmStrCat(lg.GetRelativeTargetDirectory(gtarget.get()),
-                             "/preinstall");
+                             "/preinstall"_s);
         depends.clear();
         commands.clear();
         commands.push_back(lg.GetRecursiveMakeCall(makefileName, localName));
@@ -845,7 +873,7 @@ void cmGlobalUnixMakefileGenerator3::WriteConvenienceRules2(
       localName = lg.GetRelativeTargetDirectory(gtarget.get());
       depends.clear();
       commands.clear();
-      makeTargetName = cmStrCat(localName, "/codegen");
+      makeTargetName = cmStrCat(localName, "/codegen"_s);
       commands.push_back(
         lg.GetRecursiveMakeCall(makefileName, makeTargetName));
       if (targetMessages) {
@@ -858,7 +886,7 @@ void cmGlobalUnixMakefileGenerator3::WriteConvenienceRules2(
 
       // add the clean rule
       localName = lg.GetRelativeTargetDirectory(gtarget.get());
-      makeTargetName = cmStrCat(localName, "/clean");
+      makeTargetName = cmStrCat(localName, "/clean"_s);
       depends.clear();
       commands.clear();
       commands.push_back(
@@ -977,8 +1005,60 @@ void cmGlobalUnixMakefileGenerator3::AppendGlobalTargetDepends(
       static_cast<cmLocalUnixMakefileGenerator3*>(dep->GetLocalGenerator());
     std::string tgtName = cmStrCat(
       lg3->GetRelativeTargetDirectory(const_cast<cmGeneratorTarget*>(dep)),
-      "/all");
+      "/all"_s);
     depends.push_back(tgtName);
+  }
+}
+
+void cmGlobalUnixMakefileGenerator3::AppendGlobalTargetCompileDepends(
+  std::vector<std::string>& depends, cmGeneratorTarget* target)
+{
+  auto* tlg3 =
+    static_cast<cmLocalUnixMakefileGenerator3*>(target->GetLocalGenerator());
+  std::string const& config = tlg3->GetConfigName();
+  // Languages whose compilation emits files consumed at compile time by
+  // other targets (Fortran .mod files, ISPC generated headers).  Unlike
+  // custom-command outputs, these are produced by compiling the
+  // dependency, so no ordering weaker than the full target build is safe.
+  // (C++ modules would qualify too, but that language feature is rejected
+  // on Makefile generators already; Swift is only supported by the Ninja
+  // and Xcode generators.)
+  auto usesModuleLanguage = [&config](cmGeneratorTarget const* t) {
+    return t->IsLanguageUsed("Fortran", config) ||
+      t->IsLanguageUsed("ISPC", config);
+  };
+  bool const targetUsesModules = usesModuleLanguage(target);
+  for (cmTargetDepend const& i : this->GetTargetDirectDepends(target)) {
+    cmGeneratorTarget const* dep = i;
+    if (!dep->IsInBuildSystem()) {
+      continue;
+    }
+    cmLocalUnixMakefileGenerator3* lg3 =
+      static_cast<cmLocalUnixMakefileGenerator3*>(dep->GetLocalGenerator());
+    std::string const tgtDir =
+      lg3->GetRelativeTargetDirectory(const_cast<cmGeneratorTarget*>(dep));
+    // Mirror cmGlobalNinjaGenerator order-only dependencies on all of the
+    // dependency's custom command outputs (commit adf60b28, issue #15555):
+    // link-only library/object deps contribute their .../depend rule, which
+    // builds their custom-command outputs (including plain
+    // add_custom_command() outputs, not just CODEGEN ones) without waiting
+    // for the dependency to link.  Ordering (Util) deps and executables
+    // (e.g. code generators) still need the full artifact before compiling,
+    // as do edges touching module languages.
+    bool const weakLink = i.IsLink() && !i.IsUtil() && !targetUsesModules &&
+      !usesModuleLanguage(dep) &&
+      (dep->GetType() == cm::TargetType::STATIC_LIBRARY ||
+       dep->GetType() == cm::TargetType::SHARED_LIBRARY ||
+       dep->GetType() == cm::TargetType::MODULE_LIBRARY ||
+       dep->GetType() == cm::TargetType::OBJECT_LIBRARY);
+    if (weakLink) {
+      // Custom-command outputs of the dependency are built first.
+      // Linking still waits for the full dependency via the .../all
+      // rule below.
+      depends.push_back(cmStrCat(tgtDir, "/depend"_s));
+    } else {
+      depends.push_back(cmStrCat(tgtDir, "/all"_s));
+    }
   }
 }
 
@@ -988,19 +1068,34 @@ void cmGlobalUnixMakefileGenerator3::AppendCodegenTargetDepends(
   std::set<std::string> const& codegen_depends =
     target->Target->GetCodegenDeps();
 
+  bool hasCodegenCommands = false;
+  {
+    std::vector<cmSourceFile const*> customCommands;
+    cmLocalUnixMakefileGenerator3* lg3 =
+      static_cast<cmLocalUnixMakefileGenerator3*>(target->GetLocalGenerator());
+    target->GetCustomCommands(customCommands, lg3->GetConfigName());
+    hasCodegenCommands =
+      std::any_of(customCommands.begin(), customCommands.end(),
+                  [](cmSourceFile const* sf) {
+                    return sf->GetCustomCommand()->GetCodegen();
+                  });
+  }
+
   for (cmTargetDepend const& i : this->GetTargetDirectDepends(target)) {
     // Create the target-level dependency.
     cmGeneratorTarget const* dep = i;
     if (!dep->IsInBuildSystem()) {
       continue;
     }
-    if (codegen_depends.find(dep->GetName()) != codegen_depends.end()) {
+    if (cm::contains(codegen_depends, dep->GetName())) {
       cmLocalUnixMakefileGenerator3* lg3 =
         static_cast<cmLocalUnixMakefileGenerator3*>(dep->GetLocalGenerator());
-      std::string tgtName = cmStrCat(
-        lg3->GetRelativeTargetDirectory(const_cast<cmGeneratorTarget*>(dep)),
-        "/all");
-      depends.push_back(tgtName);
+      std::string const tgtDir =
+        lg3->GetRelativeTargetDirectory(const_cast<cmGeneratorTarget*>(dep));
+      depends.push_back(cmStrCat(tgtDir, "/codegen"_s));
+      if (hasCodegenCommands) {
+        depends.push_back(cmStrCat(tgtDir, "/all"_s));
+      }
     }
   }
 }
@@ -1010,7 +1105,7 @@ void cmGlobalUnixMakefileGenerator3::ComputeTestPrepTargets()
   this->TestPrepTargets.clear();
   this->TestPrepEnabled = false;
   if (this->Makefiles.empty() ||
-      !this->Makefiles.front()->IsOn("CMAKE_TEST_BUILD_DEPENDS")) {
+      this->Makefiles.front()->IsOn("CMAKE_SKIP_TEST_PREP_TARGETS")) {
     return;
   }
   this->TestPrepEnabled = true;
@@ -1019,7 +1114,7 @@ void cmGlobalUnixMakefileGenerator3::ComputeTestPrepTargets()
   auto targetAllRule = [](cmGeneratorTarget* gt) -> std::string {
     auto* lg3 =
       static_cast<cmLocalUnixMakefileGenerator3*>(gt->GetLocalGenerator());
-    return cmStrCat(lg3->GetRelativeTargetDirectory(gt), "/all");
+    return cmStrCat(lg3->GetRelativeTargetDirectory(gt), "/all"_s);
   };
 
   // Collect the dependencies of each test, merging tests that share a name
@@ -1039,18 +1134,18 @@ void cmGlobalUnixMakefileGenerator3::ComputeTestPrepTargets()
       if (testName.find(':') != std::string::npos) {
         test->GetMakefile()->IssueMessage(
           MessageType::WARNING,
-          cmStrCat("Test \"", testName,
+          cmStrCat("Test \""_s, testName,
                    "\" has a name containing ':', which cannot be used as a "
                    "Makefile build target.  No \"test_prep/\" target will be "
                    "generated for it.  Use the Ninja generator or rename the "
                    "test to build its dependencies with a \"test_prep/\" "
-                   "target."),
+                   "target."_s),
           test->GetBacktrace());
         continue;
       }
 
       std::vector<std::string>& rules =
-        this->GetTestPrepTarget(cmStrCat("test_prep/", testName)).Rules;
+        this->GetTestPrepTarget(cmStrCat("test_prep/"_s, testName)).Rules;
 
       // Target dependencies are filtered to build-system targets by
       // GetBuildDependencies.
@@ -1072,14 +1167,14 @@ void cmGlobalUnixMakefileGenerator3::ComputeTestPrepTargets()
           // recursive Makefile graph cannot build it from a top-level rule.
           test->GetMakefile()->IssueMessage(
             MessageType::WARNING,
-            cmStrCat("Test \"", testName, "\" BUILD_DEPENDS file\n  ",
+            cmStrCat("Test \""_s, testName, "\" BUILD_DEPENDS file\n  "_s,
                      file.Path,
                      "\nis generated but is not the unique output of a build "
-                     "target, so the \"test_prep/",
+                     "target, so the \"test_prep/"_s,
                      testName,
                      "\" target cannot build it with this generator.  Depend "
                      "on the target that produces it (for example one created "
-                     "with add_custom_target) instead."),
+                     "with add_custom_target) instead."_s),
             test->GetBacktrace());
         }
         // Otherwise the file is not generated by the build (e.g. a source
@@ -1136,17 +1231,17 @@ void cmGlobalUnixMakefileGenerator3::AddDirectoryTestPrepTargets(
       auto* lg3 = static_cast<cmLocalUnixMakefileGenerator3*>(
         target->GetLocalGenerator());
       rules.push_back(
-        cmStrCat(lg3->GetRelativeTargetDirectory(target), "/all"));
+        cmStrCat(lg3->GetRelativeTargetDirectory(target), "/all"_s));
     } else if (dep.Generated) {
       lg->GetMakefile()->IssueMessage(
         MessageType::WARNING,
-        cmStrCat("Directory test prep dependency\n  ", dep.Raw,
+        cmStrCat("Directory test prep dependency\n  "_s, dep.Raw,
                  "\nis generated but is not the unique output of a build "
-                 "target, so the \"",
+                 "target, so the \""_s,
                  directoryTarget.Name,
                  "\" target cannot build it with this generator.  Depend "
                  "on the target that produces it (for example one created "
-                 "with add_custom_target) instead."),
+                 "with add_custom_target) instead."_s),
         lg->GetMakefile()->GetBacktrace());
     }
   }
@@ -1231,6 +1326,162 @@ void cmGlobalUnixMakefileGenerator3::WriteTestPrepConvenienceRules(
                    "test_prep/all", depends, commands, true);
 }
 
+void cmGlobalUnixMakefileGenerator3::ComputeInstallPrepTargets()
+{
+  this->InstallPrepComponentTargets.clear();
+  this->InstallPrepAllTargets.clear();
+  this->InstallPrepOrderedTargets.clear();
+  this->InstallPrepEnabled = false;
+  if (!this->AreInstallPrepTargetsEnabled()) {
+    return;
+  }
+  this->InstallPrepEnabled = true;
+  this->CheckInstallPrepTargets();
+
+  auto const& rootLG =
+    cm::static_reference_cast<cmLocalUnixMakefileGenerator3>(
+      this->LocalGenerators.front());
+  std::string const config = rootLG.GetConfigName();
+  InstallPrepTargets const prep = this->GetInstallPrepTargets(config);
+
+  std::set<std::string> unownedGeneratedFiles;
+  auto appendTargetRules =
+    [this, &config, &unownedGeneratedFiles](
+      std::vector<std::string>& rules, cmGeneratorTarget const* gt,
+      InstallPrepTargets::TargetRequirements requirements) {
+      auto* lg3 =
+        static_cast<cmLocalUnixMakefileGenerator3*>(gt->GetLocalGenerator());
+      std::string const targetDirectory = lg3->GetRelativeTargetDirectory(gt);
+      bool const needsRelink = gt->NeedRelinkBeforeInstall(config);
+      if (requirements.InstallArtifact && needsRelink) {
+        std::string const orderedRule =
+          cmStrCat(targetDirectory, "/install_prep"_s);
+        this->InstallPrepOrderedTargets[orderedRule] = {
+          cmStrCat(targetDirectory, "/all"_s),
+          cmStrCat(targetDirectory, "/preinstall"_s)
+        };
+        rules.push_back(orderedRule);
+        return;
+      }
+      // A top-level rule cannot build an individual custom command output, so
+      // build the whole target that owns it.  A generated file that is not
+      // the unique output of a target is attributed to its installing target.
+      for (std::string const& file : requirements.GeneratedFiles) {
+        this->CheckInstallPrepGeneratedFile(gt, file, unownedGeneratedFiles);
+      }
+      if (requirements.Normal ||
+          (!requirements.GeneratedFiles.empty() && gt->IsInBuildSystem())) {
+        rules.push_back(cmStrCat(targetDirectory, "/all"_s));
+      }
+      if (requirements.InstallArtifact) {
+        rules.push_back(
+          cmStrCat(targetDirectory, needsRelink ? "/preinstall" : "/all"));
+      }
+    };
+
+  for (auto const& target : prep.All) {
+    appendTargetRules(this->InstallPrepAllTargets, target.first,
+                      target.second);
+  }
+
+  for (auto const& entry : prep.Components) {
+    std::string const name = cmStrCat("install_prep/"_s, entry.first);
+    // Merge targets whose names differ only in case where the make tool does
+    // not distinguish them, as for "test_prep/" targets.  Each of them then
+    // prepares a superset of what its installation needs.  Components are
+    // visited in order, so the first spelling names the target.
+    std::string const key = this->TargetNamesAreCaseInsensitive()
+      ? cmSystemTools::LowerCase(name)
+      : name;
+    std::vector<std::string>* rules = &this->InstallPrepAllTargets;
+    if (key != "install_prep/all") {
+      InstallPrepTarget& prepTarget = this->InstallPrepComponentTargets[key];
+      if (prepTarget.Name.empty()) {
+        prepTarget.Name = name;
+      }
+      rules = &prepTarget.Rules;
+    }
+    for (auto const& target : entry.second) {
+      appendTargetRules(*rules, target.first, target.second);
+    }
+  }
+
+  auto sortAndRemoveDuplicates = [](std::vector<std::string>& rules) {
+    std::sort(rules.begin(), rules.end());
+    rules.erase(std::unique(rules.begin(), rules.end()), rules.end());
+  };
+  sortAndRemoveDuplicates(this->InstallPrepAllTargets);
+  for (auto& entry : this->InstallPrepComponentTargets) {
+    sortAndRemoveDuplicates(entry.second.Rules);
+  }
+}
+
+void cmGlobalUnixMakefileGenerator3::WriteInstallPrepRules(
+  std::ostream& makefileStream, cmLocalUnixMakefileGenerator3& rootLG)
+{
+  if (!this->InstallPrepEnabled) {
+    return;
+  }
+
+  std::vector<std::string> noCommands;
+  std::string const makefile2 = "CMakeFiles/Makefile2";
+  for (auto const& ordered : this->InstallPrepOrderedTargets) {
+    std::vector<std::string> depends{ ordered.second.NormalRule };
+    std::vector<std::string> commands{ rootLG.GetRecursiveMakeCall(
+      makefile2, ordered.second.PreinstallRule) };
+    rootLG.WriteMakeRule(makefileStream, nullptr, ordered.first, depends,
+                         commands, true);
+  }
+
+  for (auto const& entry : this->InstallPrepComponentTargets) {
+    std::vector<std::string> depends = entry.second.Rules;
+    if (depends.empty() && !this->EmptyRuleHackDepends.empty()) {
+      depends.push_back(this->EmptyRuleHackDepends);
+    }
+    rootLG.WriteMakeRule(makefileStream, nullptr, entry.second.Name, depends,
+                         noCommands, true);
+  }
+
+  std::vector<std::string> allDepends = this->InstallPrepAllTargets;
+  if (allDepends.empty() && !this->EmptyRuleHackDepends.empty()) {
+    allDepends.push_back(this->EmptyRuleHackDepends);
+  }
+  rootLG.WriteMakeRule(makefileStream, nullptr, "install_prep/all", allDepends,
+                       noCommands, true);
+}
+
+void cmGlobalUnixMakefileGenerator3::WriteInstallPrepConvenienceRules(
+  std::ostream& ruleFileStream)
+{
+  if (!this->InstallPrepEnabled) {
+    return;
+  }
+
+  auto& lg = cm::static_reference_cast<cmLocalUnixMakefileGenerator3>(
+    this->LocalGenerators[0]);
+
+  bool regenerate = !this->GlobalSettingIsOn("CMAKE_SUPPRESS_REGENERATION");
+  std::string const makefile2 = "CMakeFiles/Makefile2";
+
+  std::vector<std::string> depends;
+  std::vector<std::string> commands;
+  auto writeForward = [&](std::string const& prepName) {
+    depends.clear();
+    if (regenerate) {
+      depends.emplace_back("cmake_check_build_system");
+    }
+    commands.clear();
+    commands.push_back(lg.GetRecursiveMakeCall(makefile2, prepName));
+    lg.WriteMakeRule(ruleFileStream, nullptr, prepName, depends, commands,
+                     true);
+  };
+
+  for (auto const& entry : this->InstallPrepComponentTargets) {
+    writeForward(entry.second.Name);
+  }
+  writeForward("install_prep/all");
+}
+
 void cmGlobalUnixMakefileGenerator3::WriteHelpRule(
   std::ostream& ruleFileStream, cmLocalUnixMakefileGenerator3* lg)
 {
@@ -1284,20 +1535,20 @@ void cmGlobalUnixMakefileGenerator3::WriteHelpRule(
   }
 
   for (std::string const& name : globals_targets) {
-    path = cmStrCat("... ", name);
+    path = cmStrCat("... "_s, name);
     lg->AppendEcho(commands, path);
   }
   for (std::string const& name : utility_targets) {
-    path = cmStrCat("... ", name);
+    path = cmStrCat("... "_s, name);
     lg->AppendEcho(commands, path);
   }
   for (std::string const& name : project_targets) {
-    path = cmStrCat("... ", name);
+    path = cmStrCat("... "_s, name);
     lg->AppendEcho(commands, path);
   }
 
   for (std::string const& o : lg->GetLocalHelp()) {
-    path = cmStrCat("... ", o);
+    path = cmStrCat("... "_s, o);
     lg->AppendEcho(commands, path);
   }
   lg->WriteMakeRule(ruleFileStream, "Help Target", "help", no_depends,

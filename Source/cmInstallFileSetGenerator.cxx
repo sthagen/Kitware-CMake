@@ -10,6 +10,7 @@
 #include <vector>
 
 #include <cm/string_view>
+#include <cmext/string_view>
 
 #include "cmDiagnosticContext.h"
 #include "cmFileSetMetadata.h"
@@ -84,13 +85,28 @@ bool cmInstallFileSetGenerator::Compute(cmLocalGenerator* lg)
 
   if (this->Destination.empty()) {
     lg->IssueMessage(MessageType::FATAL_ERROR,
-                     cmStrCat("File set \"", this->FileSetName,
-                              "\" installed by target \"", this->TargetName,
-                              "\" has no destination."));
+                     cmStrCat("File set \""_s, this->FileSetName,
+                              "\" installed by target \""_s, this->TargetName,
+                              "\" has no destination."_s));
     return false;
   }
 
   return true;
+}
+
+void cmInstallFileSetGenerator::GetInstallBuildDependencies(
+  std::string const& config, std::vector<BuildDependency>& dependencies) const
+{
+  if (!this->FileSet) {
+    return;
+  }
+
+  std::vector<std::string> files;
+  for (auto const& dirEntry : this->CalculateFilesPerDir(config)) {
+    files.insert(files.end(), dirEntry.second.begin(), dirEntry.second.end());
+  }
+  AddGeneratedFileDependencies(this->LocalGenerator->GetGlobalGenerator(),
+                               config, this->Target, files, dependencies);
 }
 
 std::string cmInstallFileSetGenerator::GetDestination() const

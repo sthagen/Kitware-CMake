@@ -2,6 +2,19 @@ include(Compiler/Clang)
 __compiler_clang(CXX)
 __compiler_clang_cxx_standards(CXX)
 
+if("x${CMAKE_CXX_COMPILER_FRONTEND_VARIANT}" STREQUAL "xMSVC"
+    AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 13.0)
+  # clang-cl 13 and above support /permissive and /permissive-.
+  # See policy CMP0231.
+  foreach(_clang_permissive_std IN ITEMS 98 11 14 17 20 23 26)
+    if(DEFINED CMAKE_CXX${_clang_permissive_std}_EXTENSION_COMPILE_OPTION)
+      set(CMAKE_CXX${_clang_permissive_std}_EXTENSION_COMPILE_OPTION_PERMISSIVE
+        "-permissive")
+    endif()
+  endforeach()
+  unset(_clang_permissive_std)
+endif()
+
 if("x${CMAKE_CXX_COMPILER_FRONTEND_VARIANT}" STREQUAL "xGNU")
   if((NOT DEFINED CMAKE_DEPENDS_USE_COMPILER OR CMAKE_DEPENDS_USE_COMPILER)
       AND CMAKE_GENERATOR MATCHES "Makefiles|WMake"
@@ -18,30 +31,12 @@ endif()
 if("x${CMAKE_CXX_COMPILER_FRONTEND_VARIANT}" STREQUAL "xMSVC")
   set(CMAKE_CXX_CLANG_TIDY_DRIVER_MODE "cl")
   set(CMAKE_CXX_INCLUDE_WHAT_YOU_USE_DRIVER_MODE "cl")
-endif()
 
-# 'Compiler/GNU' is not included when clang simulates MSVC, so the predefines
-# command is not set up there.
-if(NOT DEFINED CMAKE_CXX_COMPILER_PREDEFINES_COMMAND)
-  set(CMAKE_CXX_COMPILER_PREDEFINES_COMMAND "${CMAKE_CXX_COMPILER}")
-  if(CMAKE_CXX_COMPILER_ARG1)
-    separate_arguments(_COMPILER_ARGS NATIVE_COMMAND "${CMAKE_CXX_COMPILER_ARG1}")
-    list(APPEND CMAKE_CXX_COMPILER_PREDEFINES_COMMAND ${_COMPILER_ARGS})
-    unset(_COMPILER_ARGS)
-  endif()
-  if("x${CMAKE_CXX_COMPILER_FRONTEND_VARIANT}" STREQUAL "xMSVC")
-    # '-dM' is a cc1 option in this driver mode, and '-EP' also echoes the
-    # preprocessed source, hence the empty translation unit.
-    list(APPEND CMAKE_CXX_COMPILER_PREDEFINES_COMMAND
-      "-nologo" "-w" "-Xclang" "-dM" "-EP"
-      "${CMAKE_ROOT}/Modules/CMakeCXXCompilerPredefines.cpp")
-  else()
-    list(APPEND CMAKE_CXX_COMPILER_PREDEFINES_COMMAND
-      "-w" "-dM" "-E" "${CMAKE_ROOT}/Modules/CMakeCXXCompilerABI.cpp")
-  endif()
-  if(CMAKE_CXX_COMPILER_TARGET)
-    list(APPEND CMAKE_CXX_COMPILER_PREDEFINES_COMMAND
-      "--target=${CMAKE_CXX_COMPILER_TARGET}")
+  if(CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 19.1)
+    # Passed with the C++ sources of targets that also have C sources
+    # compiled with /Zc:__STDC__, as the Visual Studio generators do.
+    # See policy CMP0233.
+    set(CMAKE_CXX_COMPILE_OPTION_MSVC_STDC "-Zc:__STDC__")
   endif()
 endif()
 

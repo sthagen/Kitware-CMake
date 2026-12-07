@@ -42,6 +42,9 @@ usually considered as more beneficial.  By default, the CTest test name is the
 same as the Google Test name (i.e. ``suite.testcase``); see also
 ``TEST_PREFIX`` and ``TEST_SUFFIX``.
 
+Commands
+^^^^^^^^
+
 .. command:: gtest_add_tests
 
   Automatically add tests with CTest by scanning source code for Google Test
@@ -314,7 +317,7 @@ same as the Google Test name (i.e. ``suite.testcase``); see also
     dependencies.
 
     ``DISCOVERY_MODE`` defaults to the value of the
-    ``CMAKE_GTEST_DISCOVER_TESTS_DISCOVERY_MODE`` variable if it is not
+    :variable:`CMAKE_GTEST_DISCOVER_TESTS_DISCOVERY_MODE` variable if it is not
     passed when calling ``gtest_discover_tests()``. This provides a mechanism
     for globally selecting a preferred test discovery behavior without having
     to modify each call site.
@@ -332,6 +335,17 @@ same as the Google Test name (i.e. ``suite.testcase``); see also
     Empty values in the :prop_tgt:`TEST_LAUNCHER` and
     :prop_tgt:`CROSSCOMPILING_EMULATOR` target properties are preserved,
     see policy :policy:`CMP0178`.
+
+Variables
+^^^^^^^^^
+
+.. variable:: CMAKE_GTEST_DISCOVER_TESTS_DISCOVERY_MODE
+
+  .. versionadded:: 3.18
+
+  Default value for the ``DISCOVERY_MODE`` option of
+  :command:`gtest_discover_tests`.  The value must be one of ``POST_BUILD``
+  or ``PRE_TEST``.  If this variable is not set, ``POST_BUILD`` is used.
 
 #]=======================================================================]
 
@@ -429,6 +443,9 @@ function(gtest_add_tests)
 
   set(gtest_case_name_regex ".*\\([ \r\n\t]*([A-Za-z_0-9]+)[ \r\n\t]*,[ \r\n\t]*([A-Za-z_0-9]+)[ \r\n\t]*\\).*")
   set(gtest_test_type_regex "(TYPED_TEST|TEST)_?[FP]?")
+  # Matches if the end of the accumulated lines may still be continued
+  # into a complete test definition by the lines that follow
+  set(gtest_test_incomplete_regex "${gtest_test_type_regex}[ \r\n\t]*(\\([A-Za-z_0-9 ,\r\n\t]*)?$")
   set(each_line_regex "([^\r\n]*[\r\n])")
 
   foreach(source IN LISTS arg_SOURCES)
@@ -442,6 +459,7 @@ function(gtest_add_tests)
     string(REPLACE ";" "\\;" contents "${contents}")
     # Split into lines
     string(REGEX MATCHALL "${each_line_regex}" content_lines "${contents}")
+    # Stores the number of the current line
     set(line "0")
     # Stores the line number of the start of a test definition
     set(accumulate_line "0")
@@ -450,6 +468,10 @@ function(gtest_add_tests)
     # Iterate over each line in the file so that we know the line number of a test definition
     foreach(line_str IN LISTS content_lines)
       math(EXPR line "${line}+1")
+      # Skip lines on which no test definition starts, unless accumulating
+      if(accumulated STREQUAL "" AND NOT line_str MATCHES "TEST")
+        continue()
+      endif()
       # Check if the current line is the start of a test definition
       string(REGEX MATCH "[ \t]*${gtest_test_type_regex}[ \t]*[\\(]*" accumulate_start_hit "${line_str}")
       if(accumulate_start_hit)
@@ -463,7 +485,12 @@ function(gtest_add_tests)
         # Reset accumulated for the next match
         set(accumulated "")
       else()
-        # Continue accumulating lines
+        # Continue accumulating lines as long as they may still complete a
+        # test definition.  Otherwise, a mention of TEST that is not a test
+        # definition would accumulate all the lines up to the next one.
+        if(NOT accumulated MATCHES "${gtest_test_incomplete_regex}")
+          set(accumulated "")
+        endif()
         continue()
       endif()
       # At this point, the start line of the test definition is known

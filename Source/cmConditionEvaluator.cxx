@@ -13,6 +13,7 @@
 #include <cm/optional>
 #include <cm/string_view>
 #include <cmext/algorithm>
+#include <cmext/string_view>
 
 #include "cmsys/RegularExpression.hxx"
 
@@ -127,7 +128,7 @@ bool IsPrefixCMP0223(cmCMakePath const& prefix, cmMakefile& mf)
   switch (mf.GetPolicyStatus(cmPolicies::CMP0223)) {
     case cmPolicies::WARN:
       mf.IssuePolicyWarning(cmPolicies::CMP0223);
-      CM_FALLTHROUGH;
+      [[fallthrough]];
     case cmPolicies::OLD:
       return true;
     case cmPolicies::NEW:
@@ -137,17 +138,6 @@ bool IsPrefixCMP0223(cmCMakePath const& prefix, cmMakefile& mf)
 }
 } // anonymous namespace
 
-#if defined(__SUNPRO_CC)
-#  define CM_INHERIT_CTOR(Class, Base, Tpl)                                   \
-    template <typename... Args>                                               \
-    Class(Args&&... args)                                                     \
-      : Base Tpl(std::forward<Args>(args)...)                                 \
-    {                                                                         \
-    }
-#else
-#  define CM_INHERIT_CTOR(Class, Base, Tpl) using Base Tpl ::Base
-#endif
-
 // BEGIN cmConditionEvaluator::cmArgumentList
 class cmConditionEvaluator::cmArgumentList
   : public std::list<cmExpandedCommandArgument>
@@ -155,7 +145,7 @@ class cmConditionEvaluator::cmArgumentList
   using base_t = std::list<cmExpandedCommandArgument>;
 
 public:
-  CM_INHERIT_CTOR(cmArgumentList, list, <cmExpandedCommandArgument>);
+  using list<cmExpandedCommandArgument>::list;
 
   class CurrentAndNextIter
   {
@@ -272,6 +262,11 @@ bool cmConditionEvaluator::IsTrue(
     return false;
   }
 
+  // Only a parenthesis can change a condition with one argument.
+  if (args.size() == 1 && !this->IsKeyword(keyParenL, args.front())) {
+    return this->GetBooleanValue(args.front());
+  }
+
   // store the reduced args in this vector
   cmArgumentList newArgs(args.begin(), args.end());
 
@@ -351,7 +346,7 @@ bool cmConditionEvaluator::IsKeyword(
 
 //=========================================================================
 bool cmConditionEvaluator::GetBooleanValue(
-  cmExpandedCommandArgument& arg) const
+  cmExpandedCommandArgument const& arg) const
 {
   // Check basic and named constants.
   if (cmIsOn(arg.GetValue())) {
@@ -603,7 +598,7 @@ bool cmConditionEvaluator::HandleLevel2(cmArgumentList& newArgs,
       cmsys::RegularExpression regEntry;
       if (!regEntry.compile(rex)) {
         errorString =
-          cmStrCat("Regular expression \"", rex, "\" cannot compile");
+          cmStrCat("Regular expression \""_s, rex, "\" cannot compile"_s);
         status = MessageType::FATAL_ERROR;
         return false;
       }

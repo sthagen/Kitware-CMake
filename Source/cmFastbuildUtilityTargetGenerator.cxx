@@ -8,7 +8,7 @@
 #include <utility>
 #include <vector>
 
-#include <cm/memory>
+#include <cmext/string_view>
 
 #include "cmFastbuildTargetGenerator.h"
 #include "cmGeneratorTarget.h"
@@ -75,8 +75,9 @@ void cmFastbuildUtilityTargetGenerator::Generate()
     if (target && target->GetType() == cm::TargetType::INTERFACE_LIBRARY) {
       for (auto const& dep : target->GetUtilities()) {
         auto const& depName = this->ConvertToFastbuildPath(dep.Value.first);
-        LogMessage(cmStrCat("Transitively propagating iface dep: ", depName,
-                            ", is cross: ", std::to_string(dep.Value.second)));
+        LogMessage(cmStrCat("Transitively propagating iface dep: "_s, depName,
+                            ", is cross: "_s,
+                            std::to_string(dep.Value.second)));
         nonImportedUtils.emplace_back(depName);
         addUtilDepToTarget(this->ConvertToFastbuildPath(depName));
       }
@@ -86,7 +87,7 @@ void cmFastbuildUtilityTargetGenerator::Generate()
     }
   }
   if (this->GetGlobalGenerator()->IsExcluded(this->GetGeneratorTarget())) {
-    LogMessage(cmStrCat("Excluding ", targetName, " from ALL"));
+    LogMessage(cmStrCat("Excluding "_s, targetName, " from ALL"_s));
     fastbuildTarget.ExcludeFromAll = true;
   }
   auto preBuild = GenerateCommands(FastbuildBuildStep::PRE_BUILD);
@@ -117,8 +118,8 @@ void cmFastbuildUtilityTargetGenerator::Generate()
   for (auto& exec : GenerateCommands(FastbuildBuildStep::REST).Nodes) {
     addUtilDepToTarget(exec.Name);
     for (auto const& dep : TargetDirectDependencies) {
-      LogMessage(cmStrCat("Direct dep ", dep->GetName(),
-                          "-all propagating to CC: ", exec.Name));
+      LogMessage(cmStrCat("Direct dep "_s, dep->GetName(),
+                          "-all propagating to CC: "_s, exec.Name));
       // All custom commands from within the target must be executed AFTER all
       // the target's deps.
       exec.PreBuildDependencies.emplace(dep->GetName());
@@ -130,19 +131,28 @@ void cmFastbuildUtilityTargetGenerator::Generate()
   if (fastbuildTarget.PreBuildDependencies.empty()) {
     std::vector<cmSourceFile*> sources;
     this->GetGeneratorTarget()->GetSourceFiles(sources, this->Config);
-    if (sources.empty()) {
+    for (cmSourceFile const* source : sources) {
+      // A custom command without command lines, such as the one
+      // add_custom_target() creates for DEPENDS without a COMMAND, has no
+      // Exec node, and is attached to a rule file and produces a symbolic
+      // output.  Neither file is ever written, so do not depend on them.
+      // Tested in "RunCMake.add_custom_target" test.
+      if (source->GetPropertyAsBool("__CMAKE_RULE") ||
+          source->GetPropertyAsBool("SYMBOLIC")) {
+        LogMessage("Skipping unwritten source: " + source->GetFullPath());
+        continue;
+      }
+      FastbuildTargetDep dep{
+        this->GetGlobalGenerator()->ConvertToFastbuildPath(
+          source->GetFullPath())
+      };
+      dep.Type = FastbuildTargetDepType::ARTIFACT;
+      fastbuildTarget.PreBuildDependencies.emplace(std::move(dep));
+    }
+    if (fastbuildTarget.PreBuildDependencies.empty()) {
       FastbuildTargetDep dep{ FASTBUILD_NOOP_FILE_NAME };
       dep.Type = FastbuildTargetDepType::ORDER_ONLY;
       fastbuildTarget.PreBuildDependencies.emplace(std::move(dep));
-    } else {
-      for (cmSourceFile const* source : sources) {
-        FastbuildTargetDep dep{
-          this->GetGlobalGenerator()->ConvertToFastbuildPath(
-            source->GetFullPath())
-        };
-        dep.Type = FastbuildTargetDepType::ARTIFACT;
-        fastbuildTarget.PreBuildDependencies.emplace(std::move(dep));
-      }
     }
   }
 

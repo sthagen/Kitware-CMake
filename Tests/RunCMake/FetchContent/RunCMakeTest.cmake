@@ -2,6 +2,9 @@ include(RunCMake)
 
 unset(RunCMake_TEST_NO_CLEAN)
 
+# Make git config write to the test repositories rather than this file.
+unset(ENV{GIT_CONFIG})
+
 function(run_cmake_with_cmp0168 name)
   run_cmake_with_options("${name}" -D CMP0168=OLD ${ARGN})
   set(RunCMake_TEST_VARIANT_DESCRIPTION "-direct")
@@ -126,3 +129,24 @@ run_cmake_command(ScriptMode-direct
 )
 
 run_cmake(DisableSourceChanges)
+
+find_package(Git QUIET)
+if(GIT_EXECUTABLE)
+  block(SCOPE_FOR VARIABLES)
+    set(RunCMake_TEST_OUTPUT_MERGE TRUE)
+    run_cmake_script(CMakeCommandPath)
+    # Direct population runs the steps in the caller's scope, where errors of
+    # execute_process() may be made fatal.
+    run_cmake_with_options(GitErrorIsFatal -D CMP0168=NEW)
+  endblock()
+endif()
+
+# Cloning only a commit needs git 2.6 or later.
+if(GIT_EXECUTABLE AND GIT_VERSION_STRING VERSION_GREATER_EQUAL 2.6)
+  block(SCOPE_FOR VARIABLES)
+    set(RunCMake_TEST_OUTPUT_MERGE TRUE)
+    run_cmake_with_options(GitShallowCommit -D CMP0168=OLD)
+    set(RunCMake_TEST_VARIANT_DESCRIPTION "-direct")
+    run_cmake_with_options(GitShallowCommit -D CMP0168=NEW)
+  endblock()
+endif()

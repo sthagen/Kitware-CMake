@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstddef> // IWYU pragma: keep
+#include <memory>
 // NOTE The declaration of `std::abs` has moved to `cmath` since C++17
 // See https://en.cppreference.com/w/cpp/numeric/math/abs
 // ALERT But IWYU used to lint `#include`s do not "understand"
@@ -15,7 +16,6 @@
 #include <stdexcept>
 #include <utility>
 
-#include <cm/memory>
 #include <cm/optional>
 #include <cm/string_view>
 #include <cmext/string_view>
@@ -31,6 +31,10 @@
 #include "cmStringAlgorithms.h"
 #include "cmSystemTools.h"
 #include "cmValue.h"
+
+#ifndef CMAKE_BOOTSTRAP
+#  include "cmListFileCoverage.h"
+#endif
 
 namespace {
 class cmForEachFunctionBlocker : public cmFunctionBlocker
@@ -101,6 +105,12 @@ bool cmForEachFunctionBlocker::Replay(
   std::vector<cmListFileFunction> functions, cmExecutionStatus& inStatus)
 {
   if (this->Args.size() == this->IterationVarsCount) {
+#ifndef CMAKE_BOOTSTRAP
+    if (cmListFileCoverage* coverage = cmListFileCoverage::Get()) {
+      cmListFileContext const& context = this->GetStartingContext();
+      coverage->BranchTaken(context.FilePath, context.Line, 1);
+    }
+#endif
     return true;
   }
   return this->ZipLists ? this->ReplayZipLists(functions, inStatus)
@@ -126,6 +136,7 @@ bool cmForEachFunctionBlocker::ReplayItems(
   }
 
   auto restore = false;
+  bool broke = false;
   for (std::string const& arg : cmMakeRange(this->Args).advance(1)) {
     // Set the variable to the loop value
     mf.AddDefinition(this->Args.front(), arg);
@@ -133,8 +144,17 @@ bool cmForEachFunctionBlocker::ReplayItems(
     auto r = this->invoke(functions, inStatus, mf);
     restore = r.Restore;
     if (r.Break) {
+      broke = true;
       break;
     }
+  }
+  if (!broke) {
+#ifndef CMAKE_BOOTSTRAP
+    if (cmListFileCoverage* coverage = cmListFileCoverage::Get()) {
+      cmListFileContext const& context = this->GetStartingContext();
+      coverage->BranchTaken(context.FilePath, context.Line, 1);
+    }
+#endif
   }
 
   if (restore) {
@@ -219,6 +239,7 @@ bool cmForEachFunctionBlocker::ReplayZipLists(
   assert("Sanity check" && positions.size() == values.size());
 
   auto restore = false;
+  bool broke = false;
   // Iterate over all the lists simulateneously
   for (auto i = 0u; i < maxItems; ++i) {
     // Declare iteration variables
@@ -236,8 +257,17 @@ bool cmForEachFunctionBlocker::ReplayZipLists(
     auto r = this->invoke(functions, inStatus, mf);
     restore = r.Restore;
     if (r.Break) {
+      broke = true;
       break;
     }
+  }
+  if (!broke) {
+#ifndef CMAKE_BOOTSTRAP
+    if (cmListFileCoverage* coverage = cmListFileCoverage::Get()) {
+      cmListFileContext const& context = this->GetStartingContext();
+      coverage->BranchTaken(context.FilePath, context.Line, 1);
+    }
+#endif
   }
 
   // Restore the variables to its prior value
@@ -257,6 +287,12 @@ auto cmForEachFunctionBlocker::invoke(
   std::vector<cmListFileFunction> const& functions,
   cmExecutionStatus& inStatus, cmMakefile& mf) -> InvokeResult
 {
+#ifndef CMAKE_BOOTSTRAP
+  if (cmListFileCoverage* coverage = cmListFileCoverage::Get()) {
+    cmListFileContext const& context = this->GetStartingContext();
+    coverage->BranchTaken(context.FilePath, context.Line, 0);
+  }
+#endif
   InvokeResult result = { true, false };
   // Invoke all the functions that were collected in the block.
   for (cmListFileFunction const& func : functions) {
@@ -294,7 +330,7 @@ bool HandleInMode(std::vector<std::string> const& args,
 {
   assert("A valid iterator expected" && kwInIter != args.end());
 
-  auto fb = cm::make_unique<cmForEachFunctionBlocker>(&makefile);
+  auto fb = std::make_unique<cmForEachFunctionBlocker>(&makefile);
 
   // Copy iteration variable names first
   std::copy(args.begin(), kwInIter, std::back_inserter(fb->Args));
@@ -360,7 +396,7 @@ bool HandleInMode(std::vector<std::string> const& args,
 
     } else {
       makefile.IssueMessage(MessageType::FATAL_ERROR,
-                            cmStrCat("Unknown argument:\n  ", arg, '\n'));
+                            cmStrCat("Unknown argument:\n  "_s, arg, '\n'));
       return true;
     }
   }
@@ -370,8 +406,8 @@ bool HandleInMode(std::vector<std::string> const& args,
   if (doing == DoingZipLists && varsCount > 1u &&
       (2u * varsCount) != fb->Args.size()) {
     makefile.IssueMessage(MessageType::FATAL_ERROR,
-                          cmStrCat("Expected ", varsCount,
-                                   " list variables, but given ",
+                          cmStrCat("Expected "_s, varsCount,
+                                   " list variables, but given "_s,
                                    fb->Args.size() - varsCount));
     return true;
   }
@@ -386,11 +422,11 @@ bool TryParseInteger(cmExecutionStatus& status, std::string const& str, int& i)
   try {
     i = std::stoi(str);
   } catch (std::invalid_argument const&) {
-    status.SetError(cmStrCat("Invalid integer: '", str, '\''));
+    status.SetError(cmStrCat("Invalid integer: '"_s, str, '\''));
     cmSystemTools::SetFatalErrorOccurred();
     return false;
   } catch (std::out_of_range const&) {
-    status.SetError(cmStrCat("Integer out of range: '", str, '\''));
+    status.SetError(cmStrCat("Integer out of range: '"_s, str, '\''));
     cmSystemTools::SetFatalErrorOccurred();
     return false;
   }
@@ -413,7 +449,7 @@ bool cmForEachCommand(std::vector<std::string> const& args,
   }
 
   // create a function blocker
-  auto fb = cm::make_unique<cmForEachFunctionBlocker>(&status.GetMakefile());
+  auto fb = std::make_unique<cmForEachFunctionBlocker>(&status.GetMakefile());
   if (args.size() > 1) {
     if (args[1] == "RANGE") {
       int start = 0;
@@ -453,8 +489,8 @@ bool cmForEachCommand(std::vector<std::string> const& args,
       if ((start > stop && step > 0) || (start < stop && step < 0) ||
           step == 0) {
         status.SetError(
-          cmStrCat("called with incorrect range specification: start ", start,
-                   ", stop ", stop, ", step ", step));
+          cmStrCat("called with incorrect range specification: start "_s,
+                   start, ", stop "_s, stop, ", step "_s, step));
         cmSystemTools::SetFatalErrorOccurred();
         return false;
       }

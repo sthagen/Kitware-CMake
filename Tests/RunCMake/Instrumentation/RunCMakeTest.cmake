@@ -15,6 +15,7 @@ function(instrument test)
     "INSTALL_PARALLEL"
     "INSTALL_SEAM"
     "INSTALL_INTERRUPT"
+    "INSTALL_MISSING_SCRIPT"
     "TEST"
     "CTEST_SEAM"
     "CTEST_INTERRUPT"
@@ -33,6 +34,7 @@ function(instrument test)
     "PRESERVE_DATA"
     "NO_CONFIGURE"
     "DISABLE_TEST"
+    "DISABLE_AFTER_CONFIGURE"
     "FAIL"
     "BAD_QUERY"
   )
@@ -152,6 +154,7 @@ function(instrument test)
     if (Python_EXECUTABLE)
       list(APPEND ARGS_CONFIGURE_ARGS "-DPython_EXECUTABLE=${Python_EXECUTABLE}")
     endif()
+    list(APPEND ARGS_CONFIGURE_ARGS "-DPROCESS_METRICS_LINGER=${PROCESS_METRICS_LINGER}")
   endif()
   if (ARGS_DISABLE_TEST)
     list(APPEND ARGS_CONFIGURE_ARGS "-DDISABLE_TEST=ON")
@@ -195,6 +198,17 @@ function(instrument test)
   endif()
   if (NOT ARGS_NO_CONFIGURE)
     run_cmake_with_options(${test} ${ARGS_CONFIGURE_ARGS} ${maybe_CMAKE_BUILD_TYPE})
+  endif()
+
+  if (ARGS_DISABLE_AFTER_CONFIGURE)
+    if(NOT EXISTS ${RunCMake_TEST_BINARY_DIR}/instrumentation-hook)
+      message(SEND_ERROR "Instrumentation hook did not run despite CTEST_DISABLE_INSTRUMENTATION being OFF")
+    endif()
+    set(ENV{CTEST_DISABLE_INSTRUMENTATION} ON)
+    file(REMOVE_RECURSE ${v1}/data ${v1}/cdash)
+    file(REMOVE ${v1}/.index.lock ${RunCMake_TEST_BINARY_DIR}/instrumentation-hook)
+    file(WRITE ${v1}/data/do-not-remove.json "{}\n")
+    file(WRITE ${v1}/data/test/do-not-remove.json "{}\n")
   endif()
 
   # Follow-up Commands
@@ -287,6 +301,11 @@ function(instrument test)
   endif()
   if (ARGS_INSTALL)
     run_cmake_command(${test}-install ${CMAKE_COMMAND} --install . --prefix install --config Debug)
+  endif()
+  if (ARGS_INSTALL_MISSING_SCRIPT)
+    file(REMOVE ${RunCMake_TEST_BINARY_DIR}/cmake_install.cmake)
+    run_cmake_command(${test}-install
+      ${CMAKE_COMMAND} --install . --prefix install --config Debug)
   endif()
   if (ARGS_INSTALL_SEAM)
     # Drive the cmakeInstall interrupt path deterministically via the test-only
@@ -461,7 +480,27 @@ function(instrument test)
     unset(RunCMake-check-file)
     unset(RunCMake_CHECK_ONLY)
   endif()
+  if (ARGS_DISABLE_AFTER_CONFIGURE)
+    unset(ENV{CTEST_DISABLE_INSTRUMENTATION})
+  endif()
 endfunction()
+
+# Disable collection and hooks while continuing to generate and load queries.
+set(ENV{CTEST_DISABLE_INSTRUMENTATION} ON)
+set(ENV{CTEST_USE_INSTRUMENTATION} ON)
+set(ENV{CTEST_USE_VERBOSE_INSTRUMENTATION} ON)
+instrument(instrumentation-disabled BUILD INSTALL TEST MANUAL_HOOK
+  CHECK_SCRIPT check-disabled.cmake)
+unset(ENV{CTEST_DISABLE_INSTRUMENTATION})
+unset(ENV{CTEST_USE_INSTRUMENTATION})
+unset(ENV{CTEST_USE_VERBOSE_INSTRUMENTATION})
+
+# Also disable instrumentation in an already-configured build tree.
+set(ENV{CTEST_DISABLE_INSTRUMENTATION} OFF)
+instrument(instrumentation-disabled BUILD INSTALL TEST MANUAL_HOOK
+  DISABLE_AFTER_CONFIGURE
+  CHECK_SCRIPT check-disabled.cmake)
+unset(ENV{CTEST_DISABLE_INSTRUMENTATION})
 
 # Bad Queries
 instrument(bad-option BAD_QUERY
@@ -501,6 +540,18 @@ instrument(hooks-no-callbacks MANUAL_HOOK
 )
 
 # Check data file contents for optional query data
+set(ENV{CTEST_PARALLEL_LEVEL} 2)
+instrument(test-snippet-collision BUILD TEST
+  CONFIGURE_ARGS "-DDUPLICATE_TEST_COMMAND=ON"
+  CHECK_SCRIPT check-test-snippet-collision.cmake
+)
+unset(ENV{CTEST_PARALLEL_LEVEL})
+instrument(invocation-ids BUILD INSTALL INSTALL_PARALLEL TEST
+  CHECK_SCRIPT check-data-dir.cmake
+)
+instrument(invocation-ids BUILD INSTALL INSTALL_PARALLEL TEST PRESERVE_DATA
+  CHECK_SCRIPT check-invocation-ids.cmake
+)
 instrument(no-query
   BUILD INSTALL TEST
   CHECK_SCRIPT check-data-dir.cmake
@@ -627,8 +678,18 @@ instrument(cmake-command-capture-output
   CHECK_SCRIPT check-data-dir.cmake
 )
 
-# Test process metrics
-if (Python_EXECUTABLE)
+# Python < 3.3 lacks subprocess.DEVNULL, and Python < 3.7 on Windows
+# cannot detach the child process pipes
+if (Python_VERSION VERSION_LESS 3.3 OR
+    (CMAKE_HOST_WIN32 AND Python_VERSION VERSION_LESS 3.7))
+  set(PROCESS_METRICS_LINGER OFF)
+else()
+  set(PROCESS_METRICS_LINGER ON)
+endif()
+
+# Test process metrics.  Windows app execution aliases start the real
+# interpreter outside the launched process tree, so its usage is not counted.
+if (Python_EXECUTABLE AND NOT Python_EXECUTABLE MATCHES "[/\\]WindowsApps[/\\]")
   instrument(cmake-command-process-metrics
     BUILD INSTALL INSTALL_PARALLEL TEST PROCESS_METRICS_QUERY
     CHECK_SCRIPT check-data-dir.cmake
@@ -702,6 +763,10 @@ instrument(interrupt-install BUILD INSTALL_SEAM
 )
 instrument(interrupt-test BUILD CTEST_SEAM
   CHECK_SCRIPT check-test-interrupted.cmake
+)
+
+instrument(install-missing-script INSTALL_MISSING_SCRIPT
+  CHECK_SCRIPT check-install-missing-script.cmake
 )
 
 # Test make/ninja hooks

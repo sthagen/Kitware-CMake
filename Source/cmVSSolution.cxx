@@ -6,6 +6,7 @@
 #include <cassert>
 #include <iostream>
 #include <map>
+#include <memory>
 
 #include <cm/string_view>
 #include <cmext/string_view>
@@ -77,7 +78,7 @@ T* GetEntry(std::map<cm::string_view, std::unique_ptr<T>>& entryMap,
 {
   auto i = entryMap.find(name);
   if (i == entryMap.end()) {
-    auto p = cm::make_unique<T>();
+    auto p = std::make_unique<T>();
     p->Name = std::string{ name };
     i = entryMap.emplace(p->Name, std::move(p)).first;
   }
@@ -341,17 +342,17 @@ void WriteSlnxProject(cmXMLElement& xmlParent, Solution const& solution,
   for (std::size_t i = 0; i < solution.Configs.size(); ++i) {
     if (project.Configs[i].Config != solution.Configs[i]) {
       cmXMLElement(xmlProject, "BuildType")
-        .Attribute("Solution", cmStrCat(solution.Configs[i], "|*"))
+        .Attribute("Solution", cmStrCat(solution.Configs[i], "|*"_s))
         .Attribute("Project", project.Configs[i].Config);
     }
     if (!project.Configs[i].Build) {
       cmXMLElement(xmlProject, "Build")
-        .Attribute("Solution", cmStrCat(solution.Configs[i], "|*"))
+        .Attribute("Solution", cmStrCat(solution.Configs[i], "|*"_s))
         .Attribute("Project", "false");
     }
     if (project.Configs[i].Deploy) {
       cmXMLElement(xmlProject, "Deploy")
-        .Attribute("Solution", cmStrCat(solution.Configs[i], "|*"));
+        .Attribute("Solution", cmStrCat(solution.Configs[i], "|*"_s));
     }
   }
   if (project.Platform != solution.Platform ||

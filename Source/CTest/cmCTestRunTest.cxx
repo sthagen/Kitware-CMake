@@ -7,29 +7,34 @@
 #include <cstddef> // IWYU pragma: keep
 #include <cstdint>
 #include <cstdio>
+#include <functional>
+#include <memory>
 #include <ratio>
 #include <sstream>
 #include <utility>
 
-#include <cm/memory>
 #include <cm/optional>
 #include <cm/string_view>
 #include <cmext/string_view>
 
 #include <cm3p/json/value.h>
 
+#include "cmsys/Directory.hxx"
 #include "cmsys/FStream.hxx"
 #include "cmsys/Glob.hxx"
 #include "cmsys/RegularExpression.hxx"
+#include "cmsys/String.h"
 
 #include "cmCTest.h"
 #include "cmCTestMemCheckHandler.h"
 #include "cmCTestMultiProcessHandler.h"
 #include "cmDuration.h"
 #include "cmEnvironment.h"
+#include "cmGeneratedFileStream.h"
 #include "cmInstrumentation.h"
 #include "cmInstrumentationQuery.h"
 #include "cmJSONState.h"
+#include "cmLcovTracefile.h"
 #include "cmList.h"
 #include "cmProcess.h"
 #include "cmStringAlgorithms.h"
@@ -49,8 +54,8 @@ cmCTestRunTest::cmCTestRunTest(cmCTestMultiProcessHandler& multiHandler,
 
 void cmCTestRunTest::CheckOutput(std::string const& line)
 {
-  cmCTestLog(this->CTest, HANDLER_VERBOSE_OUTPUT, this->GetIndex(), ": ", line,
-             '\n');
+  cmCTestLog(this->CTest, HANDLER_VERBOSE_OUTPUT, this->GetIndex(), ": "_s,
+             line, '\n');
 
   // Check for special CTest XML tags in this line of output.
   // If any are found, this line is excluded from ProcessOutput.
@@ -60,9 +65,9 @@ void cmCTestRunTest::CheckOutput(std::string const& line)
       ctest_tag_found = true;
       this->TestResult.CustomCompletionStatus =
         this->TestHandler->CustomCompletionStatusRegex.match(1);
-      cmCTestLog(this->CTest, HANDLER_VERBOSE_OUTPUT, this->GetIndex(), ": ",
-                 "Test Details changed to '",
-                 this->TestResult.CustomCompletionStatus, "'\n");
+      cmCTestLog(this->CTest, HANDLER_VERBOSE_OUTPUT, this->GetIndex(),
+                 ": Test Details changed to '"_s,
+                 this->TestResult.CustomCompletionStatus, "'\n"_s);
     } else if (this->TestHandler->CustomLabelRegex.find(line)) {
       ctest_tag_found = true;
       auto label = this->TestHandler->CustomLabelRegex.match(1);
@@ -70,8 +75,8 @@ void cmCTestRunTest::CheckOutput(std::string const& line)
       if (std::find(labels.begin(), labels.end(), label) == labels.end()) {
         labels.push_back(label);
         std::sort(labels.begin(), labels.end());
-        cmCTestLog(this->CTest, HANDLER_VERBOSE_OUTPUT, this->GetIndex(), ": ",
-                   "Test Label added: '", label, "'\n");
+        cmCTestLog(this->CTest, HANDLER_VERBOSE_OUTPUT, this->GetIndex(),
+                   ": Test Label added: '"_s, label, "'\n"_s);
       }
     }
     if (ctest_tag_found) {
@@ -85,8 +90,8 @@ void cmCTestRunTest::CheckOutput(std::string const& line)
   if (!this->TestProperties->TimeoutRegularExpressions.empty()) {
     for (auto& reg : this->TestProperties->TimeoutRegularExpressions) {
       if (reg.first.find(this->ProcessOutput)) {
-        cmCTestLog(this->CTest, HANDLER_VERBOSE_OUTPUT, this->GetIndex(), ": ",
-                   "Test timeout changed to ",
+        cmCTestLog(this->CTest, HANDLER_VERBOSE_OUTPUT, this->GetIndex(),
+                   ": Test timeout changed to "_s,
                    std::chrono::duration_cast<std::chrono::seconds>(
                      this->TestProperties->AlternateTimeout)
                      .count(),
@@ -121,7 +126,7 @@ cmCTestRunTest::EndTestResult cmCTestRunTest::EndTest(size_t completed,
     for (auto& pass : this->TestProperties->RequiredRegularExpressions) {
       if (pass.first.find(this->ProcessOutput)) {
         found = true;
-        reason = cmStrCat("Required regular expression found. Regex=[",
+        reason = cmStrCat("Required regular expression found. Regex=["_s,
                           pass.second, ']');
         break;
       }
@@ -139,8 +144,9 @@ cmCTestRunTest::EndTestResult cmCTestRunTest::EndTest(size_t completed,
       this->FailedDependencies.empty()) {
     for (auto& fail : this->TestProperties->ErrorRegularExpressions) {
       if (fail.first.find(this->ProcessOutput)) {
-        reason = cmStrCat("Error regular expression found in output. Regex=[",
-                          fail.second, ']');
+        reason =
+          cmStrCat("Error regular expression found in output. Regex=["_s,
+                   fail.second, ']');
         forceFail = true;
         break;
       }
@@ -150,7 +156,7 @@ cmCTestRunTest::EndTestResult cmCTestRunTest::EndTest(size_t completed,
       this->FailedDependencies.empty()) {
     for (auto& skip : this->TestProperties->SkipRegularExpressions) {
       if (skip.first.find(this->ProcessOutput)) {
-        reason = cmStrCat("Skip regular expression found in output. Regex=[",
+        reason = cmStrCat("Skip regular expression found in output. Regex=["_s,
                           skip.second, ']');
         forceSkip = true;
         break;
@@ -262,10 +268,10 @@ cmCTestRunTest::EndTestResult cmCTestRunTest::EndTest(size_t completed,
       testName.resize(maxTestNameWidth + 4, '.');
 
       output = cmStrCat(std::move(output), testName, outputStream.str());
-      outputStream.str("");
+      outputStream.str(""); //-V530
       outputStream.clear();
       outputStream << output;
-      cmCTestLog(this->CTest, HANDLER_TEST_PROGRESS_OUTPUT, "\n"); // flush
+      cmCTestLog(this->CTest, HANDLER_TEST_PROGRESS_OUTPUT, '\n'); // flush
     }
     if (completed == total) {
       std::string testName = cmStrCat(this->GetTestPrefix(completed, total),
@@ -285,7 +291,7 @@ cmCTestRunTest::EndTestResult cmCTestRunTest::EndTest(size_t completed,
     cmCTestLog(this->CTest, ERROR_MESSAGE, resourceSpecParseError, '\n');
   } else if (!this->TestProperties->GeneratedResourceSpecFile.empty()) {
     cmCTestLog(this->CTest, HANDLER_VERBOSE_OUTPUT,
-               "Using generated resource spec file ",
+               "Using generated resource spec file "_s,
                this->TestProperties->GeneratedResourceSpecFile, '\n');
   }
 
@@ -406,7 +412,7 @@ bool cmCTestRunTest::StartAgain(std::unique_ptr<cmCTestRunTest> runner,
     return false;
   }
   testRun->RunAgain = false; // reset
-  testRun->TestProcess = cm::make_unique<cmProcess>(std::move(runner));
+  testRun->TestProcess = std::make_unique<cmProcess>(std::move(runner));
   // change to tests directory
   cmWorkingDirectory workdir(testRun->TestProperties->Directory);
   if (workdir.Failed()) {
@@ -461,10 +467,10 @@ void cmCTestRunTest::MemCheckPostProcess()
   if (!this->TestHandler->MemCheck) {
     return;
   }
-  cmCTestOptionalLog(this->CTest, HANDLER_VERBOSE_OUTPUT,
-                     this->TestHandler->GetQuiet(), this->Index,
-                     ": process test output now: ", this->TestProperties->Name,
-                     ' ', this->TestResult.Name, '\n');
+  cmCTestOptionalLog(
+    this->CTest, HANDLER_VERBOSE_OUTPUT, this->TestHandler->GetQuiet(),
+    this->Index, ": process test output now: "_s, this->TestProperties->Name,
+    ' ', this->TestResult.Name, '\n');
   cmCTestMemCheckHandler* handler =
     static_cast<cmCTestMemCheckHandler*>(this->TestHandler);
   handler->PostProcessTest(this->TestResult, this->Index);
@@ -476,7 +482,7 @@ void cmCTestRunTest::StartFailure(std::unique_ptr<cmCTestRunTest> runner,
 {
   auto* testRun = runner.get();
 
-  testRun->TestProcess = cm::make_unique<cmProcess>(std::move(runner));
+  testRun->TestProcess = std::make_unique<cmProcess>(std::move(runner));
   testRun->StartFailure(total, output, detail);
 
   testRun->FinalizeTest(false);
@@ -492,7 +498,7 @@ void cmCTestRunTest::StartFailure(size_t total, std::string const& output,
                cmPadToWidth(2 * getNumWidth(total) + 8, "Start "),
                cmPadToWidth(getNumWidth(this->TestHandler->GetMaxIndex()),
                             std::to_string(this->TestProperties->Index)),
-               ": ", this->TestProperties->Name, '\n');
+               ": "_s, this->TestProperties->Name, '\n');
   }
 
   this->ProcessOutput.clear();
@@ -518,7 +524,7 @@ void cmCTestRunTest::StartFailure(size_t total, std::string const& output,
 std::string cmCTestRunTest::GetTestPrefix(size_t completed, size_t total) const
 {
   int const numWidth = getNumWidth(total);
-  std::string indexStr = cmStrCat(" #", this->Index, ':');
+  std::string indexStr = cmStrCat(" #"_s, this->Index, ':');
   return cmStrCat(
     cmPadToWidth(numWidth, std::to_string(completed)), '/',
     cmPadToWidth(numWidth, std::to_string(total)), ' ',
@@ -533,7 +539,7 @@ void cmCTestRunTest::StartTest(std::unique_ptr<cmCTestRunTest> runner,
 {
   auto* testRun = runner.get();
 
-  testRun->TestProcess = cm::make_unique<cmProcess>(std::move(runner));
+  testRun->TestProcess = std::make_unique<cmProcess>(std::move(runner));
 
   if (!testRun->StartTest(completed, total)) {
     testRun->FinalizeTest(false);
@@ -548,14 +554,14 @@ bool cmCTestRunTest::StartTest(size_t completed, size_t total)
   std::string runIterationSuffix;
   if (this->RunCount > 1) {
     runIterationSuffix =
-      cmStrCat(" (run ", this->RunNumber, '/', this->RunCount, ')');
+      cmStrCat(" (run "_s, this->RunNumber, '/', this->RunCount, ')');
   }
   if (!this->CTest->GetTestProgressOutput()) {
     cmCTestLog(this->CTest, HANDLER_OUTPUT,
                cmPadToWidth(2 * getNumWidth(total) + 8, "Start "),
                cmPadToWidth(getNumWidth(this->TestHandler->GetMaxIndex()),
                             std::to_string(this->TestProperties->Index)),
-               ": ", this->TestProperties->Name, runIterationSuffix, '\n');
+               ": "_s, this->TestProperties->Name, runIterationSuffix, '\n');
   } else {
     std::string testName = cmStrCat(this->GetTestPrefix(completed, total),
                                     this->TestProperties->Name, '\n');
@@ -625,8 +631,8 @@ bool cmCTestRunTest::StartTest(size_t completed, size_t total)
       msg = "Test not available without configuration.  (Missing \"-C "
             "<config>\"?)";
     } else {
-      msg = cmStrCat("Test not available in configuration \"",
-                     this->CTest->GetConfigType(), "\".");
+      msg = cmStrCat("Test not available in configuration \""_s,
+                     this->CTest->GetConfigType(), "\"."_s);
     }
     *this->TestHandler->LogFile << msg << std::endl;
     cmCTestLog(this->CTest, ERROR_MESSAGE, msg, '\n');
@@ -645,7 +651,7 @@ bool cmCTestRunTest::StartTest(size_t completed, size_t total)
       *this->TestHandler->LogFile << "Unable to find required file: " << file
                                   << std::endl;
       cmCTestLog(this->CTest, ERROR_MESSAGE,
-                 "Unable to find required file: ", file, '\n');
+                 "Unable to find required file: "_s, file, '\n');
       this->TestResult.Output = "Unable to find required file: " + file;
       this->TestResult.FullCommandLine.clear();
       this->TestResult.Environment.clear();
@@ -660,8 +666,8 @@ bool cmCTestRunTest::StartTest(size_t completed, size_t total)
     // that has that information
     *this->TestHandler->LogFile << "Unable to find executable: " << args[1]
                                 << std::endl;
-    cmCTestLog(this->CTest, ERROR_MESSAGE,
-               "Unable to find executable: ", args[1], '\n');
+    cmCTestLog(this->CTest, ERROR_MESSAGE, "Unable to find executable: "_s,
+               args[1], '\n');
     this->TestResult.Output = "Unable to find executable: " + args[1];
     this->TestResult.FullCommandLine.clear();
     this->TestResult.Environment.clear();
@@ -717,24 +723,25 @@ void cmCTestRunTest::ComputeArguments()
   // Prepends memcheck args to our command string
   this->TestHandler->GenerateTestCommand(this->Arguments, this->Index);
   for (std::string const& arg : this->Arguments) {
-    testCommand = cmStrCat(std::move(testCommand), " \"", arg, '"');
+    testCommand = cmStrCat(std::move(testCommand), " \""_s, arg, '"');
   }
 
   for (; j != this->TestProperties->Args.end(); ++j) {
-    testCommand = cmStrCat(std::move(testCommand), " \"", *j, '"');
+    testCommand = cmStrCat(std::move(testCommand), " \""_s, *j, '"');
     this->Arguments.push_back(*j);
   }
   // Append passthrough arguments from ctest command line (after --)
   for (std::string const& arg :
        this->TestHandler->TestOptions.TestPassthroughArguments) {
-    testCommand = cmStrCat(std::move(testCommand), " \"", arg, '"');
+    testCommand = cmStrCat(std::move(testCommand), " \""_s, arg, '"');
     this->Arguments.push_back(arg);
   }
 
   this->InstrumentationCommand = this->ActualCommand;
   this->InstrumentationArguments = this->Arguments;
 
-  if (this->CTest->GetInstrumentation().HasOption(
+  if (!this->CTest->GetInstrumentation().IsDisabled() &&
+      this->CTest->GetInstrumentation().HasOption(
         cmInstrumentationQuery::Option::ProcessMetrics)) {
     std::string const realCommand = this->ActualCommand;
     std::vector<std::string> realArguments = this->Arguments;
@@ -756,33 +763,34 @@ void cmCTestRunTest::ComputeArguments()
   this->TestResult.FullCommandLine = testCommand;
 
   // Print the test command in verbose mode
-  cmCTestLog(this->CTest, HANDLER_VERBOSE_OUTPUT, '\n', this->Index, ": ",
+  cmCTestLog(this->CTest, HANDLER_VERBOSE_OUTPUT, '\n', this->Index, ": "_s,
              (this->TestHandler->MemCheck ? "MemCheck" : "Test"),
-             " command: ", testCommand, '\n');
+             " command: "_s, testCommand, '\n');
 
   // Print any test-specific env vars in verbose mode
   if (!this->TestProperties->Directory.empty()) {
-    cmCTestLog(this->CTest, HANDLER_VERBOSE_OUTPUT, this->Index, ": ",
-               "Working Directory: ", this->TestProperties->Directory, '\n');
+    cmCTestLog(this->CTest, HANDLER_VERBOSE_OUTPUT, this->Index,
+               ": Working Directory: "_s, this->TestProperties->Directory,
+               '\n');
   }
 
   // Print any test-specific env vars in verbose mode
   if (!this->TestProperties->Environment.empty()) {
-    cmCTestLog(this->CTest, HANDLER_VERBOSE_OUTPUT, this->Index, ": ",
-               "Environment variables: \n");
+    cmCTestLog(this->CTest, HANDLER_VERBOSE_OUTPUT, this->Index,
+               ": Environment variables: \n"_s);
   }
   for (std::string const& env : this->TestProperties->Environment) {
-    cmCTestLog(this->CTest, HANDLER_VERBOSE_OUTPUT, this->Index, ":  ", env,
+    cmCTestLog(this->CTest, HANDLER_VERBOSE_OUTPUT, this->Index, ":  "_s, env,
                '\n');
   }
   if (!this->TestProperties->EnvironmentModification.empty()) {
-    cmCTestLog(this->CTest, HANDLER_VERBOSE_OUTPUT, this->Index, ": ",
-               "Environment variable modifications: \n");
+    cmCTestLog(this->CTest, HANDLER_VERBOSE_OUTPUT, this->Index,
+               ": Environment variable modifications: \n"_s);
   }
   for (std::string const& envmod :
        this->TestProperties->EnvironmentModification) {
-    cmCTestLog(this->CTest, HANDLER_VERBOSE_OUTPUT, this->Index, ":  ", envmod,
-               '\n');
+    cmCTestLog(this->CTest, HANDLER_VERBOSE_OUTPUT, this->Index, ":  "_s,
+               envmod, '\n');
   }
 }
 
@@ -877,15 +885,15 @@ bool cmCTestRunTest::ForkProcess()
 
   if (timeout) {
     cmCTestOptionalLog(this->CTest, HANDLER_VERBOSE_OUTPUT,
-                       this->TestHandler->GetQuiet(), this->Index, ": ",
-                       "Test timeout computed to be: ",
+                       this->TestHandler->GetQuiet(), this->Index,
+                       ": Test timeout computed to be: "_s,
                        cmDurationTo<unsigned int>(*timeout), '\n');
 
     this->TestProcess->SetTimeout(*timeout);
   } else {
     cmCTestOptionalLog(this->CTest, HANDLER_VERBOSE_OUTPUT,
-                       this->TestHandler->GetQuiet(), this->Index, ": ",
-                       "Test timeout suppressed by TIMEOUT property.\n");
+                       this->TestHandler->GetQuiet(), this->Index,
+                       ": Test timeout suppressed by TIMEOUT property.\n"_s);
   }
 
   // Record the original environment before modifying it
@@ -902,11 +910,17 @@ bool cmCTestRunTest::ForkProcess()
     diff.ApplyTo(env);
   }
 
+  // The ctest_test() COVERAGE_TOOL option, or the CTEST_TEST_COVERAGE_TOOL
+  // variable of a dashboard script, overrides the CTestTestCoverageTool
+  // setting.
+  std::string coverageTool = this->TestHandler->TestOptions.CoverageTool;
+  if (coverageTool.empty()) {
+    coverageTool = this->CTest->GetCTestConfiguration("CTestTestCoverageTool");
+  }
+
   // Inject LLVM Profile name :
   // https://clang.llvm.org/docs/SourceBasedCodeCoverage.html#running-the-instrumented-program
-  if (this->CTest->GetCTestConfiguration("CTestTestCoverageTool") ==
-        "LLVM-COV"_s ||
-      this->TestHandler->TestOptions.CoverageTool == "LLVM-COV"_s) {
+  if (coverageTool == "LLVM-COV"_s) {
 
     this->UseLLVMCov = true;
     // Isolate the test from any ambient LLVM_PROFILE_FILE
@@ -917,7 +931,7 @@ bool cmCTestRunTest::ForkProcess()
     cmCTestOptionalLog(this->CTest, HANDLER_VERBOSE_OUTPUT,
                        this->TestHandler->GetQuiet(), this->Index,
                        ": Using environment variable LLVM_PROFILE_FILE="_s,
-                       profRawPath, " \n");
+                       profRawPath, " \n"_s);
     env.PutEnv(cmStrCat("LLVM_PROFILE_FILE="_s, profRawPath));
     // ProcessID -> * to allow for glob to find all
     // files generated by the test
@@ -934,6 +948,40 @@ bool cmCTestRunTest::ForkProcess()
     cmSystemTools::RemoveFile(profDataPath);
   };
 
+  // Give the test its own folder for CMake listfile coverage.
+  if (coverageTool == "CMAKE"_s) {
+    this->UseCMakeCov = true;
+    // Isolate the test from any ambient CMAKE_LISTFILE_COVERAGE_DIR
+    env.UnPutEnv("CMAKE_LISTFILE_COVERAGE_DIR");
+
+    // Remove the data of an earlier run.  Never remove a regular file or a
+    // symbolic link at the folder path.  A symbolic link blocks the folder,
+    // because ctest would record into the link target and delete its content.
+    std::string const scratch = this->GenerateLLVMPath("_cmake-coverage");
+    bool cleared = true;
+    if (cmSystemTools::FileIsSymlink(scratch)) {
+      cleared = false;
+    } else if (cmSystemTools::FileIsDirectory(scratch)) {
+      cleared = static_cast<bool>(cmSystemTools::RemoveADirectory(scratch));
+    }
+    cmSystemTools::RemoveFile(this->GenerateLLVMPath(".cmake-coverage.info"));
+
+    this->CMakeCovScratchOk =
+      cleared && static_cast<bool>(cmSystemTools::MakeDirectory(scratch));
+    if (this->CMakeCovScratchOk) {
+      cmCTestOptionalLog(
+        this->CTest, HANDLER_VERBOSE_OUTPUT, this->TestHandler->GetQuiet(),
+        this->Index,
+        ": Using environment variable CMAKE_LISTFILE_COVERAGE_DIR="_s, scratch,
+        '\n');
+      env.PutEnv(cmStrCat("CMAKE_LISTFILE_COVERAGE_DIR="_s, scratch));
+    } else {
+      cmCTestLog(this->CTest, WARNING,
+                 "Cannot create CMake listfile coverage folder: "_s, scratch,
+                 '\n');
+    }
+  }
+
   if (this->UseAllocatedResources) {
     this->SetupResourcesEnvironment(env);
   } else {
@@ -948,12 +996,12 @@ bool cmCTestRunTest::ForkProcess()
 
 void cmCTestRunTest::SetupResourcesEnvironment(cmEnvironment& env)
 {
-  env.PutEnv(
-    cmStrCat("CTEST_RESOURCE_GROUP_COUNT=", this->AllocatedResources.size()));
+  env.PutEnv(cmStrCat("CTEST_RESOURCE_GROUP_COUNT="_s,
+                      this->AllocatedResources.size()));
 
   std::size_t i = 0;
   for (auto const& process : this->AllocatedResources) {
-    std::string prefix = cmStrCat("CTEST_RESOURCE_GROUP_", i);
+    std::string prefix = cmStrCat("CTEST_RESOURCE_GROUP_"_s, i);
     std::string resourceList = cmStrCat(prefix, '=');
     prefix += '_';
     bool firstType = true;
@@ -972,7 +1020,8 @@ void cmCTestRunTest::SetupResourcesEnvironment(cmEnvironment& env)
           var += ';';
         }
         firstName = false;
-        var = cmStrCat(std::move(var), "id:", it2.Id, ",slots:", it2.Slots);
+        var =
+          cmStrCat(std::move(var), "id:"_s, it2.Id, ",slots:"_s, it2.Slots);
       }
       env.PutEnv(var);
     }
@@ -996,7 +1045,7 @@ void cmCTestRunTest::WriteLogOutputTop(size_t completed, size_t total)
       countThisRun = this->RunNumber == this->RunCount;
       break;
     case cmCTest::Repeat::UntilPass:
-      CM_FALLTHROUGH;
+      [[fallthrough]];
     case cmCTest::Repeat::AfterTimeout:
       countThisRun = this->RunNumber == 1;
       break;
@@ -1014,7 +1063,7 @@ void cmCTestRunTest::WriteLogOutputTop(size_t completed, size_t total)
     countField = cmPadToWidth(2 * numWidth + 2, " ");
   }
 
-  std::string indexStr = cmStrCat(" #", this->Index, ':');
+  std::string indexStr = cmStrCat(" #"_s, this->Index, ':');
   std::string output = cmStrCat(
     std::move(countField), (this->TestHandler->MemCheck ? "MemCheck" : "Test"),
     cmPadToWidth(3 + getNumWidth(this->TestHandler->GetMaxIndex()),
@@ -1057,8 +1106,8 @@ void cmCTestRunTest::WriteLogOutputTop(size_t completed, size_t total)
     cmCTestLog(this->CTest, HANDLER_OUTPUT, output);
   }
 
-  cmCTestLog(this->CTest, DEBUG, "Testing ", this->TestProperties->Name,
-             " ... ");
+  cmCTestLog(this->CTest, DEBUG, "Testing "_s, this->TestProperties->Name,
+             " ... "_s);
 }
 
 std::string cmCTestRunTest::GenerateLLVMPath(std::string fileString)
@@ -1074,7 +1123,7 @@ std::string cmCTestRunTest::GetTestMetricsFile() const
   cmSystemTools::ReplaceString(safeName, "/", "_");
   cmSystemTools::ReplaceString(safeName, "\\", "_");
   return cmStrCat(this->CTest->GetInstrumentation().GetDataDir(),
-                  "/test/test-", safeName, '-', this->Index, ".json");
+                  "/test/test-"_s, safeName, '-', this->Index, ".json"_s);
 }
 
 void cmCTestRunTest::CollectLLVMCoverage()
@@ -1083,16 +1132,16 @@ void cmCTestRunTest::CollectLLVMCoverage()
   cmsys::Glob gl;
   std::vector<std::string> profRawFiles;
   std::string profRawPath = this->GenerateLLVMPath("_*.profraw");
-  cmCTestOptionalLog(this->CTest, HANDLER_VERBOSE_OUTPUT,
-                     this->TestHandler->Quiet,
-                     "   looking for .profraw files in: ", profRawPath, '\n');
+  cmCTestOptionalLog(
+    this->CTest, HANDLER_VERBOSE_OUTPUT, this->TestHandler->Quiet,
+    "   looking for .profraw files in: "_s, profRawPath, '\n');
   gl.FindFiles(profRawPath);
   // Keep a list of all profraw files
   profRawFiles = gl.GetFiles();
   if (profRawFiles.empty()) {
     cmCTestOptionalLog(this->CTest, HANDLER_VERBOSE_OUTPUT,
                        this->TestHandler->Quiet,
-                       " Cannot find any profraw coverage files.\n");
+                       " Cannot find any profraw coverage files.\n"_s);
     // No coverage files is a valid thing, so the exit code is 0
     return;
   }
@@ -1121,7 +1170,7 @@ void cmCTestRunTest::CollectLLVMCoverage()
   covargs.push_back(mergeExecutable);
   covargs.push_back("merge");
   covargs.push_back("-sparse");
-  covargs.push_back(cmStrCat("--input-files=", profManifestPath));
+  covargs.push_back(cmStrCat("--input-files="_s, profManifestPath));
   covargs.push_back("-o");
   covargs.push_back(profDataPath);
   covargs.push_back("--failure-mode=all");
@@ -1135,13 +1184,101 @@ void cmCTestRunTest::CollectLLVMCoverage()
 
   if (!cmSystemTools::FileExists(profDataPath)) {
     cmCTestLog(this->CTest, ERROR_MESSAGE,
-               "Something went wrong while merging .profraw data.\n");
+               "Something went wrong while merging .profraw data.\n"_s);
     return;
   }
   for (std::string const& f : profRawFiles) {
     cmSystemTools::RemoveFile(f);
   }
   cmSystemTools::RemoveFile(profManifestPath);
+}
+
+void cmCTestRunTest::CollectCMakeCoverage()
+{
+  if (!this->CMakeCovScratchOk) {
+    return;
+  }
+  this->CMakeCovScratchOk = false;
+
+  // Coverage problems are warnings.  An error would make ctest -S fail.
+  std::string const& testName = this->TestProperties->Name;
+  if (this->TestProcess->GetProcessStatus() == cmProcess::State::Expired) {
+    cmCTestLog(this->CTest, WARNING, "CMake listfile coverage of test "_s,
+               testName, " is incomplete because the test timed out.\n"_s);
+  }
+
+  // List the files with cmsys::Directory, because a glob pattern would
+  // treat "[" and "]" in the test name as special.
+  std::string const scratch = this->GenerateLLVMPath("_cmake-coverage");
+  std::vector<std::string> inputs;
+  {
+    cmsys::Directory dir;
+    if (dir.Load(scratch)) {
+      for (unsigned long i = 0; i < dir.GetNumberOfFiles(); ++i) {
+        std::string const& name = dir.GetFileName(i);
+        if (cmHasLiteralSuffix(name, ".info") && !dir.FileIsDirectory(i)) {
+          inputs.push_back(cmStrCat(scratch, '/', name));
+        }
+      }
+    }
+  }
+  std::sort(inputs.begin(), inputs.end());
+
+  cmLcovTracefile merged;
+  auto const warn = [this](std::string const& warning) {
+    cmCTestLog(this->CTest, WARNING, warning, '\n');
+  };
+  bool keepScratch = !merged.MergeFiles(inputs, warn);
+
+  // Leave out the files in the build tree, such as generated files and
+  // try_compile projects, unless the build tree is the source tree.
+  std::string const sourceDir =
+    this->CTest->GetCTestConfiguration("SourceDirectory");
+  std::string buildDir = this->CTest->GetCTestConfiguration("BuildDirectory");
+  if (buildDir.empty()) {
+    buildDir = this->CTest->GetBinaryDir();
+  }
+  auto const logRemoved = [this](std::string const& path) {
+    cmCTestLog(this->CTest, HANDLER_VERBOSE_OUTPUT, this->GetIndex(),
+               ": Ignoring CMake listfile coverage of a file in the build "
+               "tree: "_s,
+               path, '\n');
+  };
+  merged.RemoveBuildTreeFiles(sourceDir, buildDir, logRemoved);
+
+  // A test that runs no CMake code, or only code in the build tree or in
+  // files with no lines and no functions, has no data.  That is not a
+  // problem.
+  if (merged.HasData()) {
+    // lcov accepts only letters, digits and "_" in a test name.
+    merged.TestName = testName;
+    for (char& c : merged.TestName) {
+      if (!cmsysString_isalnum(c) && c != '_') {
+        c = '_';
+      }
+    }
+
+    // Close() does not report a failed rename, so check the result too.
+    std::string const output = this->GenerateLLVMPath(".cmake-coverage.info");
+    bool written = false;
+    {
+      cmGeneratedFileStream fout(output, true);
+      merged.Write(fout);
+      written = static_cast<bool>(fout) && fout.Close() &&
+        cmSystemTools::FileExists(output, true);
+    }
+    if (!written) {
+      cmCTestLog(this->CTest, WARNING,
+                 "Cannot write CMake listfile coverage file: "_s, output,
+                 '\n');
+      keepScratch = true;
+    }
+  }
+
+  // Never remove through a symbolic link.
+  if (!keepScratch && !cmSystemTools::FileIsSymlink(scratch)) {
+    cmSystemTools::RemoveADirectory(scratch);
+  }
 }
 
 void cmCTestRunTest::FinalizeTest(bool started)
@@ -1151,7 +1288,13 @@ void cmCTestRunTest::FinalizeTest(bool started)
     this->CollectLLVMCoverage();
   }
 
-  if (started && this->CTest->GetInstrumentation().HasQuery()) {
+  // Merge the CMake listfile coverage files of the test
+  if (this->UseCMakeCov) {
+    this->CollectCMakeCoverage();
+  }
+
+  if (started && !this->CTest->GetInstrumentation().IsDisabled() &&
+      this->CTest->GetInstrumentation().HasQuery()) {
     if (this->CTest->GetInstrumentation().HasOption(
           cmInstrumentationQuery::Option::ProcessMetrics)) {
       std::string metricsFile = GetTestMetricsFile();
@@ -1184,7 +1327,7 @@ void cmCTestRunTest::FinalizeTest(bool started)
       processMetrics = metrics;
     }
     std::string data_file = this->CTest->GetInstrumentation().InstrumentTest(
-      this->TestProperties->Name, this->InstrumentationCommand,
+      this->TestProperties->Name, this->Index, this->InstrumentationCommand,
       this->InstrumentationArguments, this->TestProcess->GetExitValue(),
       this->TestProcess->GetStartTime(),
       this->TestProcess->GetSystemStartTime(),

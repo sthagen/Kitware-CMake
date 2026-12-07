@@ -18,6 +18,7 @@ cmWIXDirectoriesSourceWriter::cmWIXDirectoriesSourceWriter(
       this->PerUserInstall = true;
       break;
     case cmWIXInstallScope::PER_MACHINE:
+    case cmWIXInstallScope::PER_USER_OR_MACHINE:
     case cmWIXInstallScope::NONE:
       this->PerUserInstall = false;
       break;
@@ -128,7 +129,7 @@ cmWIXDirectoriesSourceWriter::BeginInstallationPrefixDirectory(
     if (i == installRoot.size() - 1) {
       AddAttribute("Id", "INSTALL_ROOT");
     } else {
-      AddAttribute("Id", cmStrCat("INSTALL_PREFIX_", i));
+      AddAttribute("Id", cmStrCat("INSTALL_PREFIX_"_s, i));
     }
 
     AddAttribute("Name", installRoot[i]);

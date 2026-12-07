@@ -45,7 +45,9 @@ function(compiler_id_detection outvar lang)
     list(APPEND ordered_compilers
       Intel
       IntelLLVM
+      DPClang
       PathScale
+      EMBTClang
       Embarcadero
       Borland
       Watcom

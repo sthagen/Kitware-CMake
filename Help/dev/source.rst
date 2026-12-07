@@ -41,7 +41,7 @@ follow (which are not enforced by other tooling):
 
   .. code-block:: c++
 
-    auto y = cm::make_unique<T>();
+    auto y = std::make_unique<T>();
     auto z = []() -> T {...}();
 
   Exceptions:
@@ -56,13 +56,13 @@ follow (which are not enforced by other tooling):
 C++ Subset Permitted
 ====================
 
-CMake requires compiling as C++11 in order to support building on older
+CMake requires compiling as C++17 in order to support building on older
 toolchains.  However, to facilitate development, some standard library
 features from more recent C++ standards are supported through a compatibility
 layer.  These features are defined under the namespace ``cm`` and headers
 are accessible under the ``cm/`` directory.  The headers under ``cm/`` can
 be used in place of the standard ones when extended features are needed.
-For example ``<cm/memory>`` can be used in place of ``<memory>``.
+For example ``<cm/optional>`` can be used in place of ``<optional>``.
 
 The class ``cm::filesystem::path``, from the ``<cm/filesystem>`` header, is
 fully compatible with the class ``std::filesystem::path`` regarding the API but
@@ -71,126 +71,17 @@ to ensure a behavior independent of the current locale.
 
 Available features are:
 
-* From ``C++14``:
-
-  * ``<cm/array>``:
-    ``cm::cbegin``, ``cm::cend``, ``cm::rbegin``, ``cm::rend``,
-    ``cm::crbegin``, ``cm::crend``
-
-  * ``<cm/deque>``:
-    ``cm::cbegin``, ``cm::cend``, ``cm::rbegin``, ``cm::rend``,
-    ``cm::crbegin``, ``cm::crend``
-
-  * ``<cm/forward_list>``:
-    ``cm::cbegin``, ``cm::cend``, ``cm::rbegin``, ``cm::rend``,
-    ``cm::crbegin``, ``cm::crend``
-
-  * ``<cm/iomanip>``:
-    ``cm::quoted``
-
-  * ``<cm/iterator>``:
-    ``cm::make_reverse_iterator``, ``cm::cbegin``, ``cm::cend``,
-    ``cm::rbegin``, ``cm::rend``, ``cm::crbegin``, ``cm::crend``
-
-  * ``<cm/list>``:
-    ``cm::cbegin``, ``cm::cend``, ``cm::rbegin``, ``cm::rend``,
-    ``cm::crbegin``, ``cm::crend``
-
-  * ``<cm/map>``:
-    ``cm::cbegin``, ``cm::cend``, ``cm::rbegin``, ``cm::rend``,
-    ``cm::crbegin``, ``cm::crend``
-
-  * ``<cm/memory>``:
-    ``cm::make_unique``
-
-  * ``<cm/set>``:
-    ``cm::cbegin``, ``cm::cend``, ``cm::rbegin``, ``cm::rend``,
-    ``cm::crbegin``, ``cm::crend``
-
-  * ``<cm/string>``:
-    ``cm::cbegin``, ``cm::cend``, ``cm::rbegin``, ``cm::rend``,
-    ``cm::crbegin``, ``cm::crend``
-
-  * ``<cm/string_view>``:
-    ``cm::cbegin``, ``cm::cend``, ``cm::rbegin``, ``cm::rend``,
-    ``cm::crbegin``, ``cm::crend``
-
-  * ``<cm/shared_mutex>``:
-    ``cm::shared_lock``
-
-  * ``<cm/type_traits>``:
-    ``cm::conditional_t``, ``cm::decay_t``, ``cm::enable_if_t``,
-    ``cm::remove_cv_t``, ``cm::remove_reference_t``
-
-  * ``<cm/unordered_map>``:
-    ``cm::cbegin``, ``cm::cend``, ``cm::rbegin``, ``cm::rend``,
-    ``cm::crbegin``, ``cm::crend``
-
-  * ``<cm/unordered_set>``:
-    ``cm::cbegin``, ``cm::cend``, ``cm::rbegin``, ``cm::rend``,
-    ``cm::crbegin``, ``cm::crend``
-
-  * ``<cm/vector>``:
-    ``cm::cbegin``, ``cm::cend``, ``cm::rbegin``, ``cm::rend``,
-    ``cm::crbegin``, ``cm::crend``
-
 * From ``C++17``:
 
-  * ``<cm/algorithm>``:
-    ``cm::clamp``
-
-  * ``<cm/array>``:
-    ``cm::size``, ``cm::empty``, ``cm::data``
-
-  * ``<cm/deque>``:
-    ``cm::size``, ``cm::empty``, ``cm::data``
-
-  * ``cm/filesystem>``:
+  * ``<cm/filesystem>``:
     ``cm::filesystem::path``
-
-  * ``<cm/forward_list>``:
-    ``cm::size``, ``cm::empty``, ``cm::data``
-
-  * ``<cm/iterator>``:
-    ``cm::size``, ``cm::empty``, ``cm::data``
-
-  * ``<cm/list>``:
-    ``cm::size``, ``cm::empty``, ``cm::data``
-
-  * ``<cm/map>``:
-    ``cm::size``, ``cm::empty``, ``cm::data``
 
   * ``<cm/optional>``:
     ``cm::nullopt_t``, ``cm::nullopt``, ``cm::optional``,
     ``cm::make_optional``, ``cm::bad_optional_access``
 
-  * ``<cm/set>``:
-    ``cm::size``, ``cm::empty``, ``cm::data``
-
-  * ``<cm/shared_mutex>``:
-    ``cm::shared_mutex``
-
-  * ``<cm/string>``:
-    ``cm::size``, ``cm::empty``, ``cm::data``
-
   * ``<cm/string_view>``:
-    ``cm::string_view``, ``cm::size``, ``cm::empty``, ``cm::data``
-
-  * ``<cm/type_traits>``:
-    ``cm::bool_constant``, ``cm::invoke_result_t``, ``cm::invoke_result``,
-    ``cm::is_same_v``, ``cm::void_t``
-
-  * ``<cm/unordered_map>``:
-    ``cm::size``, ``cm::empty``, ``cm::data``
-
-  * ``<cm/unordered_set>``:
-    ``cm::size``, ``cm::empty``, ``cm::data``
-
-  * ``<cm/utility>``:
-    ``cm::in_place_t``, ``cm::in_place``
-
-  * ``<cm/vector>``:
-    ``cm::size``, ``cm::empty``, ``cm::data``
+    ``cm::string_view``
 
 * From ``C++20``:
 

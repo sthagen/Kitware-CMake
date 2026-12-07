@@ -17,6 +17,7 @@
 
 #include <cm3p/kwiml/int.h>
 
+#include "cmCommandTypes.h"
 #include "cmFindCommon.h"
 #include "cmPackageInfoReader.h"
 #include "cmPolicies.h"
@@ -100,6 +101,7 @@ private:
   };
 
   void InheritOptions(cmFindPackageCommand* other);
+  std::vector<std::string> BuildProviderArgs() const;
 
   bool IsFound() const override;
   bool IsDefined() const override;
@@ -107,10 +109,17 @@ private:
   // Try to find a package, assuming most state has already been set up. This
   // is used for recursive dependency solving, particularly when importing
   // packages via CPS. Bypasses providers if argsForProvider is empty.
-  bool FindPackage(std::vector<std::string> const& argsForProvider = {});
+  bool FindPackage(std::vector<std::string> const& argsForProvider);
+
+  /// If config mode fails, should it try module mode?
+  enum class Fallback : bool
+  {
+    None,
+    Module,
+  };
 
   bool FindPackageUsingModuleMode();
-  bool FindPackageUsingConfigMode();
+  bool FindPackageUsingConfigMode(Fallback fallbackMode);
 
   // Add additional search path labels and groups not present in the
   // parent class
@@ -125,18 +134,15 @@ private:
     unsigned int major, unsigned int minor, unsigned int patch,
     unsigned int tweak);
   void SetModuleVariables();
-  bool FindModule(bool& found);
+  void SetFoundVariables(bool found) const;
   void AddFindDefinition(std::string const& var, cm::string_view value);
   void RestoreFindDefinitions();
 
+  void ReportMissingFindModule() const;
+
   class SetRestoreFindDefinitions;
 
-  enum /*class*/ HandlePackageModeType
-  {
-    Module,
-    Config
-  };
-  bool HandlePackageMode(HandlePackageModeType type);
+  void InitializeConfigSearch();
 
   bool FindConfig();
   bool FindPrefixedConfig();
@@ -173,6 +179,9 @@ private:
                             cmPackageInfoReader& reader);
   void StoreVersionFound();
   void SetConfigDirCacheVariable(std::string const& value);
+
+  // Emit a diagnostic for a CPS file found in a non-conforming location.
+  void IssueCpsLocationDiagnostic(cm::string_view detail = {});
 
   void PushFindPackageRootPathStack();
   void PopFindPackageRootPathStack();
@@ -252,6 +261,7 @@ private:
   bool VersionExact = false;
   std::string FileFound;
   FoundPackageMode FileFoundMode = FoundPackageMode::None;
+  bool FileLocationError = false;
   std::string VersionFound;
   unsigned int VersionFoundMajor = 0;
   unsigned int VersionFoundMinor = 0;
@@ -259,6 +269,7 @@ private:
   unsigned int VersionFoundTweak = 0;
   unsigned int VersionFoundCount = 0;
   KWIML_INT_uint64_t RequiredCMakeVersion = 0;
+  cm::Command ProviderCommand;
   bool BypassProvider = false;
   bool Quiet = false;
   RequiredStatus Required = RequiredStatus::Optional;
@@ -294,7 +305,6 @@ private:
     Error,
     NoExist,
     Ignored,
-    NoConfigFile,
     NotFound,
   };
   struct ConsideredPath

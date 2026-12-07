@@ -9,6 +9,7 @@
 #include <utility>
 
 #include <cm/string_view>
+#include <cmext/string_view>
 
 #include "cmsys/RegularExpression.hxx"
 
@@ -38,6 +39,51 @@ cmGeneratorExpression::cmGeneratorExpression(cmake& cmakeInstance,
 cmCompiledGeneratorExpression::~cmCompiledGeneratorExpression() = default;
 
 cmGeneratorExpression::~cmGeneratorExpression() = default;
+
+struct cmGeneratorExpressionParseCache::Entry
+{
+  explicit Entry(std::string input)
+    : Input(std::move(input))
+  {
+  }
+
+  // The evaluators point into Input, so it must not change after parsing.
+  std::string const Input;
+  cmGeneratorExpressionEvaluatorVector Evaluators;
+  bool NeedsEvaluation = false;
+};
+
+cmGeneratorExpressionParseCache::cmGeneratorExpressionParseCache() = default;
+
+cmGeneratorExpressionParseCache::~cmGeneratorExpressionParseCache() = default;
+
+std::shared_ptr<cmGeneratorExpressionParseCache::Entry const>
+cmGeneratorExpressionParseCache::Get(std::string const& input)
+{
+  // Inputs without generator expressions are cheap to handle; do not
+  // grow the cache with them.
+  if (cmGeneratorExpression::Find(input) == cm::string_view::npos) {
+    return nullptr;
+  }
+
+  auto it = this->Entries.find(input);
+  if (it != this->Entries.end()) {
+    return it->second;
+  }
+
+  auto entry = std::make_shared<Entry>(input);
+  cmGeneratorExpressionLexer l;
+  std::vector<cmGeneratorExpressionToken> tokens = l.Tokenize(entry->Input);
+  entry->NeedsEvaluation = l.GetSawGeneratorExpression();
+  if (entry->NeedsEvaluation) {
+    cmGeneratorExpressionParser p(tokens);
+    p.Parse(entry->Evaluators);
+  }
+
+  // The key refers to the input owned by the entry.
+  cm::string_view const key = entry->Input;
+  return this->Entries.emplace(key, std::move(entry)).first->second;
+}
 
 std::unique_ptr<cmCompiledGeneratorExpression> cmGeneratorExpression::Parse(
   std::string input) const
@@ -85,13 +131,13 @@ std::string const& cmCompiledGeneratorExpression::Evaluate(
                              currentTarget ? currentTarget : headTarget,
                              this->EvaluateForBuildsystem, this->Backtrace);
 
-  if (!this->NeedsEvaluation) {
+  if (!this->Parsed || !this->Parsed->NeedsEvaluation) {
     return this->Input;
   }
 
   this->Output.clear();
 
-  for (auto const& it : this->Evaluators) {
+  for (auto const& it : this->Parsed->Evaluators) {
     this->Output += it->Evaluate(&eval, dagChecker);
 
     this->SeenTargetProperties.insert(eval.SeenTargetProperties.cbegin(),
@@ -127,14 +173,8 @@ cmCompiledGeneratorExpression::cmCompiledGeneratorExpression(
     cmakeInstance.CreateProfilingEntry("genex_compile", this->Input);
 #endif
 
-  cmGeneratorExpressionLexer l;
-  std::vector<cmGeneratorExpressionToken> tokens = l.Tokenize(this->Input);
-  this->NeedsEvaluation = l.GetSawGeneratorExpression();
-
-  if (this->NeedsEvaluation) {
-    cmGeneratorExpressionParser p(tokens);
-    p.Parse(this->Evaluators);
-  }
+  this->Parsed =
+    cmakeInstance.GetGeneratorExpressionParseCache().Get(this->Input);
 }
 
 std::string cmGeneratorExpression::StripEmptyListElements(
@@ -213,7 +253,8 @@ static std::string extractAllGeneratorExpressions(
     }
     std::string::size_type const traversed = (c - cStart) + 1;
     if (!*c) {
-      result = cmStrCat(std::move(result), "$<", input.substr(pos, traversed));
+      result =
+        cmStrCat(std::move(result), "$<"_s, input.substr(pos, traversed));
     }
     pos += traversed;
     lastPos = pos;
@@ -321,15 +362,15 @@ static std::string stripExportInterface(
       switch (foundGenex) {
         case FoundGenex::BuildInterface:
           result =
-            cmStrCat(std::move(result), "$<BUILD_INTERFACE:", remaining);
+            cmStrCat(std::move(result), "$<BUILD_INTERFACE:"_s, remaining);
           break;
         case FoundGenex::InstallInterface:
           result =
-            cmStrCat(std::move(result), "$<INSTALL_INTERFACE:", remaining);
+            cmStrCat(std::move(result), "$<INSTALL_INTERFACE:"_s, remaining);
           break;
         case FoundGenex::BuildLocalInterface:
-          result =
-            cmStrCat(std::move(result), "$<BUILD_LOCAL_INTERFACE:", remaining);
+          result = cmStrCat(std::move(result), "$<BUILD_LOCAL_INTERFACE:"_s,
+                            remaining);
           break;
       }
     }
@@ -389,7 +430,7 @@ void cmGeneratorExpression::Split(std::string const& input,
       }
     }
     std::string::size_type const traversed = (c - cStart) + 1;
-    output.push_back(cmStrCat(preGenex, "$<", input.substr(pos, traversed)));
+    output.push_back(cmStrCat(preGenex, "$<"_s, input.substr(pos, traversed)));
     pos += traversed;
     lastPos = pos;
   }
@@ -441,9 +482,9 @@ bool cmGeneratorExpression::ForbidGeneratorExpressions(
       allowList.size() > initialAllowedGenExps) {
     target->Makefile->IssueMessage(
       MessageType::FATAL_ERROR,
-      cmStrCat("Property \"", propertyName, "\" of target \"",
+      cmStrCat("Property \""_s, propertyName, "\" of target \""_s,
                target->GetName(),
-               "\" contains a generator expression. This is not allowed."));
+               "\" contains a generator expression. This is not allowed."_s));
     return false;
   }
 
@@ -453,10 +494,10 @@ bool cmGeneratorExpression::ForbidGeneratorExpressions(
       if (value.find("$<") != std::string::npos) {
         target->Makefile->IssueMessage(
           MessageType::FATAL_ERROR,
-          cmStrCat("$<", genexp.first, ":...> expression in \"", propertyName,
-                   "\" of target \"", target->GetName(),
+          cmStrCat("$<"_s, genexp.first, ":...> expression in \""_s,
+                   propertyName, "\" of target \""_s, target->GetName(),
                    "\" contains a generator expression. This is not "
-                   "allowed."));
+                   "allowed."_s));
         return false;
       }
     }

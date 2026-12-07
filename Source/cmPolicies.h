@@ -682,7 +682,41 @@ class cmMakefile;
          "default configure command.",                                        \
          4, 5, 0, WARN)                                                       \
   SELECT(POLICY, CMP0226, "Respect Swift_MODULE_NAME with Xcode Generator",   \
-         4, 5, 0, WARN)
+         4, 5, 0, WARN)                                                       \
+  SELECT(POLICY, CMP0227,                                                     \
+         "AIX shared objects are named with VERSION and SOVERSION.", 4, 6, 0, \
+         WARN)                                                                \
+  SELECT(POLICY, CMP0228,                                                     \
+         "File set usage requirements are evaluated for the consumer.", 4, 6, \
+         0, WARN)                                                             \
+  SELECT(POLICY, CMP0229,                                                     \
+         "The CMAKE_SKIP_INSTALL_RPATH variable takes effect at target "      \
+         "creation.",                                                         \
+         4, 6, 0, WARN)                                                       \
+  SELECT(POLICY, CMP0230,                                                     \
+         "CMakeAddFortranSubdirectory builds the MinGW project with the "     \
+         "parent configuration.",                                             \
+         4, 6, 0, WARN)                                                       \
+  SELECT(POLICY, CMP0231,                                                     \
+         "MSVC permissive mode is controlled by CXX_EXTENSIONS.", 4, 6, 0,    \
+         WARN)                                                                \
+  SELECT(POLICY, CMP0232,                                                     \
+         "MSVC flag /Zc:__cplusplus is passed for C++ targets.", 4, 6, 0,     \
+         WARN)                                                                \
+  SELECT(POLICY, CMP0233,                                                     \
+         "MSVC C and UCRT extensions are controlled by C_EXTENSIONS.", 4, 6,  \
+         0, WARN)                                                             \
+  SELECT(POLICY, CMP0234,                                                     \
+         "MSVC conformant preprocessor is controlled by C_EXTENSIONS and "    \
+         "CXX_EXTENSIONS.",                                                   \
+         4, 6, 0, WARN)                                                       \
+  SELECT(POLICY, CMP0235,                                                     \
+         "Targets reusing a precompiled header have their own compiler PDB.", \
+         4, 6, 0, WARN)                                                       \
+  SELECT(POLICY, CMP0236,                                                     \
+         "separate_arguments and get_filename_component PROGRAM splitting "   \
+         "works on Windows.",                                                 \
+         4, 6, 0, WARN)
 
 #define CM_SELECT_ID(F, A1, A2, A3, A4, A5, A6) F(A1)
 #define CM_FOR_EACH_POLICY_ID(POLICY)                                         \
@@ -742,7 +776,15 @@ class cmMakefile;
   F(CMP0214)                                                                  \
   F(CMP0215)                                                                  \
   F(CMP0216)                                                                  \
-  F(CMP0226)
+  F(CMP0226)                                                                  \
+  F(CMP0227)                                                                  \
+  F(CMP0228)                                                                  \
+  F(CMP0229)                                                                  \
+  F(CMP0231)                                                                  \
+  F(CMP0232)                                                                  \
+  F(CMP0233)                                                                  \
+  F(CMP0234)                                                                  \
+  F(CMP0235)
 
 #define CM_FOR_EACH_CUSTOM_COMMAND_POLICY(F)                                  \
   F(CMP0116)                                                                  \

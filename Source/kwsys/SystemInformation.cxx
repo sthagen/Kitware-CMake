@@ -32,10 +32,12 @@
 #include KWSYS_HEADER(String.h)
 #include KWSYS_HEADER(SystemInformation.hxx)
 #include KWSYS_HEADER(Process.h)
+#include KWSYS_HEADER(Encoding.hxx)
 
 // Work-around CMake dependency scanning limitation.  This must
 // duplicate the above list of headers.
 #if 0
+#  include "Encoding.hxx.in"
 #  include "Process.h.in"
 #  include "String.h.in"
 #  include "SystemInformation.hxx.in"
@@ -541,6 +543,7 @@ public:
     Hygon,
     Zhaoxin,
     Apple,
+    Microsoft,
     UnknownManufacturer
   };
 
@@ -912,7 +915,8 @@ long long SystemInformation::GetProcessId()
 }
 
 bool SystemInformation::GetProcessResourceUsage(
-  SystemInformation::ProcessResourceUsage& usage, void* processHandle)
+  SystemInformation::ProcessResourceUsage& usage, void* processHandle,
+  void* jobHandle)
 {
 #if defined(_WIN32)
 #  if defined(KWSYS_SYS_HAS_PSAPI)
@@ -935,12 +939,48 @@ bool SystemInformation::GetProcessResourceUsage(
     return false;
   }
 
-  usage = SystemInformation::ProcessResourceUsage{};
-  usage.ru_maxrss =
-    static_cast<decltype(usage.ru_maxrss)>(pmc.PeakWorkingSetSize / 1024);
+  SIZE_T peakBytes = pmc.PeakWorkingSetSize;
+  unsigned __int64 user100ns = fileTimeToUInt64(userTime);
+  unsigned __int64 kernel100ns = fileTimeToUInt64(kernelTime);
 
-  unsigned __int64 const user100ns = fileTimeToUInt64(userTime);
-  unsigned __int64 const kernel100ns = fileTimeToUInt64(kernelTime);
+  // Prefer whole-tree accounting from the job object, if provided.
+  HANDLE hJob = static_cast<HANDLE>(jobHandle);
+  if (hJob && hJob != INVALID_HANDLE_VALUE) {
+    JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION acct;
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
+    if (QueryInformationJobObject(hJob,
+                                  JobObjectBasicAndIoAccountingInformation,
+                                  &acct, sizeof(acct), nullptr) &&
+        QueryInformationJobObject(hJob, JobObjectExtendedLimitInformation,
+                                  &limits, sizeof(limits), nullptr)) {
+      unsigned __int64 jobUser100ns =
+        static_cast<unsigned __int64>(acct.BasicInfo.TotalUserTime.QuadPart);
+      unsigned __int64 jobKernel100ns =
+        static_cast<unsigned __int64>(acct.BasicInfo.TotalKernelTime.QuadPart);
+      // Exclude the calling process if it is part of the job.
+      BOOL selfInJob = FALSE;
+      FILETIME selfCreation;
+      FILETIME selfExit;
+      FILETIME selfKernel;
+      FILETIME selfUser;
+      if (IsProcessInJob(GetCurrentProcess(), hJob, &selfInJob) && selfInJob &&
+          GetProcessTimes(GetCurrentProcess(), &selfCreation, &selfExit,
+                          &selfKernel, &selfUser)) {
+        jobUser100ns -= (std::min)(jobUser100ns, fileTimeToUInt64(selfUser));
+        jobKernel100ns -=
+          (std::min)(jobKernel100ns, fileTimeToUInt64(selfKernel));
+      }
+      user100ns = (std::max)(user100ns, jobUser100ns);
+      kernel100ns = (std::max)(kernel100ns, jobKernel100ns);
+      if (limits.PeakProcessMemoryUsed > peakBytes) {
+        peakBytes = limits.PeakProcessMemoryUsed;
+      }
+    }
+  }
+
+  usage = SystemInformation::ProcessResourceUsage{};
+  usage.ru_maxrss = static_cast<decltype(usage.ru_maxrss)>(peakBytes / 1024);
+
   unsigned __int64 const userUSec = user100ns / 10ULL;
   unsigned __int64 const kernelUSec = kernel100ns / 10ULL;
 
@@ -952,10 +992,12 @@ bool SystemInformation::GetProcessResourceUsage(
 #  else // !defined(KWSYS_SYS_HAS_PSAPI)
   static_cast<void>(usage);
   static_cast<void>(processHandle);
+  static_cast<void>(jobHandle);
   return false;
 #  endif
 #else // !defined(_WIN32)
   static_cast<void>(processHandle);
+  static_cast<void>(jobHandle);
   struct rusage rusage;
   if (getrusage(RUSAGE_CHILDREN, &rusage) != 0) {
     return false;
@@ -1384,7 +1426,9 @@ public:
   // is found in.
   void SetBinary(char const* binary) { this->Binary = safes(binary); }
 
+#  if defined(KWSYS_SYSTEMINFORMATION_HAS_SYMBOL_LOOKUP)
   std::string GetBinary() const;
+#  endif
 
   // Description:
   // Set the name of the function that the symbol is found in.
@@ -1490,10 +1534,11 @@ std::string SymbolProperties::GetFileName(std::string const& path) const
   return file;
 }
 
+#  if defined(KWSYS_SYSTEMINFORMATION_HAS_SYMBOL_LOOKUP)
 std::string SymbolProperties::GetBinary() const
 {
 // only linux has proc fs
-#  if defined(__linux__)
+#    if defined(__linux__)
   if (this->Binary == "/proc/self/exe") {
     std::string binary;
     char buf[1024] = { '\0' };
@@ -1506,9 +1551,10 @@ std::string SymbolProperties::GetBinary() const
     }
     return this->GetFileName(binary);
   }
-#  endif
+#    endif
   return this->GetFileName(this->Binary);
 }
+#  endif
 
 std::string SymbolProperties::Demangle(char const* symbol) const
 {
@@ -1615,6 +1661,85 @@ SystemInformationImplementation::SystemInformationImplementation()
   this->OSIs64Bit = (sizeof(void*) == 8);
 }
 
+#if defined(_WIN32)
+namespace {
+
+/** Owns a read-only key under HKEY_LOCAL_MACHINE. */
+class WindowsRegistryKey
+{
+public:
+  /** Open a key for querying, optionally selecting a registry view. */
+  explicit WindowsRegistryKey(wchar_t const* path, REGSAM view = 0)
+  {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_QUERY_VALUE | view,
+                      &key) == ERROR_SUCCESS) {
+      this->Key = key;
+    }
+  }
+
+  /** Close the key if it was opened. */
+  ~WindowsRegistryKey()
+  {
+    if (this->Key) {
+      RegCloseKey(this->Key);
+    }
+  }
+
+  WindowsRegistryKey(WindowsRegistryKey const&) = delete;
+  WindowsRegistryKey& operator=(WindowsRegistryKey const&) = delete;
+
+  /** Return whether the key was opened. */
+  explicit operator bool() const { return this->Key != nullptr; }
+
+  /** Read a REG_SZ value, returning an empty string on failure. */
+  std::string ReadString(wchar_t const* value) const
+  {
+    DWORD type = 0;
+    DWORD size = 0;
+    if (!this->Key ||
+        RegQueryValueExW(this->Key, value, nullptr, &type, nullptr, &size) !=
+          ERROR_SUCCESS ||
+        type != REG_SZ || size % sizeof(wchar_t) != 0) {
+      return {};
+    }
+
+    // RegQueryValueExW can return string data without a terminating null.
+    std::vector<wchar_t> buffer(size / sizeof(wchar_t) + 1);
+    if (RegQueryValueExW(this->Key, value, nullptr, &type,
+                         reinterpret_cast<BYTE*>(buffer.data()),
+                         &size) != ERROR_SUCCESS ||
+        type != REG_SZ || size % sizeof(wchar_t) != 0) {
+      return {};
+    }
+
+    return Encoding::ToNarrow(buffer.data());
+  }
+
+  /** Read a REG_DWORD value, assigning the result only on success. */
+  bool ReadDword(wchar_t const* value, DWORD& result) const
+  {
+    DWORD type = 0;
+    DWORD data = 0;
+    DWORD size = sizeof(data);
+    if (!this->Key ||
+        RegQueryValueExW(this->Key, value, nullptr, &type,
+                         reinterpret_cast<BYTE*>(&data),
+                         &size) != ERROR_SUCCESS ||
+        type != REG_DWORD || size != sizeof(data)) {
+      return false;
+    }
+    result = data;
+    return true;
+  }
+
+private:
+  HKEY Key = nullptr;
+};
+
+} // namespace
+#endif
+
 void SystemInformationImplementation::RunCPUCheck()
 {
 #ifdef _WIN32
@@ -1626,6 +1751,15 @@ void SystemInformationImplementation::RunCPUCheck()
     RetrieveCPUIdentity();
     this->FindManufacturer();
     RetrieveCPUFeatures();
+  } else {
+    WindowsRegistryKey key(
+      L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0");
+    if (key) {
+      this->ChipID.ProcessorName = key.ReadString(L"ProcessorNameString");
+      this->ChipID.ModelName = this->ChipID.ProcessorName;
+      this->ChipID.Vendor = key.ReadString(L"VendorIdentifier");
+      this->FindManufacturer();
+    }
   }
 
   // These two may be called without support for the CPUID instruction.
@@ -1637,9 +1771,12 @@ void SystemInformationImplementation::RunCPUCheck()
     RetrieveClassicalCPUClockSpeed();
   }
 
+  this->CPUCountWindows();
+
   if (supportsCPUID) {
-    // Retrieve cache information.
-    if (!RetrieveCPUCacheDetails()) {
+    // Fall back to CPUID if Windows did not report any usable cache sizes.
+    if (this->Features.L1CacheSize == -1 && this->Features.L2CacheSize == -1 &&
+        this->Features.L3CacheSize == -1 && !RetrieveCPUCacheDetails()) {
       RetrieveClassicalCPUCacheDetails();
     }
 
@@ -1654,8 +1791,6 @@ void SystemInformationImplementation::RunCPUCheck()
     // Now attempt to retrieve the serial number (if possible).
     RetrieveProcessorSerialNumber();
   }
-
-  this->CPUCountWindows();
 
 #elif defined(__APPLE__)
   this->ParseSysCtl();
@@ -1905,6 +2040,8 @@ char const* SystemInformationImplementation::GetVendorID()
       return "Shanghai Zhaoxin Semiconductor Co., Ltd.";
     case Apple:
       return "Apple";
+    case Microsoft:
+      return "Microsoft Corporation";
     case UnknownManufacturer:
     default:
       return "Unknown Manufacturer";
@@ -2292,6 +2429,8 @@ void SystemInformationImplementation::FindManufacturer(
     this->ChipManufacturer = HP; // Hewlett-Packard
   else if (this->ChipID.Vendor == "Apple")
     this->ChipManufacturer = Apple; // Apple
+  else if (this->ChipID.Vendor == "MICROSOFT CORPORATION")
+    this->ChipManufacturer = Microsoft; // Microsoft Corporation
   else
     this->ChipManufacturer = UnknownManufacturer; // Unknown manufacturer
 }
@@ -2787,27 +2926,12 @@ bool SystemInformationImplementation::RetrieveCPUClockSpeed()
   // If RDTSC is not supported, we fallback to trying to read this value
   // from the registry:
   if (!retrieved) {
-    HKEY hKey = nullptr;
-    LONG err =
-      RegOpenKeyExW(HKEY_LOCAL_MACHINE,
-                    L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", 0,
-                    KEY_READ, &hKey);
-
-    if (ERROR_SUCCESS == err) {
-      DWORD dwType = 0;
-      DWORD data = 0;
-      DWORD dwSize = sizeof(DWORD);
-
-      err =
-        RegQueryValueExW(hKey, L"~MHz", 0, &dwType, (LPBYTE)&data, &dwSize);
-
-      if (ERROR_SUCCESS == err) {
-        this->CPUSpeedInMHz = (float)data;
-        retrieved = true;
-      }
-
-      RegCloseKey(hKey);
-      hKey = nullptr;
+    WindowsRegistryKey key(
+      L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0");
+    DWORD data = 0;
+    if (key.ReadDword(L"~MHz", data)) {
+      this->CPUSpeedInMHz = static_cast<float>(data);
+      retrieved = true;
     }
   }
 #endif
@@ -4287,7 +4411,7 @@ std::string SystemInformationImplementation::GetProgramStack(int firstFrame,
       if (moduleBase &&
           GetModuleFileNameW(reinterpret_cast<HMODULE>(moduleBase), modulePath,
                              MAX_PATH) > 0) {
-        oss << " at " << modulePath << "+0x" << std::hex
+        oss << " at " << Encoding::ToNarrow(modulePath) << "+0x" << std::hex
             << (address - moduleBase) << std::dec;
       } else {
         oss << " at 0x" << std::hex << address << std::dec;
@@ -4459,7 +4583,9 @@ bool SystemInformationImplementation::QueryLinuxMemory()
   struct utsname unameInfo;
   int errorFlag = uname(&unameInfo);
   if (errorFlag != 0) {
-    std::cerr << "Problem calling uname(): " << strerror(errno) << "\n";
+    // Read the errno before c++ io potentially messes it up.
+    auto errstr = strerror(errno);
+    std::cerr << "Problem calling uname(): " << errstr << "\n";
     return false;
   }
 
@@ -4759,12 +4885,15 @@ unsigned char SystemInformationImplementation::GetAPICId()
   return static_cast<unsigned char>((Regs[1] & INITIAL_APIC_ID_BITS) >> 24);
 }
 
-/** Count the number of CPUs. Works only on windows. */
+/** Count Windows CPUs and read caches from the same topology data. */
 void SystemInformationImplementation::CPUCountWindows()
 {
 #if defined(_WIN32)
   this->NumberOfPhysicalCPU = 0;
   this->NumberOfLogicalCPU = 0;
+  this->Features.L1CacheSize = -1;
+  this->Features.L2CacheSize = -1;
+  this->Features.L3CacheSize = -1;
 
   using GetLogicalProcessorInformationType =
     BOOL(WINAPI*)(PSYSTEM_LOGICAL_PROCESSOR_INFORMATION, PDWORD);
@@ -4796,6 +4925,7 @@ void SystemInformationImplementation::CPUCountWindows()
     (void)rc; // Silence unused variable warning
   }
 
+  DWORD_PTR processorMask = 0;
   for (SYSTEM_LOGICAL_PROCESSOR_INFORMATION const& PInfo : ProcInfo) {
     if (PInfo.Relationship != RelationProcessorCore) {
       continue;
@@ -4810,9 +4940,38 @@ void SystemInformationImplementation::CPUCountWindows()
     this->NumberOfPhysicalCPU++;
     this->NumberOfLogicalCPU += (unsigned int)count;
     this->Features.ExtendedFeatures.LogicalProcessorsPerPhysical = count;
+    processorMask |= PInfo.ProcessorMask;
   }
   this->NumberOfPhysicalCPU = std::max(1u, this->NumberOfPhysicalCPU);
   this->NumberOfLogicalCPU = std::max(1u, this->NumberOfLogicalCPU);
+
+  // Report caches visible to the lowest-numbered processor.
+  DWORD_PTR const lowestProcessor = processorMask & (0 - processorMask);
+  DWORD unified[3] = {};
+  DWORD instruction = 0;
+  DWORD data = 0;
+  for (SYSTEM_LOGICAL_PROCESSOR_INFORMATION const& info : ProcInfo) {
+    if (info.Relationship != RelationCache ||
+        (info.ProcessorMask & lowestProcessor) == 0) {
+      continue;
+    }
+    CACHE_DESCRIPTOR const& cache = info.Cache;
+    if (cache.Type == CacheUnified && cache.Level >= 1 && cache.Level <= 3) {
+      DWORD& size = unified[cache.Level - 1];
+      size = std::max(size, cache.Size);
+    } else if (cache.Level == 1 && cache.Type == CacheInstruction) {
+      instruction = std::max(instruction, cache.Size);
+    } else if (cache.Level == 1 && cache.Type == CacheData) {
+      data = std::max(data, cache.Size);
+    }
+  }
+  DWORD const splitL1 = instruction + data;
+  DWORD const l1 = (unified[0] ? unified[0] : splitL1) / 1024;
+  DWORD const l2 = unified[1] / 1024;
+  DWORD const l3 = unified[2] / 1024;
+  this->Features.L1CacheSize = l1 ? static_cast<int>(l1) : -1;
+  this->Features.L2CacheSize = l2 ? static_cast<int>(l2) : -1;
+  this->Features.L3CacheSize = l3 ? static_cast<int>(l3) : -1;
 #else
 #endif
 }
@@ -5393,6 +5552,8 @@ bool SystemInformationImplementation::QueryBSDMemory()
 #  if defined(HW_PHYSMEM64)
   int64_t k;
   ctrl[1] = HW_PHYSMEM64;
+#  elif defined(__FreeBSD__) || defined(__DragonFly__)
+  unsigned long k;
 #  else
   int k;
 #  endif
@@ -5403,6 +5564,21 @@ bool SystemInformationImplementation::QueryBSDMemory()
   }
 
   this->TotalPhysicalMemory = k >> 10 >> 10;
+
+#  if defined(__FreeBSD__)
+  u_int freeCount;
+  u_int pageSize;
+  sz = sizeof(freeCount);
+  if (sysctlbyname("vm.stats.vm.v_free_count", &freeCount, &sz, nullptr, 0) ==
+      0) {
+    sz = sizeof(pageSize);
+    if (sysctlbyname("vm.stats.vm.v_page_size", &pageSize, &sz, nullptr, 0) ==
+        0) {
+      this->AvailablePhysicalMemory =
+        (static_cast<uint64_t>(freeCount) * pageSize) >> 10 >> 10;
+    }
+  }
+#  endif
 
   return true;
 #else
@@ -5659,86 +5835,110 @@ bool SystemInformationImplementation::QueryOSInformation()
     std::to_string(osvi.dwMinorVersion) + '.' +
     std::to_string(osvi.dwBuildNumber & 0xFFFF);
 
-  struct VersionNames
-  {
-    char const* workstation;
-    char const* server;
-  };
-
-  std::map<std::pair<DWORD, DWORD>, VersionNames> const products = {
-    // clang-format off
-    { { 10,  0 }, { "10",    "2016"    } },
-    { {  6,  3 }, { "8.1",   "2012 R2" } },
-    { {  6,  2 }, { "8",     "2012"    } },
-    { {  6,  1 }, { "7",     "2008 R2" } },
-    { {  6,  0 }, { "Vista", "2008"    } },
-    { {  5,  2 }, { "XP",    "2003"    } },
-    { {  5,  1 }, { "XP",    ".NET"    } },
-    { {  5,  0 }, { "2000",  "2000"    } },
-    { {  4, 90 }, { "Me",    ""        } },
-    { {  4, 10 }, { "98",    ""        } },
-    { {  4,  0 }, { "95",    "NT 4.0"  } },
-    { {  3, 51 }, {   "",    "NT 3.51" } },
-    { {  3, 10 }, { "3.1",   ""        } },
-    { {  3,  0 }, { "3.0",   ""        } },
-    { {  2,  0 }, { "2.0",   ""        } },
-    // clang-format on
-  };
-
-  this->OSVersion = "Windows ";
-  if (osvi.wProductType == VER_NT_SERVER) {
-    this->OSVersion += "Server ";
+  if (osvi.dwMajorVersion >= 6) {
+    WindowsRegistryKey key(L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion",
+                           KEY_WOW64_64KEY);
+    DWORD revision = 0;
+    if (key.ReadDword(L"UBR", revision)) {
+      this->OSRelease += '.' + std::to_string(revision);
+    }
+    this->OSVersion = key.ReadString(L"ProductName");
   }
 
-  auto const it = products.find({ osvi.dwMajorVersion, osvi.dwMinorVersion });
-  if (it != products.end()) {
-    bool const useServer =
-      (osvi.dwPlatformId == VER_PLATFORM_WIN32_NT &&
-       (osvi.dwMajorVersion <= 4 || osvi.wProductType != VER_NT_WORKSTATION));
-    this->OSVersion += useServer ? it->second.server : it->second.workstation;
+  if (!this->OSVersion.empty()) {
+    // Windows 11 can retain the Windows 10 product name in the registry.
+    bool const windows11 = osvi.wProductType == VER_NT_WORKSTATION &&
+      osvi.dwMajorVersion == 10 && osvi.dwMinorVersion == 0 &&
+      osvi.dwBuildNumber >= 22000;
+    std::string const prefix = "Windows 10";
+    if (windows11 && this->OSVersion.compare(0, prefix.size(), prefix) == 0 &&
+        (this->OSVersion.size() == prefix.size() ||
+         this->OSVersion[prefix.size()] == ' '))
+      this->OSVersion.replace(0, prefix.size(), "Windows 11");
   } else {
-    this->OSVersion += "Unknown Version";
-  }
+    struct VersionNames
+    {
+      char const* workstation;
+      char const* server;
+    };
 
-  if (osvi.dwMajorVersion == 5 && osvi.dwMinorVersion == 2) {
-    // special case for Windows XP x64
-    if (osvi.wProductType == VER_NT_WORKSTATION) {
-      this->OSVersion += " x64";
+    std::map<std::pair<DWORD, DWORD>, VersionNames> const products = {
+      // clang-format off
+      { { 10,  0 }, { "10",    "2016"    } },
+      { {  6,  3 }, { "8.1",   "2012 R2" } },
+      { {  6,  2 }, { "8",     "2012"    } },
+      { {  6,  1 }, { "7",     "2008 R2" } },
+      { {  6,  0 }, { "Vista", "2008"    } },
+      { {  5,  2 }, { "XP",    "2003"    } },
+      { {  5,  1 }, { "XP",    ".NET"    } },
+      { {  5,  0 }, { "2000",  "2000"    } },
+      { {  4, 90 }, { "Me",    ""        } },
+      { {  4, 10 }, { "98",    ""        } },
+      { {  4,  0 }, { "95",    "NT 4.0"  } },
+      { {  3, 51 }, {   "",    "NT 3.51" } },
+      { {  3, 10 }, { "3.1",   ""        } },
+      { {  3,  0 }, { "3.0",   ""        } },
+      { {  2,  0 }, { "2.0",   ""        } },
+      // clang-format on
+    };
+
+    this->OSVersion = "Windows ";
+    if (osvi.wProductType == VER_NT_SERVER) {
+      this->OSVersion += "Server ";
     }
 
-    // special case for Windows Server 2003 R2
-    else if (GetSystemMetrics(SM_SERVERR2) != 0) {
-      this->OSVersion += " R2";
+    auto const it =
+      products.find({ osvi.dwMajorVersion, osvi.dwMinorVersion });
+    if (it != products.end()) {
+      bool const useServer = (osvi.dwPlatformId == VER_PLATFORM_WIN32_NT &&
+                              (osvi.dwMajorVersion <= 4 ||
+                               osvi.wProductType != VER_NT_WORKSTATION));
+      this->OSVersion +=
+        useServer ? it->second.server : it->second.workstation;
+    } else {
+      this->OSVersion += "Unknown Version";
     }
-  }
 
-  // special case for Windows 98 SE
-  else if (osvi.dwMajorVersion == 4 && osvi.dwMinorVersion == 10) {
-    if (osvi.szCSDVersion[1] == 'A') {
-      this->OSVersion += " SE";
+    if (osvi.dwMajorVersion == 5 && osvi.dwMinorVersion == 2) {
+      // special case for Windows XP x64
+      if (osvi.wProductType == VER_NT_WORKSTATION) {
+        this->OSVersion += " x64";
+      }
+
+      // special case for Windows Server 2003 R2
+      else if (GetSystemMetrics(SM_SERVERR2) != 0) {
+        this->OSVersion += " R2";
+      }
     }
-  }
 
-  // special case for Windows 95 OSR 2
-  else if (osvi.dwMajorVersion == 4 && osvi.dwMinorVersion == 0) {
-    if (osvi.szCSDVersion[1] == 'C') {
-      this->OSVersion += " OSR 2.5";
-    } else if (osvi.szCSDVersion[1] == 'B') {
-      this->OSVersion += " OSR 2";
+    // special case for Windows 98 SE
+    else if (osvi.dwMajorVersion == 4 && osvi.dwMinorVersion == 10) {
+      if (osvi.szCSDVersion[1] == 'A') {
+        this->OSVersion += " SE";
+      }
     }
-  }
 
-  if (osvi.wSuiteMask & VER_SUITE_DATACENTER) {
-    this->OSVersion += " DataCenter";
-  } else if (osvi.wSuiteMask & VER_SUITE_ENTERPRISE) {
-    this->OSVersion += " Enterprise";
-  }
+    // special case for Windows 95 OSR 2
+    else if (osvi.dwMajorVersion == 4 && osvi.dwMinorVersion == 0) {
+      if (osvi.szCSDVersion[1] == 'C') {
+        this->OSVersion += " OSR 2.5";
+      } else if (osvi.szCSDVersion[1] == 'B') {
+        this->OSVersion += " OSR 2";
+      }
+    }
 
-  // append service pack (if any)
-  if (osvi.szCSDVersion[0] != 0 && osvi.szCSDVersion[0] != ' ') {
-    char buffer[256];
-    snprintf(buffer, sizeof(buffer), " %ls", osvi.szCSDVersion);
-    this->OSVersion += buffer;
+    if (osvi.wSuiteMask & VER_SUITE_DATACENTER) {
+      this->OSVersion += " DataCenter";
+    } else if (osvi.wSuiteMask & VER_SUITE_ENTERPRISE) {
+      this->OSVersion += " Enterprise";
+    }
+
+    // append service pack (if any)
+    if (osvi.szCSDVersion[0] != 0 && osvi.szCSDVersion[0] != ' ') {
+      char buffer[256];
+      snprintf(buffer, sizeof(buffer), " %ls", osvi.szCSDVersion);
+      this->OSVersion += buffer;
+    }
   }
 
   // Get the hostname
